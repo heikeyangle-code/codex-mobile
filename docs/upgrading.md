@@ -21,7 +21,7 @@ All upstream pins live in one file: **`runtime.lock.json`** under the top-level 
    ```bash
    gh release download rust-v<NEW> -R openai/codex --pattern 'config-schema.json' --dir schemas/codex/rust-v<NEW>
    ```
-   Inspect changes in `codex-rs/app-server-protocol/src/protocol/` (`common.rs`, `v1.rs`, `v2/*.rs`) and `codex-rs/model-provider-info/src/lib.rs`.
+   Inspect changes in `codex-rs/app-server-protocol/src/protocol/` (`common.rs` and protocol modules) and `codex-rs/model-provider-info/src/lib.rs`.
 3. **Update `:codex-protocol` & JVM contract tests**:
    - Add new `ClientRequest`, `ServerNotification`, `ServerRequest`, or `ThreadItemPayload` variants.
    - Run `./gradlew :codex-protocol:test` to verify round-trip serialization against real wire samples.

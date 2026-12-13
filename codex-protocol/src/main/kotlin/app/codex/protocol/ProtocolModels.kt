@@ -6,7 +6,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
 // ============================================================================
-// Account, Auth, Quotas & Rate Limits (v2/account.rs)
+// Account, Auth, Quotas & Rate Limits (account.rs)
 // ============================================================================
 
 @Serializable
@@ -116,7 +116,7 @@ data class GetAccountRateLimitsResponse(
 )
 
 // ============================================================================
-// Models, Native Model Providers & Config (v2/model.rs, model_provider.rs, config.rs)
+// Models, Native Model Providers & Config (model.rs, model_provider.rs, config.rs)
 // ============================================================================
 
 @Serializable
@@ -244,7 +244,7 @@ data class ExperimentalFeatureListResponse(
 )
 
 // ============================================================================
-// Threads, Turns, UserInput, Token Usage & Plans (v2/thread*.rs, v2/turn.rs)
+// Threads, Turns, UserInput, Token Usage & Plans (thread.rs, turn.rs)
 // ============================================================================
 
 @Serializable
@@ -563,7 +563,7 @@ data class CommandExecResult(
 )
 
 // ============================================================================
-// Server -> Client Interactive Approval & Elicitation Responses (v2/item.rs, mcp.rs, permissions.rs)
+// Server -> Client Interactive Approval & Elicitation Responses (item.rs, mcp.rs, permissions.rs)
 // ============================================================================
 
 @Serializable

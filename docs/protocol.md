@@ -1,4 +1,4 @@
-# Codex App Server Protocol v2 (Android Integration Contract)
+# Codex App Server Protocol (Android Integration Contract)
 
 Target upstream release: **`openai/codex` `rust-v0.177.4`** (verified against `codex-rs/app-server-protocol` and `codex-rs/app-server-transport`).
 
@@ -39,6 +39,6 @@ Per `codex-rs/app-server-protocol/src/rpc.rs`:
 - **Threads & Paginated History**: `thread/{start,resume,fork,revert,compact/start,archive,unarchive,delete,unsubscribe,list,loaded/list,read,turns/list,items/list,items/read,metadata/list,name/set,goal/*,queue/*,attachment/*,section/*,search*,memory/*,shellCommand,approveGuardianDeniedAction,backgroundTerminals/*}`
 - **Turns & Review**: `turn/{start,steer,interrupt,settings/update}`, `review/start`
 - **All 19 `ThreadItemPayload` Variants**: `userMessage`, `hookPrompt`, `agentMessage`, `functionCallOutput`, `plan`, `reasoning`, `commandExecution`, `fileChange`, `mcpToolCall`, `dynamicToolCall`, `collabAgentToolCall`, `subAgentActivity`, `webSearch`, `imageView`, `sleep`, `imageGeneration`, `enteredReviewMode`, `exitedReviewMode`, `contextCompaction`
-- **All 8 v2 `ServerRequest` Variants**: `item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, `item/permissions/requestApproval`, `item/tool/requestUserInput`, `mcpServer/elicitation/request`, `item/tool/call`, `account/chatgptAuthTokens/refresh`, `attestation/generate`
+- **All 8 `ServerRequest` Variants**: `item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, `item/permissions/requestApproval`, `item/tool/requestUserInput`, `mcpServer/elicitation/request`, `item/tool/call`, `account/chatgptAuthTokens/refresh`, `attestation/generate`
 - **Auth, Models & Config**: `account/*` (`chatgpt`, `chatgptDeviceCode`, `apiKey`, `rateLimits/read`, `usage/read`), `model/list`, `modelProvider/*`, `config/{read,value/write,batchWrite}`, `configRequirements/read`, `collaborationMode/list`, `permissionProfile/list`, `experimentalFeature/*`
 - **Workspace & Ecosystem**: `fs/*`, `fuzzyFileSearch*`, `gitDiffToRemote`, `skills/*`, `mcpServer*`, `plugin/*`, `marketplace/*`, `app/*`, `hooks/list`, `project/*`, `remoteControl/*`, `command/exec*`, `process/*`, `server/diagnostics`, `feedback/save`.

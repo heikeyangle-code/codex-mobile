@@ -1,141 +1,463 @@
+#!/usr/bin/env node
 /**
- * Loopback /v1/responses SSE translation gateway (Channel B — lazy on-demand only).
+ * Isolated Loopback `/v1/responses` True-Streaming & Multimodal SSE Gateway
+ * for Codex for Android Channel B (Extended Providers).
  *
- * Phase 0 establishes the hardened loopback HTTP server contract:
- *   - Binds strictly to 127.0.0.1 (never public interfaces)
- *   - Constant-time Bearer token auth on /admin/* and /p/*
- *   - Strict body-size cap and request AbortController propagation on client disconnect
- *   - Standard OpenAI Responses SSE event framing helper (output_item.added ->
- *     content_part.added -> output_text.delta -> output_text.done -> output_item.done ->
- *     response.completed)
- *
- * Phase 2 wires `@earendil-works/pi-ai` true-streaming + multimodal (`input_image`)
- * translation into registered provider routes.
+ * Architectural contract:
+ *  - ZERO Node.js is ever started on Channel A (Codex native).
+ *  - Binds exclusively to 127.0.0.1 (never exposed to LAN/Wi-Fi).
+ *  - Routes `/p/<providerId>/v1/responses` (or `/v1/responses`) to upstream
+ *    OpenAI Chat Completions, Anthropic Messages, Gemini GenerateContent, or
+ *    pass-through OpenAI Responses endpoints with zero buffering on SSE streams.
+ *  - Credentials stay strictly inside Channel B's isolated providers file.
  */
 
-import { timingSafeEqual, randomBytes } from "node:crypto";
-import { createServer } from "node:http";
+import http from "node:http";
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import {
+  ResponsesSseEmitter,
+  buildAnthropicRequest,
+  buildGeminiRequest,
+  buildOpenAIChatRequest,
+  consumeSseStream,
+} from "./translator.mjs";
 
-export const DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024;
+const DEFAULT_HOST = "127.0.0.1";
 
-export function verifyBearerToken(headerValue, expectedToken) {
-  if (typeof headerValue !== "string" || !headerValue.startsWith("Bearer ")) return false;
-  const supplied = Buffer.from(headerValue.slice(7));
-  const expected = Buffer.from(expectedToken);
-  if (supplied.length !== expected.length) return false;
-  return timingSafeEqual(supplied, expected);
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (chunk) => {
+      total += chunk.length;
+      if (total > 32 * 1024 * 1024) {
+        reject(new Error("Payload exceeds 32 MiB limit"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
 }
 
-export function formatSseEvent(eventName, payload) {
-  return `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+function sendJson(res, status, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": Buffer.byteLength(body),
+  });
+  res.end(body);
+}
+
+function loadProvidersFile(configPath) {
+  if (!configPath || !existsSync(configPath)) return {};
+  try {
+    const parsed = JSON.parse(readFileSync(configPath, "utf8"));
+    return parsed && typeof parsed.providers === "object" ? parsed.providers : {};
+  } catch {
+    return {};
+  }
+}
+
+function buildUpstreamHeaders(provider, apiKind) {
+  const headers = { "content-type": "application/json", accept: "text/event-stream, application/json" };
+  if (provider.headers && typeof provider.headers === "object") {
+    for (const [k, v] of Object.entries(provider.headers)) {
+      if (k && v !== undefined && v !== null) headers[k] = String(v);
+    }
+  }
+  const key = typeof provider.apiKey === "string" ? provider.apiKey.trim() : "";
+  if (apiKind === "anthropic-messages") {
+    if (!headers["anthropic-version"]) headers["anthropic-version"] = "2023-06-01";
+    if (key) {
+      if (provider.authHeader) headers.authorization = `Bearer ${key}`;
+      else headers["x-api-key"] = key;
+    }
+  } else if (apiKind === "google-generative-ai") {
+    if (key) {
+      if (provider.authHeader) headers.authorization = `Bearer ${key}`;
+      else headers["x-goog-api-key"] = key;
+    }
+  } else if (key) {
+    headers.authorization = `Bearer ${key}`;
+  }
+  return headers;
+}
+
+function joinBaseUrl(baseUrl, suffix) {
+  const clean = String(baseUrl || "").replace(/\/+$/, "");
+  if (clean.endsWith(suffix)) return clean;
+  return `${clean}${suffix}`;
+}
+
+async function handleUpstreamOpenAIChat(body, provider, res, stream) {
+  const upstreamUrl = joinBaseUrl(provider.baseUrl, "/chat/completions");
+  const reqPayload = buildOpenAIChatRequest({ ...body, stream }, provider);
+  const upstream = await fetch(upstreamUrl, {
+    method: "POST",
+    headers: buildUpstreamHeaders(provider, "openai-completions"),
+    body: JSON.stringify(reqPayload),
+  });
+  if (!upstream.ok) {
+    const errText = await upstream.text();
+    sendJson(res, upstream.status, { error: { message: errText.slice(0, 600), type: "upstream_error" } });
+    return;
+  }
+
+  const responseId = `resp_${randomUUID().replace(/-/g, "").slice(0, 20)}`;
+  const emitter = new ResponsesSseEmitter(res, { responseId, model: body.model });
+
+  if (!stream) {
+    const data = await upstream.json();
+    const choice = data.choices?.[0]?.message || {};
+    if (choice.reasoning_content || choice.reasoning) {
+      emitter.pushReasoningDelta(choice.reasoning_content || choice.reasoning);
+    }
+    if (typeof choice.content === "string" && choice.content) {
+      emitter.pushTextDelta(choice.content);
+    }
+    for (const [idx, tc] of (choice.tool_calls || []).entries()) {
+      emitter.pushToolCallDelta({
+        key: `idx_${idx}`,
+        callId: tc.id,
+        name: tc.function?.name,
+        argsDelta: tc.function?.arguments || "",
+      });
+    }
+    if (data.usage) emitter.setUsage(data.usage.prompt_tokens, data.usage.completion_tokens);
+    sendJson(res, 200, emitter.buildFinalResponseObject());
+    return;
+  }
+
+  res.writeHead(200, {
+    "content-type": "text/event-stream; charset=utf-8",
+    "cache-control": "no-cache",
+    connection: "keep-alive",
+  });
+  emitter.start();
+
+  await consumeSseStream(upstream.body, (_evt, dataStr) => {
+    if (!dataStr || dataStr === "[DONE]") return;
+    let chunk;
+    try {
+      chunk = JSON.parse(dataStr);
+    } catch {
+      return;
+    }
+    if (chunk.usage) {
+      emitter.setUsage(chunk.usage.prompt_tokens, chunk.usage.completion_tokens);
+    }
+    const delta = chunk.choices?.[0]?.delta;
+    if (!delta) return;
+    const reasoning = delta.reasoning_content ?? delta.reasoning;
+    if (typeof reasoning === "string" && reasoning) {
+      emitter.pushReasoningDelta(reasoning);
+    }
+    if (typeof delta.content === "string" && delta.content) {
+      emitter.pushTextDelta(delta.content);
+    }
+    if (Array.isArray(delta.tool_calls)) {
+      for (const tc of delta.tool_calls) {
+        const key = `tc_${tc.index ?? 0}`;
+        emitter.pushToolCallDelta({
+          key,
+          callId: tc.id,
+          name: tc.function?.name,
+          argsDelta: tc.function?.arguments || "",
+        });
+      }
+    }
+  });
+  emitter.finish();
+}
+
+async function handleUpstreamAnthropic(body, provider, res, stream) {
+  const base = String(provider.baseUrl || "https://api.anthropic.com").replace(/\/+$/, "");
+  const upstreamUrl = base.endsWith("/messages")
+    ? base
+    : base.endsWith("/v1")
+      ? `${base}/messages`
+      : `${base}/v1/messages`;
+  const reqPayload = buildAnthropicRequest({ ...body, stream });
+  const upstream = await fetch(upstreamUrl, {
+    method: "POST",
+    headers: buildUpstreamHeaders(provider, "anthropic-messages"),
+    body: JSON.stringify(reqPayload),
+  });
+  if (!upstream.ok) {
+    const errText = await upstream.text();
+    sendJson(res, upstream.status, { error: { message: errText.slice(0, 600), type: "upstream_error" } });
+    return;
+  }
+
+  const responseId = `resp_${randomUUID().replace(/-/g, "").slice(0, 20)}`;
+  const emitter = new ResponsesSseEmitter(res, { responseId, model: body.model });
+
+  if (!stream) {
+    const data = await upstream.json();
+    for (const [idx, block] of (data.content || []).entries()) {
+      if (block.type === "thinking" && block.thinking) emitter.pushReasoningDelta(block.thinking);
+      else if (block.type === "text" && block.text) emitter.pushTextDelta(block.text);
+      else if (block.type === "tool_use") {
+        emitter.pushToolCallDelta({
+          key: `blk_${idx}`,
+          callId: block.id,
+          name: block.name,
+          argsDelta: JSON.stringify(block.input ?? {}),
+        });
+      }
+    }
+    if (data.usage) emitter.setUsage(data.usage.input_tokens, data.usage.output_tokens);
+    sendJson(res, 200, emitter.buildFinalResponseObject());
+    return;
+  }
+
+  res.writeHead(200, {
+    "content-type": "text/event-stream; charset=utf-8",
+    "cache-control": "no-cache",
+    connection: "keep-alive",
+  });
+  emitter.start();
+
+  const activeToolBlocks = new Map();
+  await consumeSseStream(upstream.body, (eventName, dataStr) => {
+    if (!dataStr) return;
+    let evt;
+    try {
+      evt = JSON.parse(dataStr);
+    } catch {
+      return;
+    }
+    const type = evt.type || eventName;
+    if (type === "message_start" && evt.message?.usage) {
+      emitter.setUsage(evt.message.usage.input_tokens, evt.message.usage.output_tokens || 0);
+    } else if (type === "message_delta" && evt.usage) {
+      emitter.setUsage(emitter.usage.input_tokens, evt.usage.output_tokens);
+    } else if (type === "content_block_start" && evt.content_block?.type === "tool_use") {
+      const key = `anth_${evt.index}`;
+      activeToolBlocks.set(evt.index, key);
+      emitter.pushToolCallDelta({
+        key,
+        callId: evt.content_block.id,
+        name: evt.content_block.name,
+        argsDelta: "",
+      });
+    } else if (type === "content_block_delta" && evt.delta) {
+      if (evt.delta.type === "thinking_delta" && evt.delta.thinking) {
+        emitter.pushReasoningDelta(evt.delta.thinking);
+      } else if (evt.delta.type === "text_delta" && evt.delta.text) {
+        emitter.pushTextDelta(evt.delta.text);
+      } else if (evt.delta.type === "input_json_delta" && evt.delta.partial_json) {
+        const key = activeToolBlocks.get(evt.index) || `anth_${evt.index}`;
+        emitter.pushToolCallDelta({ key, argsDelta: evt.delta.partial_json });
+      }
+    }
+  });
+  emitter.finish();
+}
+
+async function handleUpstreamGemini(body, provider, res, stream) {
+  const base = String(provider.baseUrl || "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
+  const modelId = String(body.model || "").replace(/^models\//, "");
+  const action = stream ? "streamGenerateContent?alt=sse" : "generateContent";
+  const upstreamUrl = `${base}/models/${encodeURIComponent(modelId)}:${action}`;
+  const reqPayload = buildGeminiRequest(body);
+
+  const upstream = await fetch(upstreamUrl, {
+    method: "POST",
+    headers: buildUpstreamHeaders(provider, "google-generative-ai"),
+    body: JSON.stringify(reqPayload),
+  });
+  if (!upstream.ok) {
+    const errText = await upstream.text();
+    sendJson(res, upstream.status, { error: { message: errText.slice(0, 600), type: "upstream_error" } });
+    return;
+  }
+
+  const responseId = `resp_${randomUUID().replace(/-/g, "").slice(0, 20)}`;
+  const emitter = new ResponsesSseEmitter(res, { responseId, model: body.model });
+  let toolCounter = 0;
+
+  const applyCandidate = (chunk) => {
+    if (chunk.usageMetadata) {
+      emitter.setUsage(chunk.usageMetadata.promptTokenCount, chunk.usageMetadata.candidatesTokenCount);
+    }
+    const parts = chunk.candidates?.[0]?.content?.parts || [];
+    for (const part of parts) {
+      if (part.thought && typeof part.text === "string") {
+        emitter.pushReasoningDelta(part.text);
+      } else if (typeof part.text === "string") {
+        emitter.pushTextDelta(part.text);
+      } else if (part.functionCall) {
+        const key = `gem_${toolCounter++}`;
+        emitter.pushToolCallDelta({
+          key,
+          callId: `${part.functionCall.name}_${toolCounter}`,
+          name: part.functionCall.name,
+          argsDelta: JSON.stringify(part.functionCall.args ?? {}),
+        });
+      }
+    }
+  };
+
+  if (!stream) {
+    applyCandidate(await upstream.json());
+    sendJson(res, 200, emitter.buildFinalResponseObject());
+    return;
+  }
+
+  res.writeHead(200, {
+    "content-type": "text/event-stream; charset=utf-8",
+    "cache-control": "no-cache",
+    connection: "keep-alive",
+  });
+  emitter.start();
+  await consumeSseStream(upstream.body, (_evt, dataStr) => {
+    if (!dataStr) return;
+    try {
+      applyCandidate(JSON.parse(dataStr));
+    } catch {
+      // ignore malformed keepalive chunk
+    }
+  });
+  emitter.finish();
 }
 
 export function createGatewayServer({
-  token = randomBytes(24).toString("hex"),
-  maxBodyBytes = DEFAULT_MAX_BODY_BYTES,
-  streamHandler = null,
+  port = 0,
+  host = DEFAULT_HOST,
+  configPath = process.env.CODEX_GATEWAY_CONFIG || "",
+  providers = null,
+  bearerToken = process.env.CODEX_GATEWAY_TOKEN || "",
 } = {}) {
-  const routes = new Map();
+  const resolveProviders = () => (providers ? providers : loadProvidersFile(configPath));
 
-  async function readJsonBody(req) {
-    const chunks = [];
-    let total = 0;
-    for await (const chunk of req) {
-      total += chunk.length;
-      if (total > maxBodyBytes) {
-        const err = new Error("Payload too large");
-        err.statusCode = 413;
-        throw err;
-      }
-      chunks.push(chunk);
-    }
-    const text = Buffer.concat(chunks).toString("utf8");
-    return text.length === 0 ? {} : JSON.parse(text);
-  }
-
-  const server = createServer(async (req, res) => {
-    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url || "/", `http://${host}`);
 
     if (req.method === "GET" && url.pathname === "/healthz") {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ ok: true, routes: routes.size }));
+      sendJson(res, 200, {
+        ok: true,
+        service: "codex-channel-b-responses-gateway",
+        wireApi: "responses",
+        streaming: true,
+        multimodal: true,
+      });
       return;
     }
 
-    if (!verifyBearerToken(req.headers.authorization, token)) {
-      res.writeHead(401, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error: { message: "Unauthorized" } }));
-      return;
-    }
-
-    if (req.method === "POST" && url.pathname === "/admin/routes") {
-      try {
-        const body = await readJsonBody(req);
-        if (!body.id || typeof body.id !== "string") {
-          res.writeHead(400, { "content-type": "application/json" });
-          res.end(JSON.stringify({ error: { message: "Missing route id" } }));
-          return;
-        }
-        routes.set(body.id, body);
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ ok: true, id: body.id }));
-      } catch (err) {
-        res.writeHead(err.statusCode ?? 400, { "content-type": "application/json" });
-        res.end(JSON.stringify({ error: { message: err.message } }));
-      }
-      return;
-    }
-
-    const match = /^\/p\/([^/]+)\/v1\/responses$/.exec(url.pathname);
-    if (req.method === "POST" && match) {
-      const route = routes.get(match[1]);
-      if (!route) {
-        res.writeHead(404, { "content-type": "application/json" });
-        res.end(JSON.stringify({ error: { message: `Unknown route: ${match[1]}` } }));
+    if (bearerToken) {
+      const auth = req.headers.authorization || "";
+      if (auth !== `Bearer ${bearerToken}`) {
+        sendJson(res, 401, { error: { message: "Unauthorized loopback gateway token" } });
         return;
       }
-      const abortController = new AbortController();
-      req.on("close", () => {
-        if (!res.writableEnded) abortController.abort();
-      });
-      try {
-        const body = await readJsonBody(req);
-        if (!streamHandler) {
-          res.writeHead(501, { "content-type": "application/json" });
-          res.end(JSON.stringify({ error: { message: "No upstream stream handler configured" } }));
-          return;
-        }
-        await streamHandler({ route, body, res, signal: abortController.signal });
-      } catch (err) {
-        if (!res.headersSent) {
-          res.writeHead(err.statusCode ?? 500, { "content-type": "application/json" });
-          res.end(JSON.stringify({ error: { message: err.message } }));
-        } else if (!res.writableEnded) {
-          res.end();
-        }
-      }
+    }
+
+    // Match `/p/<providerId>/v1/responses` or `/v1/responses`
+    const providerRoute = /^\/p\/([^/]+)\/v1\/(responses|models)$/.exec(url.pathname);
+    const rootRoute = /^\/v1\/(responses|models)$/.exec(url.pathname);
+    const route = providerRoute
+      ? { providerId: decodeURIComponent(providerRoute[1]), endpoint: providerRoute[2] }
+      : rootRoute
+        ? { providerId: null, endpoint: rootRoute[1] }
+        : null;
+
+    if (!route) {
+      sendJson(res, 404, { error: { message: `Unknown route: ${url.pathname}` } });
       return;
     }
 
-    res.writeHead(404, { "content-type": "application/json" });
-    res.end(JSON.stringify({ error: { message: "Not found" } }));
+    const allProviders = resolveProviders();
+    if (req.method === "GET" && route.endpoint === "models") {
+      const selected = route.providerId ? [allProviders[route.providerId]].filter(Boolean) : Object.values(allProviders);
+      const list = selected.flatMap((p) => (p.models || []).map((m) => ({ id: m.id, object: "model" })));
+      sendJson(res, 200, { object: "list", data: list });
+      return;
+    }
+
+    if (req.method === "POST" && route.endpoint === "responses") {
+      let body;
+      try {
+        body = JSON.parse((await readBody(req)) || "{}");
+      } catch (err) {
+        sendJson(res, 400, { error: { message: `Invalid JSON body: ${err.message}` } });
+        return;
+      }
+
+      const providerId = route.providerId || body.provider || Object.keys(allProviders)[0];
+      const provider = providerId ? allProviders[providerId] : null;
+      if (!provider || !provider.baseUrl) {
+        sendJson(res, 400, {
+          error: {
+            message: providerId
+              ? `Channel B provider "${providerId}" not configured or missing baseUrl`
+              : "No Channel B provider configured",
+          },
+        });
+        return;
+      }
+
+      const modelOverride = (provider.models || []).find((m) => m.id === body.model);
+      const effectiveProvider = {
+        ...provider,
+        api: modelOverride?.api || provider.api || "openai-completions",
+        baseUrl: modelOverride?.baseUrl || provider.baseUrl,
+        compat: { ...(provider.compat || {}), ...(modelOverride?.compat || {}) },
+      };
+
+      const stream = body.stream !== false;
+      try {
+        switch (effectiveProvider.api) {
+          case "anthropic-messages":
+            await handleUpstreamAnthropic(body, effectiveProvider, res, stream);
+            return;
+          case "google-generative-ai":
+          case "google-interactions":
+          case "google-vertex":
+            await handleUpstreamGemini(body, effectiveProvider, res, stream);
+            return;
+          default:
+            await handleUpstreamOpenAIChat(body, effectiveProvider, res, stream);
+            return;
+        }
+      } catch (err) {
+        if (!res.headersSent) {
+          sendJson(res, 502, { error: { message: err?.message || "Gateway upstream error" } });
+        } else {
+          res.end();
+        }
+        return;
+      }
+    }
+
+    sendJson(res, 405, { error: { message: `Method not allowed: ${req.method}` } });
   });
 
   return {
     server,
-    token,
-    routes,
-    listen(port = 0) {
-      return new Promise((resolveListen, reject) => {
+    start() {
+      return new Promise((resolve, reject) => {
         server.once("error", reject);
-        server.listen(port, "127.0.0.1", () => {
+        server.listen(port, host, () => {
           const addr = server.address();
-          resolveListen({ host: "127.0.0.1", port: addr.port, token });
+          resolve({ host, port: typeof addr === "object" && addr ? addr.port : port });
         });
       });
     },
-    close() {
-      return new Promise((resolveClose) => server.close(() => resolveClose()));
+    stop() {
+      return new Promise((resolve) => server.close(() => resolve()));
     },
   };
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const port = Number(process.env.CODEX_GATEWAY_PORT || 0);
+  const gw = createGatewayServer({ port });
+  gw.start().then(({ host, port: bound }) => {
+    console.log(JSON.stringify({ ready: true, host, port: bound }));
+  });
 }

@@ -14,7 +14,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 /**
- * Root typed Codex App Server v2 client organized into clean domain facades.
+ * Root typed Codex App Server client organized into clean domain facades.
  * Zero Android dependencies — runs identically on desktop JVM tests and Android.
  */
 class CodexClient(

@@ -74,6 +74,7 @@ import app.codex.core.runtime.termux.GuestSystem
 import app.codex.core.terminal.CodexTerminalManager
 import app.codex.core.terminal.TerminalPane
 import app.codex.runtime.CodexAppServerHost
+import app.codex.ui.models.CodexModelsScreen
 import app.codex.ui.runtime.CodexRuntimeController
 import app.codex.ui.theme.CodexColorMode
 import app.codex.ui.theme.CodexPalette
@@ -177,7 +178,7 @@ fun CodexAppRoot(
                         )
                     }
                     entry<CodexRoute.Models> {
-                        ModelsOverviewScreen(palette = palette)
+                        CodexModelsScreen()
                     }
                     entry<CodexRoute.Settings> {
                         SettingsScreen(
@@ -565,38 +566,6 @@ private fun WorkspaceTerminalScreen(
                 tab = CodexTerminalManager.activeTab,
                 modifier = Modifier.weight(1f),
             )
-        }
-    }
-}
-
-@Composable
-private fun ModelsOverviewScreen(palette: CodexPalette) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item(key = "channel_a") {
-            SettingsCard(
-                icon = Lucide.Cpu,
-                title = tr("通道 A · Codex 原生模型（零 Node.js）", "Channel A · Codex Native (Zero Node.js)"),
-                subtitle = tr(
-                    "直连官方 account/*、model/list 与原生 /v1/responses 供应商，支持 ChatGPT OAuth / Device Code 与 OpenAI API Key。",
-                    "Direct official account/*, model/list, and native /v1/responses providers with ChatGPT OAuth, Device Code, and API Key.",
-                ),
-                palette = palette,
-            ) {}
-        }
-        item(key = "channel_b") {
-            SettingsCard(
-                icon = Lucide.Globe,
-                title = tr("通道 B · 扩展供应商（按需懒启动）", "Channel B · Extended Providers (Lazy On-Demand)"),
-                subtitle = tr(
-                    "独立 @earendil-works/pi-ai 本地 127.0.0.1 /v1/responses SSE 网关，凭据完全隔离，自动同步至 ~/.codex/config.toml。",
-                    "Isolated @earendil-works/pi-ai loopback 127.0.0.1 /v1/responses SSE gateway with automatic ~/.codex/config.toml sync.",
-                ),
-                palette = palette,
-            ) {}
         }
     }
 }

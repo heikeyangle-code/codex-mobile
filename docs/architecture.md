@@ -1,4 +1,4 @@
-# Codex for Android v2 — System Architecture
+# Codex for Android — System Architecture
 
 ## 1. Design Philosophy
 
@@ -35,7 +35,7 @@ Built on **Jetpack Compose BOM `2026.12.00` (Material 3 1.5 Expressive)** + **Na
 ## 4. Phased Delivery Roadmap
 
 - **Phase 0 (Foundation)**: Archive `archive/legacy-v1`, wipe legacy repo, establish 7-module Gradle layout, extract theme-free `:core-i18n`, `:core-runtime`, `:core-render`, `:core-terminal`, land fresh `CodexTheme` + Phase 0 dual-system shell + real terminal + 6-job CI green.
-- **Phase 1 (Protocol & Runtime Host)**: Full `:codex-protocol` v2 client/reducer/contract suite against `rust-v0.177.4` + `CodexRuntimeHost` (WS capability-token + STDIO fallback + FGS reconnect replay).
+- **Phase 1 (Protocol & Runtime Host)**: Full `:codex-protocol` client/reducer/contract suite against `rust-v0.177.4` + `CodexRuntimeHost` (WS capability-token + STDIO fallback + FGS reconnect replay).
 - **Phase 2 (Dual-Channel Models & Gateway)**: Complete Channel A auth/quotas/providers + rewritten true-streaming multimodal `@earendil-works/pi-ai` `/v1/responses` SSE gateway + endpoint probe & silent capability enrichment.
 - **Phase 3 (Native 4-Screen Codex UI)**: Full 19-item transcript rendering, approval/elicitation drawers, composer, thread drawer, workspace/diff, ecosystem & settings screens, `config.toml` editor.
 - **Phase 4 (Performance & Release Hardening)**: `CodexMemoryTrimmer` verification, cold-start/scroll benchmark & guards, full bilingual audit, dual APK (`sideload28` + `modern36`) release readiness.

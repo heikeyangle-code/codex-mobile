@@ -6,7 +6,7 @@ Native Android client and dual-system local Linux development environment for **
 
 ## Architecture Highlights
 
-- **100% Upstream Codex Native**: Speaks the official `codex app-server` v2 protocol directly over authenticated loopback WebSocket (`ws://127.0.0.1` + `--ws-auth capability-token`, surviving backgrounding & UI recreation with atomic `thread/resume` replay) and `stdio://` fallback — zero parallel state machines.
+- **100% Upstream Codex Native**: Speaks the official `codex app-server` protocol directly over authenticated loopback WebSocket (`ws://127.0.0.1` + `--ws-auth capability-token`, surviving backgrounding & UI recreation with atomic `thread/resume` replay) and `stdio://` fallback — zero parallel state machines.
 - **Dual-System Runtime (`applicationId = "app.cdx"`)**:
   - **Ubuntu 24.04 Container** (`<files>/ubuntu`): 4 execution engines (**TAWCROOT v8**, **Proroot**, **PRoot**, **Chroot**) running official static musl `codex-aarch64-unknown-linux-musl`.
   - **Native Termux** (`<files>/tx`, `sideload28`): 16-byte ELF path relocation (`app.cdx/files/tx` ↔ `com.termux/files`) with physical sibling isolation from Ubuntu, running native Bionic `codex-aarch64-linux-android`.
@@ -18,7 +18,7 @@ Native Android client and dual-system local Linux development environment for **
 ## Documentation
 
 - [Architecture Overview](docs/architecture.md)
-- [Codex App Server Protocol v2](docs/protocol.md)
+- [Codex App Server Protocol](docs/protocol.md)
 - [Dual-System & Runtime Engines](docs/runtime-engines.md)
 - [Upgrading Upstream Codex](docs/upgrading.md)
 - [Agent & Contributor Guardrails](AGENTS.md)

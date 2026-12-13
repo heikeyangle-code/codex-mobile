@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Strict architectural boundary guard for Codex for Android v2.
+ * Strict architectural boundary guard for Codex for Android.
  *
  * Enforces:
  *   1. Zero legacy Pi leakage anywhere in Kotlin/Gradle/XML/JS sources

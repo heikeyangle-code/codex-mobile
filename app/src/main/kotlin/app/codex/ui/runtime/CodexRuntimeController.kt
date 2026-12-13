@@ -12,6 +12,7 @@ import app.codex.core.runtime.termux.GuestSystem
 import app.codex.core.runtime.termux.TermuxProvisioner
 import app.codex.core.terminal.CodexEngineController
 import app.codex.core.terminal.CodexTerminalManager
+import app.codex.models.ChannelBRepository
 import app.codex.runtime.CodexAppServerHost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -205,7 +206,10 @@ class CodexRuntimeController {
         val app = context.applicationContext
         val prefs = RuntimePreferences.get(app)
         if (prefs.selectedSystem == target && _state.value.phase == BootPhase.Ready) return
-        scope.launch(Dispatchers.IO) { CodexAppServerHost.shared.stop() }
+        scope.launch(Dispatchers.IO) {
+            CodexAppServerHost.shared.stop()
+            ChannelBRepository.stopGateway()
+        }
         CodexTerminalManager.closeAll()
         prefs.setSelectedSystem(target)
         _state.value = _state.value.copy(activeSystem = target)

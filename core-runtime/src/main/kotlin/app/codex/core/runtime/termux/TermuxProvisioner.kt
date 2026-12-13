@@ -926,7 +926,7 @@ class TermuxProvisioner(
                     connectTimeout = connectTimeoutMs
                     readTimeout = readTimeoutMs
                     instanceFollowRedirects = false
-                    setRequestProperty("User-Agent", "CodexAndroid-TermuxProvisioner/2.0")
+                    setRequestProperty("User-Agent", "CodexAndroid-TermuxProvisioner/1.0")
                     setRequestProperty("Accept", "text/plain, */*")
                 }
                 try {
@@ -959,7 +959,7 @@ class TermuxProvisioner(
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 instanceFollowRedirects = false
-                setRequestProperty("User-Agent", "CodexAndroid-TermuxProvisioner/2.0")
+                setRequestProperty("User-Agent", "CodexAndroid-TermuxProvisioner/1.0")
                 setRequestProperty("Accept", "*/*")
             }
             try {

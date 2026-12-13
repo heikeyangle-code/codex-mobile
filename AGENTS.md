@@ -1,10 +1,10 @@
-# AGENTS.md — Codex for Android v2 架构与防回退指南
+# AGENTS.md — Codex for Android 架构与防回退指南
 
 **Codex for Android** (`applicationId = "app.cdx"`) 是官方 **OpenAI Codex** (`openai/codex` `rust-v0.177.4` + `wallentx/codex-termux` `rust-v0.177.4-termux`) 的 100% 原生 Android 前端与双系统移动开发环境。
 
 ```
 Jetpack Compose (Material 3 1.5 Expressive + Navigation 3 + CodexTheme)
-        │  Codex App Server Protocol v2 (ws://127.0.0.1 + capability-token / stdio://)
+        │  Codex App Server Protocol (ws://127.0.0.1 + capability-token / stdio://)
         ▼
 Official Codex Binary (`codex app-server`, Rust — ZERO Node.js on Channel A)
    ├── Ubuntu 24.04 Container (PRoot / Proroot / TAWCROOT v8 / Chroot) → codex-aarch64-unknown-linux-musl
@@ -18,7 +18,7 @@ Official Codex Binary (`codex app-server`, Rust — ZERO Node.js on Channel A)
 ## 一、核心原则（严禁违背）
 
 1. **100% Codex 原生化，绝不造并行状态机**：
-   - 会话（`Thread`）、轮次（`Turn`）、执行项（`ThreadItem`）、审批（`ServerRequest`）、模型与额度、配置（`config.toml`）、MCP、Skills、Plugins、Apps、Review、Memory、Remote Control 一律直连官方 `codex app-server` v2 RPC。
+   - 会话（`Thread`）、轮次（`Turn`）、执行项（`ThreadItem`）、审批（`ServerRequest`）、模型与额度、配置（`config.toml`）、MCP、Skills、Plugins、Apps、Review、Memory、Remote Control 一律直连官方 `codex app-server` RPC。
    - 严禁回流任何 `app.pi`、`PiTheme`、`sdk-host`、`pi-extensions`、`Media3` 或 `Shizuku` 残留（由 `tools/check-boundary.mjs` 强门禁拦截）。
 2. **以真实上游 `openai/codex` 源码与 Schema 为唯一事实源**：
    - `codex-app-server` 线协议**不发送也不期望 `"jsonrpc": "2.0"` 字段**；服务端通知顶层含 `"emittedAtMs"`；无通用 `$/cancelRequest`（取消走分域方法如 `turn/interrupt`）。

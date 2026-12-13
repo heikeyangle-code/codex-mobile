@@ -22,7 +22,7 @@ dependencyResolutionManagement {
 
 rootProject.name = "codex-mobile"
 
-// Pure Kotlin/JVM Codex App Server JSON-RPC v2 protocol, transports, reducer & contract tests.
+// Pure Kotlin/JVM Codex App Server JSON-RPC protocol, transports, reducer & contract tests.
 // Zero Android SDK dependencies so protocol changes are verified fast on plain JDK.
 include(":codex-protocol")
 

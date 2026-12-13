@@ -126,7 +126,7 @@ object CodexMethods {
     const val NOTIFY_CONFIG_WARNING = "configWarning"
     const val NOTIFY_ERROR = "error"
 
-    // --- Server -> Client Interactive Requests (8 v2 + 2 legacy) ---
+    // --- Server -> Client Interactive Requests (8 interactive + 2 legacy) ---
     const val REQ_COMMAND_EXECUTION_APPROVAL = "item/commandExecution/requestApproval"
     const val REQ_FILE_CHANGE_APPROVAL = "item/fileChange/requestApproval"
     const val REQ_TOOL_USER_INPUT = "item/tool/requestUserInput"
@@ -143,7 +143,7 @@ object CodexMethods {
 data class ClientInfo(
     val name: String = "codex-android",
     val title: String? = "Codex for Android",
-    val version: String = "2.0.0",
+    val version: String = "1.0.0",
 )
 
 @Serializable
@@ -181,7 +181,7 @@ enum class NetworkAccess {
 }
 
 /**
- * Upstream `v2::SandboxPolicy` (`#[serde(tag = "type", rename_all = "camelCase")]`).
+ * Upstream `SandboxPolicy` (`#[serde(tag = "type", rename_all = "camelCase")]`).
  * On Android without root/bwrap, [ExternalSandbox] is the official upstream non-bwrap mode.
  */
 @Serializable
@@ -273,7 +273,7 @@ enum class ServiceTier {
 }
 
 /**
- * Upstream `v2::LoginAccountParams` (`#[serde(tag = "type")]`).
+ * Upstream `LoginAccountParams` (`#[serde(tag = "type")]`).
  */
 @Serializable
 sealed interface LoginAccountParams {
@@ -304,8 +304,8 @@ sealed interface LoginAccountParams {
 }
 
 /**
- * Exhaustive classification of all 19 upstream `v2::ThreadItemPayload` wire types
- * (`codex-rs/app-server-protocol/src/protocol/v2/item.rs`).
+ * Exhaustive classification of all 19 upstream `ThreadItemPayload` wire types
+ * (`codex-rs/app-server-protocol/src/protocol/`).
  */
 enum class ThreadItemType(val wireType: String) {
     UserMessage("userMessage"),
@@ -336,7 +336,7 @@ enum class ThreadItemType(val wireType: String) {
 }
 
 /**
- * Exhaustive classification of all 8 v2 (+ 2 legacy) upstream `ServerRequest` methods.
+ * Exhaustive classification of all 8 interactive (+ 2 legacy) upstream `ServerRequest` methods.
  */
 enum class ServerRequestKind(val method: String) {
     CommandExecutionApproval(CodexMethods.REQ_COMMAND_EXECUTION_APPROVAL),

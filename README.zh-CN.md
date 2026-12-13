@@ -6,7 +6,7 @@
 
 ## 架构亮点
 
-- **百分百对齐上游 Codex 原生协议**：直连官方 `codex app-server` v2 协议，主通道采用带 `--ws-auth capability-token` 的本地回环 WebSocket（支持后台保活、UI 销毁重连与 `thread/resume` 无损状态/审批回放），并提供 `stdio://` 轻量回退，不造并行状态机。
+- **百分百对齐上游 Codex 原生协议**：直连官方 `codex app-server` 协议，主通道采用带 `--ws-auth capability-token` 的本地回环 WebSocket（支持后台保活、UI 销毁重连与 `thread/resume` 无损状态/审批回放），并提供 `stdio://` 轻量回退，不造并行状态机。
 - **双系统物理平级隔离（`applicationId = "app.cdx"`）**：
   - **Ubuntu 24.04 容器**（`<files>/ubuntu`）：内置四引擎容器（**TAWCROOT v8** / **Proroot** / **PRoot** / **Chroot**），运行官方静态 musl `codex-aarch64-unknown-linux-musl`。
   - **原生 Termux**（`<files>/tx`，`sideload28` 专享）：采用 7 字节包名精确 16 字节 ELF 重定位（`app.cdx/files/tx` ↔ `com.termux/files`），与 Ubuntu 物理目录彻底平级隔离，零 PRoot 开销运行原生 Bionic `codex-aarch64-linux-android`。
@@ -18,7 +18,7 @@
 ## 技术文档
 
 - [系统架构设计](docs/architecture.md)
-- [Codex App Server v2 协议设计](docs/protocol.md)
+- [Codex App Server 协议设计](docs/protocol.md)
 - [双系统与四引擎运行原理](docs/runtime-engines.md)
 - [上游 Codex 升级手册](docs/upgrading.md)
 - [架构守卫与开发规范](AGENTS.md)
