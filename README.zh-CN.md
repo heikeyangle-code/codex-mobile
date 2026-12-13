@@ -19,6 +19,7 @@
 ## 技术文档
 
 - [系统架构设计](docs/architecture.md)
+- [旗舰前端 UI/UX 与光学质感设计规范](docs/frontend-design-spec.md)
 - [Codex App Server 协议设计](docs/protocol.md)
 - [双系统与四引擎运行原理](docs/runtime-engines.md)
 - [上游 Codex 升级手册](docs/upgrading.md)

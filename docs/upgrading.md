@@ -39,3 +39,20 @@ All upstream pins live in one file: **`runtime.lock.json`** under the top-level 
    node tools/check-startup-perf.mjs
    ./gradlew :codex-protocol:test :core-i18n:testDebugUnitTest :core-runtime:testDebugUnitTest :core-render:testDebugUnitTest :core-terminal:testDebugUnitTest :app:testDebugUnitTest
    ```
+
+## 3. Tracking Upstream Codex Desktop UI & Feature Updates
+
+Although the official Codex Desktop Electron shell is closed-source, the vast majority of its engineering features (Persistent Mode, Goal Mode, Composer Predictions, Queued Turns, ReadState unread sync, Guardian Auto-Review, Worktrees, Plugins, Remote Control, etc.) ship **first as protocol additions** in open-source `openai/codex` (`codex-rs/app-server-protocol`).
+
+To keep Codex for Android continuously aligned with both CLI and Desktop updates:
+
+1. **Diff the Open-Source Protocol First**:
+   Compare `codex-rs/app-server-protocol/src/protocol/` between the pinned `codex.upstreamTag` and the latest `openai/codex` tag to capture every new `ClientRequest`, `ServerNotification`, `ServerRequest`, and `ThreadItemPayload` field.
+2. **Audit Official Desktop Release Notes & Issue Tracker**:
+   Review OpenAI Codex release notes for pure-UI workflows (e.g., new Review scopes, Previewers, Browser Annotate upgrades, or visual token refinements) and record changes in [`docs/frontend-design-spec.md`](frontend-design-spec.md).
+3. **Map New Capabilities via the Three-Deck Rules**:
+   - High-frequency controls, approvals, live progress, and composer inputs → **Deck 1** (bottom 45% Thumb Command Dock & floating Top Dynamic Capsule).
+   - Deep engineering inspection, diff/PR review, files, terminal, browser/artifact previewers → **Deck 2** (Engineering Workbench, expanding automatically on foldables & tablets).
+   - Cross-thread triage & inbox feeds → **Deck 0** (Glass Sidebar Activity Inbox & Command Palette).
+   - Background turn progress & lockscreen approvals → Android 16/17 `Notification.ProgressStyle` Live Updates & Quick Settings Tile.
+

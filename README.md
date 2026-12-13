@@ -19,6 +19,7 @@ Native Android client and dual-system local Linux development environment for **
 ## Documentation
 
 - [Architecture Overview](docs/architecture.md)
+- [Frontend UI/UX & Optical Design Specification](docs/frontend-design-spec.md)
 - [Codex App Server Protocol](docs/protocol.md)
 - [Dual-System & Runtime Engines](docs/runtime-engines.md)
 - [Upgrading Upstream Codex](docs/upgrading.md)
