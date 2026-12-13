@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nav_chat">对话</string>
+    <string name="nav_workspace">终端</string>
+    <string name="nav_models">模型</string>
+    <string name="nav_settings">设置</string>
+
+    <string name="runtime_ready_title">Codex 运行时已就绪</string>
+    <string name="runtime_booting_title">正在准备 Codex 运行时</string>
+    <string name="runtime_error_title">运行时初始化异常</string>
+    <string name="runtime_retry">重试</string>
+    <string name="runtime_repair">无损修复运行时</string>
+    <string name="runtime_system_ubuntu">Ubuntu 24.04 容器</string>
+    <string name="runtime_system_termux">原生 Termux</string>
+
+    <string name="settings_appearance">外观与主题</string>
+    <string name="settings_language">显示语言</string>
+    <string name="settings_runtime_system">双系统执行环境</string>
+    <string name="settings_container_engine">容器引擎</string>
+    <string name="settings_background_reliability">后台保活与进程防护</string>
+    <string name="settings_battery_desc">关闭电池优化，避免 Android 后台冻结长耗时 Codex 任务或终端会话。</string>
+    <string name="settings_battery_action">打开电池优化设置</string>
+    <string name="settings_upstream_version">上游 Codex %1$s</string>
+</resources>

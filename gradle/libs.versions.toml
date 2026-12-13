@@ -1,0 +1,92 @@
+[versions]
+# Late-2026 Android stable toolchain:
+# Gradle 9.6.0, AGP 9.5.3 (built-in Kotlin, compileSdk 37.1), Kotlin 2.4.21,
+# Jetpack Compose BOM 2026.12.00 (Compose 1.13.1 + Material 3 1.5.0 Expressive),
+# Navigation 3 (1.2.2).
+agp = "9.5.3"
+kotlin = "2.4.21"
+coroutines = "1.11.0"
+serializationJson = "1.13.0"
+okhttp = "4.12.0"
+junit = "4.13.2"
+orgJson = "20240303"
+
+composeBom = "2026.12.00"
+iconsLucide = "1.1.0"
+coreKtx = "1.19.1"
+activityCompose = "1.13.0"
+lifecycle = "2.11.1"
+nav3Core = "1.2.2"
+webkit = "1.18.0"
+browser = "1.8.0"
+exifinterface = "1.4.2"
+
+# Baseline profiles & Macrobenchmark
+profileinstaller = "1.4.1"
+benchmark = "1.5.0"
+androidxTestExtJunit = "1.3.0"
+uiautomator = "2.4.1"
+espressoCore = "3.7.0"
+
+# Rich rendering kernel (:core-render)
+jetbrainsMarkdown = "0.7.18"
+androidsvg = "1.4"
+jsoup = "1.24.1"
+snakeyaml = "2.7"
+
+# Native PTY & 60fps Canvas terminal (:core-terminal)
+termuxTerminal = "v0.118.1"
+
+[libraries]
+# --- protocol & networking ---
+kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serializationJson" }
+kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
+kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
+okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
+junit = { module = "junit:junit", version.ref = "junit" }
+org-json = { module = "org.json:json", version.ref = "orgJson" }
+
+# --- android & compose ---
+compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
+compose-ui = { module = "androidx.compose.ui:ui" }
+compose-ui-graphics = { module = "androidx.compose.ui:ui-graphics" }
+compose-ui-tooling = { module = "androidx.compose.ui:ui-tooling" }
+compose-ui-tooling-preview = { module = "androidx.compose.ui:ui-tooling-preview" }
+compose-foundation = { module = "androidx.compose.foundation:foundation" }
+compose-material3 = { module = "androidx.compose.material3:material3" }
+icons-lucide = { module = "com.composables:icons-lucide", version.ref = "iconsLucide" }
+core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
+activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activityCompose" }
+lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle" }
+lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "lifecycle" }
+androidx-navigation3-runtime = { module = "androidx.navigation3:navigation3-runtime", version.ref = "nav3Core" }
+androidx-navigation3-ui = { module = "androidx.navigation3:navigation3-ui", version.ref = "nav3Core" }
+lifecycle-viewmodel-navigation3 = { module = "androidx.lifecycle:lifecycle-viewmodel-navigation3", version.ref = "lifecycle" }
+webkit = { module = "androidx.webkit:webkit", version.ref = "webkit" }
+browser = { module = "androidx.browser:browser", version.ref = "browser" }
+exifinterface = { module = "androidx.exifinterface:exifinterface", version.ref = "exifinterface" }
+
+# --- baseline profile & macrobenchmark ---
+profileinstaller = { module = "androidx.profileinstaller:profileinstaller", version.ref = "profileinstaller" }
+benchmark-macro-junit4 = { module = "androidx.benchmark:benchmark-macro-junit4", version.ref = "benchmark" }
+androidx-test-ext-junit = { module = "androidx.test.ext:junit", version.ref = "androidxTestExtJunit" }
+androidx-test-uiautomator = { module = "androidx.test.uiautomator:uiautomator", version.ref = "uiautomator" }
+androidx-test-espresso-core = { module = "androidx.test.espresso:espresso-core", version.ref = "espressoCore" }
+
+# --- rich rendering (:core-render) ---
+jetbrains-markdown = { module = "org.jetbrains:markdown", version.ref = "jetbrainsMarkdown" }
+androidsvg = { module = "com.caverock:androidsvg-aar", version.ref = "androidsvg" }
+jsoup = { module = "org.jsoup:jsoup", version.ref = "jsoup" }
+snakeyaml = { module = "org.yaml:snakeyaml", version.ref = "snakeyaml" }
+
+# --- native terminal (:core-terminal) ---
+termux-terminal-emulator = { module = "com.github.termux.termux-app:terminal-emulator", version.ref = "termuxTerminal" }
+termux-terminal-view = { module = "com.github.termux.termux-app:terminal-view", version.ref = "termuxTerminal" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+android-library = { id = "com.android.library", version.ref = "agp" }
+android-test = { id = "com.android.test", version.ref = "agp" }
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }

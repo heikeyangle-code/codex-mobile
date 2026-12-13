@@ -1,0 +1,246 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  protocol:
+    name: JVM unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+        continue-on-error: true
+      - name: Ensure Android SDK environment
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ -d "$SDK" ]; then
+            {
+              echo "ANDROID_HOME=$SDK"
+              echo "ANDROID_SDK_ROOT=$SDK"
+              echo "PATH=$SDK/cmdline-tools/latest/bin:$SDK/platform-tools:$PATH"
+            } >> "$GITHUB_ENV"
+            yes 2>/dev/null | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Run JVM unit tests across all modules
+        run: |
+          ./gradlew \
+            :codex-protocol:test \
+            :core-i18n:testDebugUnitTest \
+            :core-runtime:testDebugUnitTest \
+            :core-render:testDebugUnitTest \
+            :core-terminal:testDebugUnitTest \
+            :app:testDebugUnitTest \
+            -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=768m -XX:+UseG1GC -Dfile.encoding=UTF-8" \
+            -Dorg.gradle.parallel=true \
+            -Dorg.gradle.workers.max=4 \
+            -Pkotlin.daemon.jvmargs=-Xmx2g \
+            --console=plain
+
+  gateway:
+    name: Gateway & Lock Contract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Run pi-ai Responses gateway test suite
+        run: node gateway/pi-ai-responses-gateway/test.mjs
+      - name: Verify runtime.lock.json & upstream schema alignment
+        run: node tools/codex-upgrade-audit.mjs --verify-local
+
+  static-guards:
+    name: Static safety guards
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Reject nested or prematurely closed Kotlin block comments
+        run: python3 tools/check-nested-comments.py
+      - name: Reject Java 9+ stdlib APIs absent on Android API 26
+        run: bash tools/check-android-apis.sh
+      - name: Verify EN/ZH bilingual parity and zero bare strings
+        run: node tools/check-i18n.mjs
+      - name: Verify strict Codex module boundaries (zero legacy/Pi leakage)
+        run: node tools/check-boundary.mjs
+      - name: Verify cold-startup and scroll stability invariants
+        run: node tools/check-startup-perf.mjs
+
+  tawcroot:
+    name: TAWCROOT v8 (NDK)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: android-actions/setup-android@v3
+        continue-on-error: true
+      - name: Ensure an NDK is available
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK" ]; then
+            echo "::error::no Android SDK at $SDK"
+            exit 1
+          fi
+          if ! ls -d "$SDK"/ndk/* >/dev/null 2>&1; then
+            sdkm="$(command -v sdkmanager || find "$SDK/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | sort -V | tail -1)"
+            [ -n "$sdkm" ] || { echo "::error::no sdkmanager under $SDK"; exit 1; }
+            yes 2>/dev/null | "$sdkm" --licenses >/dev/null 2>&1 || true
+            yes 2>/dev/null | "$sdkm" --install "ndk;27.2.12479018" >/dev/null 2>&1 || true
+          fi
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          ls -d "$SDK"/ndk/* || { echo "::error::still no NDK under $SDK/ndk"; exit 1; }
+      - name: Build libtawcroot.so from pinned wmww/tawc@v8
+        run: bash tools/build-tawcroot.sh "$RUNNER_TEMP/tawcroot-out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libtawcroot
+          path: ${{ runner.temp }}/tawcroot-out/libtawcroot.so
+
+  apk:
+    name: APK (${{ matrix.variant }})
+    runs-on: ubuntu-latest
+    needs: tawcroot
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: sideload28
+            targetSdk: 28
+          - variant: modern36
+            targetSdk: 36
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: libtawcroot
+          path: app/src/main/jniLibs/arm64-v8a
+      - name: Assert libtawcroot.so is staged
+        run: |
+          ls -l app/src/main/jniLibs/arm64-v8a/libtawcroot.so
+          file app/src/main/jniLibs/arm64-v8a/libtawcroot.so
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: android-actions/setup-android@v3
+        continue-on-error: true
+      - name: Ensure Android SDK environment
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK" ]; then
+            echo "::error::no Android SDK found at $SDK"
+            exit 1
+          fi
+          {
+            echo "ANDROID_HOME=$SDK"
+            echo "ANDROID_SDK_ROOT=$SDK"
+            echo "PATH=$SDK/cmdline-tools/latest/bin:$SDK/platform-tools:$PATH"
+          } >> "$GITHUB_ENV"
+          yes 2>/dev/null | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Cache upstream runtime downloads
+        uses: actions/cache@v4
+        with:
+          path: build/downloads
+          key: codex-runtime-downloads-${{ hashFiles('runtime.lock.json') }}
+          restore-keys: codex-runtime-downloads-
+      - name: Assemble runtime payloads (Codex musl, Ubuntu 24.04, Node 24, git/rg/fd, proot/proroot)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq dpkg-dev xz-utils
+          node tools/fetch-runtime.mjs
+      - name: Assemble arm64 release APK
+        run: |
+          set -o pipefail
+          ./gradlew :app:assembleRelease \
+            -Pcodex.targetSdk=${{ matrix.targetSdk }} \
+            -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=768m -XX:+UseG1GC -Dfile.encoding=UTF-8" \
+            -Dorg.gradle.parallel=true \
+            -Dorg.gradle.workers.max=4 \
+            -Pkotlin.daemon.jvmargs=-Xmx2g \
+            -Pkotlin.incremental=true \
+            --console=plain 2>&1 | tee /tmp/assemble.log
+      - name: Report Kotlin errors as annotations
+        if: failure()
+        run: |
+          grep -E "^e: file://|error: " /tmp/assemble.log | head -30 | while IFS= read -r line; do
+            echo "::error::$line"
+          done
+      - name: Verify APK signature, payloads, and size ceiling
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${SDK:-}}"
+          apksigner="$(find "$sdk/build-tools" -maxdepth 2 -name apksigner -type f 2>/dev/null | sort -V | tail -1)"
+          [ -n "$apksigner" ] && [ -x "$apksigner" ]
+          apk="$(ls app/build/outputs/apk/release/*.apk | head -1)"
+          case "$apk" in
+            *unsigned*)
+              echo "::error::assembleRelease produced unsigned APK: $apk"
+              exit 1
+              ;;
+          esac
+          "$apksigner" verify --verbose --print-certs "$apk" | tee /tmp/apksigner.txt
+          unzip -tq "$apk"
+          if [ -z "${CODEX_KEYSTORE:-}" ]; then
+            expected=f1b5c9a4a96d59aa7d32e49449f8e5b137b39f1b47efd9411c5ec2849e1736f6
+            if ! grep -qi "$expected" /tmp/apksigner.txt; then
+              echo "::error::$apk is not signed with keystore/codex-sideload.jks"
+              exit 1
+            fi
+          fi
+          apk_bytes="$(stat -c %s "$apk")"
+          echo "APK size: $((apk_bytes / 1024 / 1024)) MiB ($apk_bytes bytes)"
+          if ! unzip -l "$apk" | grep -qE 'lib/arm64-v8a/libtawcroot\.so'; then
+            echo "::error::$apk is missing lib/arm64-v8a/libtawcroot.so"
+            exit 1
+          fi
+          staged=app/src/main/assets/runtime
+          unzip -lv "$apk" | awk '$8 ~ /^assets\/runtime\// { print $1, $2, $8 }' | sort -k3 > /tmp/apk-payloads.txt
+          for f in "$staged"/*; do
+            printf '%s %s %s\n' "$(stat -c %s "$f")" Stored "assets/runtime/$(basename "$f")"
+          done | sort -k3 > /tmp/staged-payloads.txt
+          if [ "$(wc -l < /tmp/apk-payloads.txt)" -lt 6 ]; then
+            echo "::error::expected at least six runtime payloads in the APK"
+            exit 1
+          fi
+          diff -u /tmp/staged-payloads.txt /tmp/apk-payloads.txt
+          if [ "$apk_bytes" -gt $((260 * 1024 * 1024)) ]; then
+            echo "::error::APK is $((apk_bytes / 1024 / 1024)) MiB, over the 260 MiB ceiling"
+            exit 1
+          fi
+          rev="$(unzip -p "$apk" assets/runtime-revision.txt 2>/dev/null | tr -d '[:space:]' || true)"
+          if [ "${#rev}" -ne 16 ]; then
+            echo "::error::assets/runtime-revision.txt missing or invalid: '${rev}'"
+            exit 1
+          fi
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: codex-android-${{ matrix.variant }}
+          path: app/build/outputs/apk/release/*.apk
+          compression-level: 0
+          if-no-files-found: error
+      - name: Upload R8 mapping artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: r8-mapping-${{ matrix.variant }}
+          path: app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: ignore

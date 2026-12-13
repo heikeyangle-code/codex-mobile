@@ -1,0 +1,165 @@
+{
+  "codex": {
+    "version": "0.177.4",
+    "upstreamTag": "rust-v0.177.4",
+    "termuxTag": "rust-v0.177.4-termux",
+    "configSchemaSha256": "0b12ffb2a8b29e3e9b9f92f222690fbe92c566d1c122854932ccfd8d62dc2e8f",
+    "linuxMusl": {
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-aarch64-unknown-linux-musl.tar.gz",
+      "sha256": "191243322a421a9d6004051abae7258438566b726ac748d91a10c6aaf01bfeff",
+      "why": "Official static musl aarch64 Codex CLI & App Server binary for Ubuntu 24.04 containers (zero glibc mismatch)"
+    },
+    "termuxAndroid": {
+      "url": "https://github.com/wallentx/codex-termux/releases/download/rust-v0.177.4-termux/codex-aarch64-linux-android.tar.gz",
+      "sha256": "0c83e621c0851ce5c09fbc2e5bebf905467fc6e1dc9a812677439c0a9d3b6a76",
+      "why": "Native Android bionic aarch64 Codex binary for Termux runtime (includes Android sun_path and file-lock patches)"
+    }
+  },
+  "artifacts": {
+    "codexLinuxMusl": {
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-aarch64-unknown-linux-musl.tar.gz",
+      "sha256": "191243322a421a9d6004051abae7258438566b726ac748d91a10c6aaf01bfeff",
+      "why": "Official OpenAI Codex CLI + App Server static musl binary for Ubuntu 24.04"
+    },
+    "proot": {
+      "url": "https://packages.termux.dev/apt/termux-main/pool/main/p/proot/proot_5.1.107.105_aarch64.deb",
+      "sha256": "da329490a50b9708d3be17357013cb3cd1c20b84c1849b51d437cb19ea2b1439",
+      "why": "User-space syscall translator; universal rootless container fallback"
+    },
+    "libtalloc": {
+      "url": "https://packages.termux.dev/apt/termux-main/pool/main/libt/libtalloc/libtalloc_2.5.0_aarch64.deb",
+      "sha256": "556591f43bb773ad8777e1a29522640866a55f95dab71914418b94a8c58ad5a7",
+      "why": "PRoot's non-Bionic runtime dependency (aliased as libtalloc.so.2)"
+    },
+    "libandroidShmem": {
+      "url": "https://packages.termux.dev/apt/termux-main/pool/main/liba/libandroid-shmem/libandroid-shmem_0.7_aarch64.deb",
+      "sha256": "0da3a24d558b93c92bcf8d611e0826a99ff96e396b148e6cdf33b47c47c57ff6",
+      "why": "PRoot Android shared memory dependency"
+    },
+    "ubuntuBase": {
+      "url": "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04.3/release/ubuntu-base-24.04.3-base-arm64.tar.gz",
+      "sha256": "7b2dced6dd56ad5e4a813fa25c8de307b655fdabc6ea9213175a92c48dabb048",
+      "why": "Ubuntu 24.04.3 LTS arm64 glibc 2.39 userland"
+    },
+    "node": {
+      "url": "https://nodejs.org/dist/v24.22.1/node-v24.22.1-linux-arm64.tar.xz",
+      "sha256": "dbabf7a1cbf947e6059ffad2c27b80041db97dea1e553b62afdee7f13fca336e",
+      "why": "On-demand Node 24 LTS runtime for Channel B pi-ai Responses gateway and user JS/TS tooling (never booted for Channel A)"
+    },
+    "ripgrep": {
+      "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-aarch64-unknown-linux-musl.tar.gz",
+      "sha256": "800b1e7206afe799dfb5a6901f23147cfaabe0e52210538100f61e86e1740915",
+      "why": "Fast static musl search tool required by Codex search tools"
+    },
+    "fd": {
+      "url": "https://github.com/sharkdp/fd/releases/download/v10.2.0/fd-v10.2.0-aarch64-unknown-linux-musl.tar.gz",
+      "sha256": "4e8e596646d047d904f2c5ca74b39dccc69978b6e1fb101094e534b0b59c1bb0",
+      "why": "Fast static musl file finder"
+    },
+    "git": {
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/g/git/git_2.43.0-1ubuntu7.5_arm64.deb",
+      "sha256": "10e1c3b8ae696529518a1b7e01b80caa1ee833d30845b684a1ef1b959bcd3a6c",
+      "why": "Git CLI for Codex workspace diffs, commits, worktrees, and HTTPS clones"
+    },
+    "caCertificates": {
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/c/ca-certificates/ca-certificates_20261130ubuntu0.24.04.1_all.deb",
+      "sha256": "6feae1120bdccd6ed2c8895b965f83868e6d9bbe02ea95a37c1546ac86608364",
+      "why": "Mozilla root CA bundle (/etc/ssl/certs/ca-certificates.crt) required for Codex and Git TLS"
+    },
+    "libcurlGnutls": {
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/c/curl/libcurl3t64-gnutls_8.5.0-2ubuntu10.16_arm64.deb",
+      "sha256": "057490ffc9901df7fe09913e381442fc7615bb972a1dc4198e38bcf840447e77",
+      "why": "libcurl-gnutls.so.4 for git-remote-http"
+    },
+    "libbrotli1": {
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/b/brotli/libbrotli1_1.1.0-2ubuntu0.1_arm64.deb",
+      "sha256": "911411fb6fdfb4ab91dd4242f5a0a5e1f47b38e003a25c8dc7730238cb323e18",
+      "why": "libcurl DT_NEEDED closure"
+    },
+    "libnghttp2": {
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/n/nghttp2/libnghttp2-14_1.59.0-1ubuntu0.5_arm64.deb",
+      "sha256": "53358ea3e806c43b858c47b035137755cececb050cf059a6fa60b8ff438aa5fe",
+      "why": "libcurl DT_NEEDED closure"
+    },
+    "libexpat1": {
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/e/expat/libexpat1_2.6.1-2ubuntu0.9_arm64.deb",
+      "sha256": "347e373112ef9d55394e8cc260a2a0c10e869d85e213373e86e652e37f3fb39d",
+      "why": "libcurl DT_NEEDED closure"
+    },
+    "libpsl5t64": {
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/libp/libpsl/libpsl5t64_0.21.2-1.1build1_arm64.deb",
+      "sha256": "886d485c74567b855bcd19b6f353a769a08b58c111b2d8275a908a469c15d4bf",
+      "why": "libcurl DT_NEEDED closure"
+    },
+    "librtmp1": {
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/r/rtmpdump/librtmp1_2.4+20151223.gitfa8646d.1-2build7_arm64.deb",
+      "sha256": "fb771b2743120d9d44ee9989fd485205680976f7bf89f2f1ac5df50238ea1db7",
+      "why": "libcurl DT_NEEDED closure"
+    },
+    "libssh4": {
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/libs/libssh/libssh-4_0.10.6-2ubuntu0.6_arm64.deb",
+      "sha256": "bacd0de7be7b3ae2a623be826b3b1cfd31bff603d2cc9fd09ae11af1b1694205",
+      "why": "libcurl DT_NEEDED closure"
+    },
+    "libsasl2": {
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/c/cyrus-sasl2/libsasl2-2_2.1.28+dfsg1-5ubuntu3.2_arm64.deb",
+      "sha256": "47366c8736850a4d661da6eba2d99cb0bcb88d379739cbfd1730190f1d16ccd8",
+      "why": "libcurl DT_NEEDED closure"
+    },
+    "libkrb5": {
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/k/krb5/libkrb5-3_1.20.1-6ubuntu2.12_arm64.deb",
+      "sha256": "606a14a1ae216d02c4e1bdb326547ed3f2742a035fbed3924a23e89125f1cfdc",
+      "why": "libcurl DT_NEEDED closure"
+    },
+    "libgssapiKrb5": {
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/k/krb5/libgssapi-krb5-2_1.20.1-6ubuntu2.12_arm64.deb",
+      "sha256": "5e44d0198cac575e4b21bc95a43a91194749ae5717d4934b64f6e3aa1695dd16",
+      "why": "libcurl DT_NEEDED closure"
+    },
+    "libk5crypto3": {
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/k/krb5/libk5crypto3_1.20.1-6ubuntu2.12_arm64.deb",
+      "sha256": "f2ef096f8df6923b140d20d480a34d1727c1afe85b735cec51e2a8b1900d85a8",
+      "why": "libkrb5 DT_NEEDED closure"
+    },
+    "libkrb5support0": {
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/k/krb5/libkrb5support0_1.20.1-6ubuntu2.12_arm64.deb",
+      "sha256": "8baf4d50b3777b44d8d29124850893110dcabe33574e747d51dc17d48b01c478",
+      "why": "libkrb5 DT_NEEDED closure"
+    },
+    "libkeyutils1": {
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/k/keyutils/libkeyutils1_1.6.3-3build1_arm64.deb",
+      "sha256": "d141e94ed3b32ea6540f2e927a83b3d42cd4378256a1aad60cda583ffdbd78af",
+      "why": "libkrb5 DT_NEEDED closure"
+    },
+    "libldap2": {
+      "url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/o/openldap/libldap2_2.6.10+dfsg-0ubuntu0.24.04.1_arm64.deb",
+      "sha256": "60893ca2782c2e52dc3b7b192be0169228beb91f7c87e93abaeca5871c5f16ee",
+      "why": "libcurl DT_NEEDED closure"
+    },
+    "prorootLauncher": {
+      "url": "https://github.com/coderredlab/proroot/releases/download/v1.2.8/libproroot.so",
+      "sha256": "a4e74d75b66cdc02b080adfe863dbf9951c3b30610d77beddc95488d5fe5de01",
+      "why": "Proroot v1.2.8 launcher binary (Proprietary third-party)"
+    },
+    "prorootRuntime": {
+      "url": "https://github.com/coderredlab/proroot/releases/download/v1.2.8/libproroot-runtime.so",
+      "sha256": "8c47a0a7db32d84c179ebb5bf3640f655a3181860ece5886ae44d92858730c34",
+      "why": "Proroot v1.2.8 in-process runtime hook"
+    },
+    "prorootLinker": {
+      "url": "https://github.com/coderredlab/proroot/releases/download/v1.2.8/libproroot-linker.so",
+      "sha256": "51a0ec5bfed00e572a0de09e22d9057e2befc386b78e426613d3e0ab03f4ecee",
+      "why": "Proroot v1.2.8 ELF interpreter"
+    },
+    "prorootBridge": {
+      "url": "https://github.com/coderredlab/proroot/releases/download/v1.2.8/libproroot-bridge.so",
+      "sha256": "1c5bc9537a270e8bf8b1c70222813f57b60b828bfb5503ddf8fe37685092de2f",
+      "why": "Proroot v1.2.8 trampoline bridge"
+    },
+    "prorootStubLoader": {
+      "url": "https://github.com/coderredlab/proroot/releases/download/v1.2.8/libproroot-stub-loader.so",
+      "sha256": "06c6624db3bdc45b9ced151cd781df439a37b47731d244b93e9d6a58cd48cde0",
+      "why": "Proroot v1.2.8 static/static-pie stub loader"
+    }
+  }
+}

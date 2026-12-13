@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">Codex</string>
+    <string name="nav_chat">Chat</string>
+    <string name="nav_workspace">Terminal</string>
+    <string name="nav_models">Models</string>
+    <string name="nav_settings">Settings</string>
+
+    <string name="runtime_ready_title">Codex Runtime Ready</string>
+    <string name="runtime_booting_title">Preparing Codex Runtime</string>
+    <string name="runtime_error_title">Runtime Setup Issue</string>
+    <string name="runtime_retry">Retry</string>
+    <string name="runtime_repair">Repair Without Data Loss</string>
+    <string name="runtime_system_ubuntu">Ubuntu 24.04 Container</string>
+    <string name="runtime_system_termux">Native Termux</string>
+
+    <string name="settings_appearance">Appearance &amp; Theme</string>
+    <string name="settings_language">Display Language</string>
+    <string name="settings_runtime_system">Execution System</string>
+    <string name="settings_container_engine">Container Engine</string>
+    <string name="settings_background_reliability">Background Reliability</string>
+    <string name="settings_battery_desc">Disable battery optimization to prevent Android from freezing long-running Codex turns or terminals.</string>
+    <string name="settings_battery_action">Open Battery Settings</string>
+    <string name="settings_upstream_version">Upstream Codex %1$s</string>
+</resources>

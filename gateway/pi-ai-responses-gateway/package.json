@@ -1,0 +1,10 @@
+{
+  "name": "codex-pi-ai-responses-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "On-demand loopback OpenAI /v1/responses SSE translation gateway for Channel B extended providers (powered by @earendil-works/pi-ai in Phase 2)",
+  "scripts": {
+    "test": "node test.mjs"
+  }
+}
