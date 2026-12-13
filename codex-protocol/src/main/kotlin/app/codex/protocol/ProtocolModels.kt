@@ -336,6 +336,7 @@ data class ThreadRecord(
     val cwd: String = "",
     val cliVersion: String = "",
     val archived: Boolean = false,
+    val status: JsonElement? = null,
     val turns: List<TurnRecord> = emptyList(),
 ) {
     val displayTitle: String

@@ -15,8 +15,10 @@ import app.codex.core.runtime.RuntimePaths
 import app.codex.core.runtime.termux.GuestSystem
 import app.codex.core.runtime.termux.TermuxEnvironment
 import app.codex.core.terminal.CodexEngineController
+import app.codex.core.terminal.CodexEngineService
 import app.codex.protocol.ClientInfo
 import app.codex.protocol.CodexClient
+import app.codex.protocol.CodexMethods
 import app.codex.protocol.CodexRpcClient
 import app.codex.protocol.CodexSessionState
 import app.codex.protocol.CodexStateReducer
@@ -57,7 +59,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  */
 class CodexAppServerHost {
 
-    enum class TransportMode { WebSocket, Stdio }
+    enum class TransportMode { WebSocket, Stdio, RemoteWebSocket }
 
     sealed interface HostStatus {
         data object Stopped : HostStatus
@@ -67,6 +69,7 @@ class CodexAppServerHost {
             val codexHome: String,
             val transportMode: TransportMode,
             val wsUrl: String? = null,
+            val isRemote: Boolean = false,
         ) : HostStatus
 
         data class Failed(
@@ -97,6 +100,7 @@ class CodexAppServerHost {
     private var requestPumpJob: Job? = null
     private var activeWsUrl: String? = null
     private var activeBearerToken: String? = null
+    private var isRemoteConnection: Boolean = false
     private val stderrTail = CopyOnWriteArrayList<String>()
 
     private var lastContext: Context? = null
@@ -163,27 +167,68 @@ class CodexAppServerHost {
     }
 
     /**
-     * Reconnect WebSocket after Android Doze / backgrounding, re-spawning the daemon if
-     * the kernel reaped it, and replaying `thread/resume` when [activeThreadId] is set.
+     * Connect directly to a remote or paired desktop `codex app-server` daemon (Mode B / C)
+     * over WebSocket (`ws://` or `wss://`) with optional bearer capability token.
+     */
+    suspend fun connectRemote(
+        context: Context,
+        wsUrl: String,
+        bearerToken: String? = null,
+    ): Result<CodexClient> = lifecycleMutex.withLock {
+        stopLocked()
+        lastContext = context.applicationContext
+        val cleanUrl = wsUrl.trim()
+        if (!cleanUrl.startsWith("ws://") && !cleanUrl.startsWith("wss://")) {
+            val err = tr("远程地址必须以 ws:// 或 wss:// 开头", "Remote URL must start with ws:// or wss://")
+            _status.value = HostStatus.Failed(err)
+            return Result.failure(IllegalArgumentException(err))
+        }
+        _status.value = HostStatus.Starting(tr("正在连接远程 Codex 守护进程…", "Connecting to remote Codex daemon…"))
+        val attempt = runCatching {
+            activeWsUrl = cleanUrl
+            activeBearerToken = bearerToken?.takeIf { it.isNotBlank() }
+            isRemoteConnection = true
+            val transport = WebSocketCodexTransport(
+                wsUrl = cleanUrl,
+                bearerToken = activeBearerToken,
+            )
+            attachRpcClientLocked(
+                transport = transport,
+                mode = TransportMode.RemoteWebSocket,
+                wsUrl = cleanUrl,
+            )
+        }
+        attempt.onFailure { err ->
+            isRemoteConnection = false
+            _status.value = HostStatus.Failed(err.message ?: err::class.java.simpleName)
+        }
+        return attempt
+    }
+
+    /**
+     * Reconnect WebSocket after Android Doze / backgrounding or 1006 backpressure drop,
+     * re-spawning the local daemon if reaped, and performing authoritative reconciliation
+     * (`thread/read` + `thread/resume` + `thread/queue/list` + `thread/goal/get`).
      */
     suspend fun ensureConnected(activeThreadId: String? = _session.value.activeThreadId): Result<CodexClient> {
         val current = client
+        val processAlive = isRemoteConnection || serverProcess?.isAlive == true
         if (current != null &&
             current.rpc.connectionState.value == CodexTransport.ConnectionState.Connected &&
-            serverProcess?.isAlive == true
+            processAlive
         ) {
             return Result.success(current)
         }
 
-        // Fast-path: daemon process is still alive on ws://127.0.0.1, just reconnect socket.
+        // Fast-path: remote daemon or still-running local loopback daemon — reconnect WS cleanly.
         val wsUrl = activeWsUrl
         val token = activeBearerToken
-        if (serverProcess?.isAlive == true && wsUrl != null) {
+        if (processAlive && wsUrl != null) {
             val reconnected = lifecycleMutex.withLock {
                 runCatching {
                     attachRpcClientLocked(
                         transport = WebSocketCodexTransport(wsUrl = wsUrl, bearerToken = token),
-                        mode = TransportMode.WebSocket,
+                        mode = if (isRemoteConnection) TransportMode.RemoteWebSocket else TransportMode.WebSocket,
                         wsUrl = wsUrl,
                     )
                 }
@@ -191,36 +236,39 @@ class CodexAppServerHost {
             if (reconnected.isSuccess) {
                 val c = reconnected.getOrThrow()
                 if (!activeThreadId.isNullOrBlank()) {
-                    runCatching {
-                        val resumed = c.threads.resume(ThreadResumeParams(threadId = activeThreadId))
-                        _session.value = CodexStateReducer.onThreadHydrated(
-                            state = _session.value,
-                            thread = resumed.thread,
-                            model = resumed.model,
-                            modelProvider = resumed.modelProvider,
-                            cwd = resumed.cwd,
-                        )
-                    }
+                    reconcileActiveThread(c, activeThreadId)
                 }
                 return Result.success(c)
             }
+        }
+
+        if (isRemoteConnection) {
+            return Result.failure(IllegalStateException(tr("远程 Codex 连接已断开", "Remote Codex daemon disconnected")))
         }
 
         val ctx = lastContext ?: return Result.failure(IllegalStateException("CodexAppServerHost not configured"))
         val paths = lastPaths ?: return Result.failure(IllegalStateException("CodexAppServerHost missing RuntimePaths"))
         return start(ctx, paths, lastSystem, lastEngine).onSuccess { c ->
             if (!activeThreadId.isNullOrBlank()) {
-                runCatching {
-                    val resumed = c.threads.resume(ThreadResumeParams(threadId = activeThreadId))
-                    _session.value = CodexStateReducer.onThreadHydrated(
-                        state = _session.value,
-                        thread = resumed.thread,
-                        model = resumed.model,
-                        modelProvider = resumed.modelProvider,
-                        cwd = resumed.cwd,
-                    )
-                }
+                reconcileActiveThread(c, activeThreadId)
             }
+        }
+    }
+
+    private suspend fun reconcileActiveThread(c: CodexClient, threadId: String) {
+        runCatching {
+            val resumed = c.threads.resume(ThreadResumeParams(threadId = threadId))
+            val authoritative = runCatching { c.threads.read(threadId, includeTurns = true).thread }
+                .getOrDefault(resumed.thread)
+            val queued = runCatching { c.workflow.queueList(threadId).data }.getOrDefault(emptyList())
+            val goal = runCatching { c.workflow.goalGet(threadId) }.getOrNull()
+            _session.value = CodexStateReducer.onThreadHydrated(
+                state = _session.value,
+                thread = authoritative,
+                model = resumed.model,
+                modelProvider = resumed.modelProvider,
+                cwd = resumed.cwd,
+            ).copy(queuedTurns = queued, goal = goal)
         }
     }
 
@@ -376,7 +424,10 @@ class CodexAppServerHost {
                 title = "Codex for Android",
                 version = BuildConfig.VERSION_NAME,
             ),
-            capabilities = InitializeCapabilities(experimentalApi = true),
+            capabilities = InitializeCapabilities(
+                requiredHumanApproval = true,
+                experimentalApi = true,
+            ),
         )
         client = codexClient
         _session.value = CodexStateReducer.onInitialized(_session.value, init)
@@ -385,6 +436,7 @@ class CodexAppServerHost {
             codexHome = init.codexHome,
             transportMode = mode,
             wsUrl = wsUrl,
+            isRemote = mode == TransportMode.RemoteWebSocket,
         )
         CodexEngineController.updateStatus {
             it.copy(
@@ -399,6 +451,28 @@ class CodexAppServerHost {
                 val next = CodexStateReducer.onNotification(_session.value, notif)
                 _session.value = next
                 syncEngineNotification(next)
+                when (notif.method) {
+                    CodexMethods.NOTIFY_THREAD_QUEUE_CHANGED -> {
+                        val tid = next.activeThreadId
+                        if (!tid.isNullOrBlank()) {
+                            scope.launch {
+                                runCatching { codexClient.workflow.queueList(tid).data }.onSuccess { q ->
+                                    _session.value = _session.value.copy(queuedTurns = q)
+                                }
+                            }
+                        }
+                    }
+
+                    CodexMethods.NOTIFY_TURN_COMPLETED -> {
+                        val tid = next.activeThreadId
+                        val turnId = next.activeTurnId
+                        if (!tid.isNullOrBlank() && !turnId.isNullOrBlank()) {
+                            scope.launch {
+                                runCatching { codexClient.workflow.requestPrediction(tid, turnId) }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -420,12 +494,29 @@ class CodexAppServerHost {
             state.turnInFlight -> CodexEngineController.Phase.RunningTurn
             else -> CodexEngineController.Phase.Idle
         }
+        val activeTurnLabel = when (phase) {
+            CodexEngineController.Phase.WaitingApproval ->
+                tr("等待审批（${state.pendingRequests.size} 项）", "Needs input (${state.pendingRequests.size})")
+            CodexEngineController.Phase.RunningTurn ->
+                state.activeThreadName?.takeIf { it.isNotBlank() }
+                    ?: tr("Codex 正在执行任务…", "Codex turn running…")
+            CodexEngineController.Phase.Idle ->
+                if (state.isPersistentResting) tr("Persistent 休眠中 (0 tok)", "Persistent resting (0 tok)")
+                else state.activeThreadName.orEmpty()
+            else -> ""
+        }
         CodexEngineController.updateStatus {
             it.copy(
                 phase = phase,
                 engineAttached = true,
+                detail = activeTurnLabel.ifBlank { it.detail },
                 indeterminate = phase == CodexEngineController.Phase.RunningTurn,
             )
+        }
+        if (phase == CodexEngineController.Phase.RunningTurn || phase == CodexEngineController.Phase.WaitingApproval) {
+            lastContext?.let { ctx ->
+                runCatching { CodexEngineController.startForeground(ctx) }
+            }
         }
     }
 
@@ -441,6 +532,7 @@ class CodexAppServerHost {
         client = null
         activeWsUrl = null
         activeBearerToken = null
+        isRemoteConnection = false
 
         val pid = serverPid
         serverPid = -1

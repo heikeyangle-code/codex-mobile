@@ -23,19 +23,24 @@ Accordingly, Codex for Android follows upstream's explicit external-container pa
 - Never write the retired `approval_policy = "untrusted"` into `config.toml`.
 - Always create `$CODEX_HOME` before spawning `codex` and set `cli_auth_credentials_store = "file"`.
 
-## 3. Navigation & 4-Screen Information Architecture
+## 3. Three-Deck Adaptive Frontend & Optical/Haptic Stack
 
-Built on **Jetpack Compose BOM `2026.12.00` (Material 3 1.5 Expressive)** + **Navigation 3 (`1.2.2`)** + domain-split controllers (strictly ≤ 600 lines per controller):
+Built on **Jetpack Compose BOM `2026.12.00` (Compose 1.13 + Material 3 1.5 Expressive)** + **Navigation 3 (`1.2.2`)** + **Haze 2.2 Liquid Glass** + single-pass **AGSL RuntimeShaders** + domain-split controllers (strictly ≤ 650 lines per controller):
 
-1. **Conversation & Execution Stream**: Full native rendering of all 19 upstream `ThreadItemPayload` variants, streaming zero-throttle Markdown/MathJax/Mermaid/Syntax/Diff cards, interactive `ApprovalSheet` / `UserInputSheet` / MCP Elicitation drawers, and floating `Composer` (Model, Reasoning Effort, Collaboration Mode `Default|Plan`, Service Tier, `@file` fuzzy mentions, `$skill` triggers, multimodal images, `turn/steer` & `turn/interrupt`).
-2. **Thread Drawer & Search**: Project-grouped threads, search, archive/unarchive, fork, revert (`thread/revert`), compact, sections, and live background-running status with automatic `thread/resume` replay.
-3. **Workspace & Native Terminal**: Workspace directory switcher, Git diff & file browser (`fs/*`), and persistent multi-tab 60fps Termux `TerminalView` + `libtermux.so` PTY synchronized to the active dual system.
-4. **Dual-Channel Models & Settings**: Native Channel A login/quotas, Channel B extended provider probing & silent capability completion, dual-system & 4-engine switching, MCP/Skills/Plugins/Apps/Hooks/Memory/Remote Control management, Android battery optimization & Phantom Process Killer guidance, and validated `config.toml` editor.
+- **Adaptive Spatial Topology**:
+  - **Phone (`sw < 600dp`)**: Single-handed Three-Deck — **Deck 0** (`86%` Glass Navigation Drawer with Activity Inbox, Projects + Collapse All, Pinned, Recents + optimistic-lock unread blue dots) ↔ **Deck 1** (Central Thread Canvas + Floating `48dp` Top Dynamic Capsule with pull-down Command Palette + 3-Layer Floating Liquid Glass Thumb Command Dock) ↔ **Deck 2** (Fullscreen Multi-Tool Engineering Workbench).
+  - **Foldable (`600dp ≤ sw < 840dp`)**: Dual-pane Split (Deck 1 + Deck 2 side-by-side + Deck 0 Drawer).
+  - **Tablet / Android 17 Desktop (`sw ≥ 840dp`)**: Persistent 3-pane desktop topology (`275dp` Deck 0 + Deck 1 + Deck 2).
+- **Deck 1 Execution Stream & Thumb Command Dock**:
+  - All **19 upstream `ThreadItemPayload` variants** rendered with zero-throttle streaming Markdown/MathJax/Mermaid/Syntax/Diff cards, AGSL viewport-clamped 112° thinking shimmer (`onVisibilityChanged`-gated), Read Aloud (`TextToSpeech`), Fork/Reuse long-press menu, and Side Chat scratchpad.
+  - High-elevation Glass Approval Callout (`CommandExecution`, `FileChange`, `ToolUserInput`, `McpElicitation`, `Permissions`) featuring anti-misclick double-confirm for destructive commands and one-step **Decline & Steer**.
+  - 3-Layer Thumb Command Dock: Goal/Plan wavy progress & Swipe-to-Steer Queue bar, Precision Model & Stepped Reasoning Slider (`Instant → Ultra` + `∞ Persistent` + Circular Token Gauge), Ghost Predictions, Live Dictation waveform, and Embedded Photo Picker.
+- **Deck 2 Engineering Workbench**:
+  - **Code Review Diff**: Unstaged / Staged / Last Turn scopes, wrap & collapse-tests toggles, swipe-right Stage / swipe-left Revert, and line `+` **Inline Annotations** batched into a single Agent prompt.
+  - **Files & Artifact Previewer**: Breadcrumbs, ripgrep fuzzy filter, syntax-highlighted code viewer/editor with `:lineNumber` highlight, and in-memory ZIP stream inspector.
+  - **Multi-Tab 60fps PTY Terminal**: `:core-terminal` Termux `TerminalView` + extra-key bar.
+  - **Lazy Browser & Annotate/Adjust**: Zero-cold-start `WebView` with DOM element picker, visual style adjustment target bar, and direct Deck 1 Composer injection.
+- **4-Tier Optical Degradation & Wideband Haptics**:
+  - Automatically adapts across **Tier S** (API 36+ full Haze 2.2 liquid glass + AGSL rim/shimmer + PWLE `BasicEnvelopeBuilder` / `WaveformEnvelopeBuilder`), **Tier A** (API 33–35), **Tier B** (API 31–32), and **Tier C** (API 26–30 / Reduce Blur / Thermal / Low-RAM opaque neutral charcoal `#141414`–`#343434`), with independent Reduce Motion & Shimmer toggles and 15 official `[tui] theme` presets + AMOLED pure black option.
+- **Android 16/17 System Integration**: `Notification.ProgressStyle` Live Updates with lockscreen Approve/Decline actions, `CodexAppshotTileService` Quick Settings Tile, `codex://` deep links, `ACTION_SEND` share receiver, and `onResume` authoritative reconnect reconciliation.
 
-## 4. Phased Delivery Roadmap
-
-- **Phase 0 (Foundation)**: Archive `archive/legacy-v1`, wipe legacy repo, establish 7-module Gradle layout, extract theme-free `:core-i18n`, `:core-runtime`, `:core-render`, `:core-terminal`, land fresh `CodexTheme` + Phase 0 dual-system shell + real terminal + 6-job CI green.
-- **Phase 1 (Protocol & Runtime Host)**: Full `:codex-protocol` client/reducer/contract suite against `rust-v0.177.4` + `CodexRuntimeHost` (WS capability-token + STDIO fallback + FGS reconnect replay).
-- **Phase 2 (Dual-Channel Models & Gateway)**: Complete Channel A auth/quotas/providers + rewritten true-streaming multimodal `@earendil-works/pi-ai` `/v1/responses` SSE gateway + endpoint probe & silent capability enrichment.
-- **Phase 3 (Native 4-Screen Codex UI)**: Full 19-item transcript rendering, approval/elicitation drawers, composer, thread drawer, workspace/diff, ecosystem & settings screens, `config.toml` editor.
-- **Phase 4 (Performance & Release Hardening)**: `CodexMemoryTrimmer` verification, cold-start/scroll benchmark & guards, full bilingual audit, dual APK (`sideload28` + `modern36`) release readiness.

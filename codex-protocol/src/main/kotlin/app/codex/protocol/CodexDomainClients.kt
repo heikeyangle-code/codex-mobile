@@ -25,8 +25,11 @@ class CodexClient(
     val config = ConfigClient(rpc)
     val threads = ThreadsClient(rpc)
     val turns = TurnsClient(rpc)
+    val workflow = ThreadWorkflowClient(rpc)
+    val projects = ProjectsClient(rpc)
     val ecosystem = EcosystemClient(rpc)
     val workspace = WorkspaceClient(rpc)
+    val remote = RemoteAndSystemClient(rpc)
 
     suspend fun initialize(
         clientInfo: ClientInfo = ClientInfo(),

@@ -29,6 +29,8 @@ object CodexMethods {
     const val ACCOUNT_LOGOUT = "account/logout"
     const val ACCOUNT_RATE_LIMITS_READ = "account/rateLimits/read"
     const val ACCOUNT_USAGE_READ = "account/usage/read"
+    const val ACCOUNT_VOICE_SETTINGS_READ = "account/voiceSettings/read"
+    const val ACCOUNT_VOICE_SETTINGS_WRITE = "account/voiceSettings/write"
     const val ACCOUNT_UPDATED = "account/updated"
     const val ACCOUNT_LOGIN_COMPLETED = "account/login/completed"
     const val ACCOUNT_RATE_LIMITS_UPDATED = "account/rateLimits/updated"
@@ -46,6 +48,18 @@ object CodexMethods {
     const val CONFIG_BATCH_WRITE = "config/batchWrite"
     const val CONFIG_REQUIREMENTS_READ = "configRequirements/read"
 
+    // --- Projects & Thread Sections ---
+    const val PROJECT_LIST = "project/list"
+    const val PROJECT_READ = "project/read"
+    const val PROJECT_CREATE = "project/create"
+    const val PROJECT_UPDATE = "project/update"
+    const val PROJECT_DELETE = "project/delete"
+    const val THREAD_SECTION_LIST = "threadSection/list"
+    const val THREAD_SECTION_CREATE = "threadSection/create"
+    const val THREAD_SECTION_UPDATE = "threadSection/update"
+    const val THREAD_SECTION_DELETE = "threadSection/delete"
+    const val THREAD_SECTION_MOVE = "thread/section/move"
+
     // --- Threads ---
     const val THREAD_START = "thread/start"
     const val THREAD_RESUME = "thread/resume"
@@ -53,17 +67,39 @@ object CodexMethods {
     const val THREAD_LIST = "thread/list"
     const val THREAD_READ = "thread/read"
     const val THREAD_TURNS_LIST = "thread/turns/list"
+    const val THREAD_IMAGES_READ = "thread/images/read"
     const val THREAD_ITEMS_READ = "thread/items/read"
     const val THREAD_SEARCH = "thread/search"
+    const val THREAD_SEARCH_STREAM = "thread/search/stream"
+    const val THREAD_SEARCH_STREAM_CANCEL = "thread/search/stream/cancel"
     const val THREAD_ARCHIVE = "thread/archive"
     const val THREAD_UNARCHIVE = "thread/unarchive"
     const val THREAD_DELETE = "thread/delete"
     const val THREAD_UNSUBSCRIBE = "thread/unsubscribe"
     const val THREAD_NAME_SET = "thread/name/set"
+    const val THREAD_METADATA_UPDATE = "thread/metadata/update"
+    const val THREAD_SETTINGS_UPDATE = "thread/settings/update"
+    const val THREAD_READ_STATE_UPDATE = "thread/readState/update"
+    const val THREAD_QUEUE_ADD = "thread/queue/add"
+    const val THREAD_QUEUE_LIST = "thread/queue/list"
+    const val THREAD_QUEUE_UPDATE = "thread/queue/update"
+    const val THREAD_QUEUE_DELETE = "thread/queue/delete"
+    const val THREAD_QUEUE_REORDER = "thread/queue/reorder"
+    const val THREAD_QUEUE_START = "thread/queue/start"
+    const val THREAD_PREDICTION_REQUEST = "thread/prediction/request"
+    const val THREAD_GOAL_GET = "thread/goal/get"
+    const val THREAD_GOAL_SET = "thread/goal/set"
+    const val THREAD_GOAL_CLEAR = "thread/goal/clear"
     const val THREAD_COMPACT_START = "thread/compact/start"
     const val THREAD_REVERT = "thread/revert"
+    const val THREAD_APPROVE_GUARDIAN_DENIED = "thread/approveGuardianDeniedAction"
+    const val THREAD_PREPARE_APPROVED_PLAN = "thread/prepareApprovedPlan"
     const val THREAD_SHELL_COMMAND = "thread/shellCommand"
+    const val THREAD_BACKGROUND_TERMINALS_LIST = "thread/backgroundTerminals/list"
+    const val THREAD_BACKGROUND_TERMINALS_TERMINATE = "thread/backgroundTerminals/terminate"
     const val THREAD_CLEAN_BACKGROUND_TERMINALS = "thread/backgroundTerminals/clean"
+    const val THREAD_MEMORY_READ = "thread/memory/read"
+    const val THREAD_MEMORY_MODE_SET = "thread/memoryMode/set"
     const val MEMORY_STATUS = "memory/status"
     const val MEMORY_RESET = "memory/reset"
 
@@ -77,8 +113,11 @@ object CodexMethods {
     const val SKILLS_LIST = "skills/list"
     const val SKILLS_CONFIG_WRITE = "skills/config/write"
     const val PLUGIN_LIST = "plugin/list"
+    const val PLUGIN_SEARCH = "plugin/search"
     const val PLUGIN_INSTALL = "plugin/install"
     const val PLUGIN_UNINSTALL = "plugin/uninstall"
+    const val MARKETPLACE_ADD = "marketplace/add"
+    const val MARKETPLACE_UPGRADE = "marketplace/upgrade"
     const val MCP_SERVER_STATUS_LIST = "mcpServerStatus/list"
     const val MCP_SERVER_RELOAD = "config/mcpServer/reload"
     const val MCP_SERVER_OAUTH_LOGIN = "mcpServer/oauth/login"
@@ -87,15 +126,28 @@ object CodexMethods {
     const val COLLABORATION_MODE_LIST = "collaborationMode/list"
     const val EXPERIMENTAL_FEATURE_LIST = "experimentalFeature/list"
     const val EXPERIMENTAL_FEATURE_ENABLEMENT_SET = "experimentalFeature/enablement/set"
+    const val EXTERNAL_AGENT_CONFIG_DETECT = "externalAgentConfig/detect"
+    const val EXTERNAL_AGENT_CONFIG_IMPORT = "externalAgentConfig/import"
     const val REMOTE_CONTROL_STATUS_READ = "remoteControl/status/read"
     const val REMOTE_CONTROL_ENABLE = "remoteControl/enable"
     const val REMOTE_CONTROL_DISABLE = "remoteControl/disable"
+    const val REMOTE_CONTROL_PAIRING_START = "remoteControl/pairing/start"
+    const val REMOTE_CONTROL_PAIRING_STATUS = "remoteControl/pairing/status"
+    const val REMOTE_CONTROL_CLIENT_LIST = "remoteControl/client/list"
+    const val REMOTE_CONTROL_CLIENT_REVOKE = "remoteControl/client/revoke"
     const val FUZZY_FILE_SEARCH = "fuzzyFileSearch"
+    const val FUZZY_FILE_SEARCH_SESSION_START = "fuzzyFileSearch/sessionStart"
+    const val FUZZY_FILE_SEARCH_SESSION_UPDATE = "fuzzyFileSearch/sessionUpdate"
+    const val FUZZY_FILE_SEARCH_SESSION_STOP = "fuzzyFileSearch/sessionStop"
     const val FS_READ_FILE = "fs/readFile"
     const val FS_WRITE_FILE = "fs/writeFile"
     const val FS_READ_DIRECTORY = "fs/readDirectory"
+    const val FS_CREATE_DIRECTORY = "fs/createDirectory"
+    const val FS_REMOVE = "fs/remove"
+    const val FS_GET_METADATA = "fs/getMetadata"
     const val COMMAND_EXEC = "command/exec"
     const val FEEDBACK_UPLOAD = "feedback/upload"
+    const val FEEDBACK_SAVE = "feedback/save"
 
     // --- Streaming Notifications ---
     const val NOTIFY_THREAD_STARTED = "thread/started"
@@ -103,6 +155,12 @@ object CodexMethods {
     const val NOTIFY_THREAD_NAME_UPDATED = "thread/name/updated"
     const val NOTIFY_THREAD_TOKEN_USAGE_UPDATED = "thread/tokenUsage/updated"
     const val NOTIFY_THREAD_COMPACTED = "thread/compacted"
+    const val NOTIFY_THREAD_QUEUE_CHANGED = "thread/queue/changed"
+    const val NOTIFY_THREAD_GOAL_UPDATED = "thread/goal/updated"
+    const val NOTIFY_THREAD_GOAL_CLEARED = "thread/goal/cleared"
+    const val NOTIFY_THREAD_PREDICTION_UPDATED = "thread/prediction/updated"
+    const val NOTIFY_THREAD_READ_STATE_CHANGED = "thread/readState/changed"
+    const val NOTIFY_THREAD_REVERTED = "thread/reverted"
     const val NOTIFY_TURN_STARTED = "turn/started"
     const val NOTIFY_TURN_COMPLETED = "turn/completed"
     const val NOTIFY_TURN_DIFF_UPDATED = "turn/diff/updated"
@@ -119,6 +177,7 @@ object CodexMethods {
     const val NOTIFY_MCP_PROGRESS = "item/mcpToolCall/progress"
     const val NOTIFY_AUTO_APPROVAL_STARTED = "item/autoApprovalReview/started"
     const val NOTIFY_AUTO_APPROVAL_COMPLETED = "item/autoApprovalReview/completed"
+    const val NOTIFY_STRICT_REVIEW_REQUIRED = "autoApprovalReview/strictReviewRequired"
     const val NOTIFY_MODEL_REROUTED = "model/rerouted"
     const val NOTIFY_SERVER_REQUEST_RESOLVED = "serverRequest/resolved"
     const val NOTIFY_WARNING = "warning"
@@ -148,7 +207,7 @@ data class ClientInfo(
 
 @Serializable
 data class InitializeCapabilities(
-    val requiredHumanApproval: Boolean = false,
+    val requiredHumanApproval: Boolean = true,
     val explicitGatewayOauth: Boolean = false,
     val experimentalApi: Boolean = true,
     val requestAttestation: Boolean = false,
@@ -396,8 +455,18 @@ data class CodexSessionState(
     val activeCwd: String? = null,
     val activeTurnId: String? = null,
     val turnInFlight: Boolean = false,
+    val threadStatus: String = "idle",
+    val isPersistentResting: Boolean = false,
+    val turnStartedAtMs: Long? = null,
+    val lastTurnDurationMs: Long? = null,
     val latestDiff: String? = null,
+    val diffStats: DiffLineStats = DiffLineStats(),
     val plan: TurnPlanUpdate? = null,
+    val goal: ThreadGoal? = null,
+    val queuedTurns: List<QueuedSubmission> = emptyList(),
+    val prediction: ThreadPredictionState? = null,
+    val readStateByThread: Map<String, ThreadReadState> = emptyMap(),
+    val strictReviewRequired: Boolean = false,
     val tokenUsage: ThreadTokenUsage? = null,
     val account: Account? = null,
     val rateLimits: RateLimitSnapshot? = null,
@@ -434,17 +503,27 @@ object CodexStateReducer {
                 parseItemObject(itemObj, completed = turnCompleted)?.let { hydrated.add(it) }
             }
         }
+        val inFlight = thread.turns.lastOrNull()?.status == "inProgress"
+        val rawStatus = thread.status?.let { elem ->
+            (elem as? JsonObject)?.get("type")?.jsonPrimitive?.contentOrNull
+                ?: runCatching { elem.jsonPrimitive.contentOrNull }.getOrNull()
+        } ?: if (inFlight) "active" else "idle"
         return state.copy(
             activeThreadId = thread.id,
             activeThreadName = thread.displayTitle,
             activeModel = model?.takeIf { it.isNotBlank() } ?: state.activeModel,
             activeModelProvider = modelProvider?.takeIf { it.isNotBlank() } ?: thread.modelProvider.ifBlank { state.activeModelProvider },
             activeCwd = cwd?.takeIf { it.isNotBlank() } ?: thread.cwd.ifBlank { state.activeCwd },
-            turnInFlight = thread.turns.lastOrNull()?.status == "inProgress",
+            turnInFlight = inFlight,
+            threadStatus = rawStatus,
+            isPersistentResting = rawStatus.equals("resting", ignoreCase = true) || rawStatus.equals("sleeping", ignoreCase = true),
             activeTurnId = thread.turns.lastOrNull()?.id,
             items = hydrated,
             latestDiff = null,
+            diffStats = DiffLineStats(),
             plan = null,
+            prediction = null,
+            strictReviewRequired = false,
             lastErrorMessage = null,
         )
     }
@@ -456,6 +535,20 @@ object CodexStateReducer {
                 val threadObj = obj["thread"]?.jsonObject
                 val id = threadObj?.get("id")?.jsonPrimitive?.contentOrNull ?: state.activeThreadId
                 state.copy(activeThreadId = id)
+            }
+
+            CodexMethods.NOTIFY_THREAD_STATUS_CHANGED -> {
+                val statusObj = obj["status"]
+                val statusStr = (statusObj as? JsonObject)?.get("type")?.jsonPrimitive?.contentOrNull
+                    ?: runCatching { statusObj?.jsonPrimitive?.contentOrNull }.getOrNull()
+                    ?: return state
+                val resting = statusStr.equals("resting", ignoreCase = true) ||
+                    statusStr.equals("sleeping", ignoreCase = true)
+                state.copy(
+                    threadStatus = statusStr,
+                    isPersistentResting = resting,
+                    turnInFlight = if (statusStr.equals("idle", ignoreCase = true) || resting) false else state.turnInFlight,
+                )
             }
 
             CodexMethods.NOTIFY_THREAD_NAME_UPDATED -> {
@@ -472,19 +565,71 @@ object CodexStateReducer {
                 if (parsed != null) state.copy(tokenUsage = parsed) else state
             }
 
+            CodexMethods.NOTIFY_THREAD_GOAL_UPDATED -> {
+                val goalObj = obj["goal"] ?: obj
+                val parsed = runCatching {
+                    CodexWireCodec.json.decodeFromJsonElement(ThreadGoal.serializer(), goalObj)
+                }.getOrNull()
+                if (parsed != null) state.copy(goal = parsed) else state
+            }
+
+            CodexMethods.NOTIFY_THREAD_GOAL_CLEARED -> {
+                state.copy(goal = null)
+            }
+
+            CodexMethods.NOTIFY_THREAD_PREDICTION_UPDATED -> {
+                val sourceTurnId = obj["sourceTurnId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val resultObj = obj["result"] as? JsonObject
+                val text = resultObj?.get("text")?.jsonPrimitive?.contentOrNull?.trim()
+                val nextPrediction = if (!text.isNullOrBlank()) {
+                    ThreadPredictionState(sourceTurnId = sourceTurnId, text = text)
+                } else {
+                    null
+                }
+                state.copy(prediction = nextPrediction)
+            }
+
+            CodexMethods.NOTIFY_THREAD_READ_STATE_CHANGED -> {
+                val threadId = obj["threadId"]?.jsonPrimitive?.contentOrNull ?: return state
+                val rsElem = obj["readState"] ?: return state
+                val parsed = runCatching {
+                    CodexWireCodec.json.decodeFromJsonElement(ThreadReadState.serializer(), rsElem)
+                }.getOrNull() ?: return state
+                state.copy(readStateByThread = state.readStateByThread + (threadId to parsed))
+            }
+
             CodexMethods.NOTIFY_TURN_STARTED -> {
                 val turnId = obj["turn"]?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull
                     ?: obj["turnId"]?.jsonPrimitive?.contentOrNull
-                state.copy(activeTurnId = turnId, turnInFlight = true, lastErrorMessage = null)
+                val now = notification.emittedAtMs ?: System.currentTimeMillis()
+                state.copy(
+                    activeTurnId = turnId,
+                    turnInFlight = true,
+                    threadStatus = "active",
+                    isPersistentResting = false,
+                    turnStartedAtMs = now,
+                    prediction = null,
+                    lastErrorMessage = null,
+                )
             }
 
             CodexMethods.NOTIFY_TURN_COMPLETED -> {
-                state.copy(turnInFlight = false)
+                val now = notification.emittedAtMs ?: System.currentTimeMillis()
+                val elapsed = state.turnStartedAtMs?.let { (now - it).coerceAtLeast(0L) }
+                state.copy(
+                    turnInFlight = false,
+                    threadStatus = "idle",
+                    lastTurnDurationMs = elapsed ?: state.lastTurnDurationMs,
+                    turnStartedAtMs = null,
+                )
             }
 
             CodexMethods.NOTIFY_TURN_DIFF_UPDATED -> {
                 val diff = obj["diff"]?.jsonPrimitive?.contentOrNull
-                state.copy(latestDiff = diff)
+                state.copy(
+                    latestDiff = diff,
+                    diffStats = DiffLineStats.fromUnifiedDiff(diff),
+                )
             }
 
             CodexMethods.NOTIFY_TURN_PLAN_UPDATED -> {
@@ -555,6 +700,10 @@ object CodexStateReducer {
                     rationale = reviewObj["rationale"]?.jsonPrimitive?.contentOrNull,
                 )
                 state.copy(autoReviews = state.autoReviews + (itemId to info))
+            }
+
+            CodexMethods.NOTIFY_STRICT_REVIEW_REQUIRED -> {
+                state.copy(strictReviewRequired = true)
             }
 
             CodexMethods.ACCOUNT_UPDATED -> {

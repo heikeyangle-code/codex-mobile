@@ -9,6 +9,12 @@
 -keepclasseswithmembers class app.codex.protocol.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keepclassmembers class app.codex.ui.CodexRoute** {
+    *** Companion;
+}
+-keepclasseswithmembers class app.codex.ui.CodexRoute** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
 
 # OkHttp / Okio
 -dontwarn okhttp3.**

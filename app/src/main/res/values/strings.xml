@@ -22,4 +22,5 @@
     <string name="settings_battery_desc">Disable battery optimization to prevent Android from freezing long-running Codex turns or terminals.</string>
     <string name="settings_battery_action">Open Battery Settings</string>
     <string name="settings_upstream_version">Upstream Codex %1$s</string>
+    <string name="qs_tile_codex_label">Codex Quick Capture</string>
 </resources>

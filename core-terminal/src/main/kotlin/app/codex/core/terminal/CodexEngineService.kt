@@ -44,6 +44,9 @@ object CodexEngineController {
     var onStopRequested: (() -> Unit)? = null
 
     @Volatile
+    var onQuickApprovalAction: ((approved: Boolean) -> Unit)? = null
+
+    @Volatile
     var launchActivityClass: Class<*>? = null
 
     @Volatile
@@ -72,7 +75,8 @@ object CodexEngineController {
 /**
  * `specialUse` Foreground Service keeping the local Codex App Server and active
  * turns alive across backgrounding and screen lock, featuring Android 16 (API 36)
- * `Notification.ProgressStyle` Live Updates with 350ms trailing-edge throttling.
+ * `Notification.ProgressStyle` Live Updates with 350ms trailing-edge throttling
+ * and one-tap Lockscreen Approve/Decline actions.
  */
 class CodexEngineService : Service() {
 
@@ -88,6 +92,18 @@ class CodexEngineService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_QUICK_APPROVE -> {
+                CodexEngineController.onQuickApprovalAction?.invoke(true)
+                scheduleRefresh()
+                return START_NOT_STICKY
+            }
+            ACTION_QUICK_DECLINE -> {
+                CodexEngineController.onQuickApprovalAction?.invoke(false)
+                scheduleRefresh()
+                return START_NOT_STICKY
+            }
+        }
         val command = CodexEngineLifecyclePolicy.startCommand(
             action = intent?.action,
             systemRestart = intent == null,
@@ -239,11 +255,29 @@ class CodexEngineService : Service() {
         if (showProgress) {
             builder.setProgress(100, st.progressPercent.coerceIn(0, 100), st.indeterminate)
         }
+        if (st.phase == CodexEngineController.Phase.WaitingApproval) {
+            val approvePi = PendingIntent.getService(
+                this,
+                7002,
+                Intent(this, CodexEngineService::class.java).setAction(ACTION_QUICK_APPROVE),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val declinePi = PendingIntent.getService(
+                this,
+                7003,
+                Intent(this, CodexEngineService::class.java).setAction(ACTION_QUICK_DECLINE),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.addAction(0, tr("允许", "Approve"), approvePi)
+            builder.addAction(0, tr("拒绝", "Decline"), declinePi)
+        }
         return builder.build()
     }
 
     companion object {
         const val CHANNEL_ID = "codex_engine_channel"
+        const val ACTION_QUICK_APPROVE = "app.codex.action.QUICK_APPROVE"
+        const val ACTION_QUICK_DECLINE = "app.codex.action.QUICK_DECLINE"
         private const val NOTIFICATION_ID = 7001
         private const val THROTTLE_MS = 350L
         private const val WAKELOCK_SAFETY_TIMEOUT_MS = 6L * 60L * 60L * 1000L
@@ -254,12 +288,18 @@ class CodexEngineService : Service() {
         fun ensureChannel(context: Context) {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             if (nm.getNotificationChannel(CHANNEL_ID) != null) return
+            val importance = if (Build.VERSION.SDK_INT >= 36) {
+                NotificationManager.IMPORTANCE_DEFAULT
+            } else {
+                NotificationManager.IMPORTANCE_LOW
+            }
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                tr("Codex 运行时保活", "Codex Runtime"),
-                NotificationManager.IMPORTANCE_LOW,
+                tr("Codex 运行时与实时进度", "Codex Live Progress & Runtime"),
+                importance,
             ).apply {
                 setShowBadge(false)
+                setSound(null, null)
             }
             nm.createNotificationChannel(channel)
         }

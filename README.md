@@ -6,14 +6,15 @@ Native Android client and dual-system local Linux development environment for **
 
 ## Architecture Highlights
 
-- **100% Upstream Codex Native**: Speaks the official `codex app-server` protocol directly over authenticated loopback WebSocket (`ws://127.0.0.1` + `--ws-auth capability-token`, surviving backgrounding & UI recreation with atomic `thread/resume` replay) and `stdio://` fallback — zero parallel state machines.
+- **100% Upstream Codex Native**: Speaks the official `codex app-server` protocol (`rust-v0.177.4`) directly over authenticated loopback WebSocket (`ws://127.0.0.1` + `--ws-auth capability-token`), `stdio://` fallback, or paired Remote Daemon (`ws://`/`wss://`), with Queue/Steer, Goals, Composer Ghost Predictions, optimistic-lock unread sync, and authoritative post-reconnect reconciliation — zero parallel state machines.
 - **Dual-System Runtime (`applicationId = "app.cdx"`)**:
   - **Ubuntu 24.04 Container** (`<files>/ubuntu`): 4 execution engines (**TAWCROOT v8**, **Proroot**, **PRoot**, **Chroot**) running official static musl `codex-aarch64-unknown-linux-musl`.
   - **Native Termux** (`<files>/tx`, `sideload28`): 16-byte ELF path relocation (`app.cdx/files/tx` ↔ `com.termux/files`) with physical sibling isolation from Ubuntu, running native Bionic `codex-aarch64-linux-android`.
 - **Dual-Channel Model System**:
   - **Channel A (Codex Native, 0 Node.js)**: ChatGPT OAuth (Chrome Custom Tabs), Device Code login, OpenAI API Key, native rate limits, and native `/v1/responses` providers.
   - **Channel B (Extended Providers, lazy on-demand)**: Isolated `@earendil-works/pi-ai` local loopback `/v1/responses` true-streaming + multimodal SSE translation gateway with endpoint probing, silent capability completion, and automatic `config.toml` sync.
-- **Late-2026 Android Stack**: Gradle 9.6.0, AGP 9.5.3 (`compileSdk 37.1`), Kotlin 2.4.21, Jetpack Compose BOM `2026.12.00` (Material 3 1.5 Expressive), Navigation 3 (`1.2.2`), zero-restart EN/ZH bilingual architecture, custom `CodexTheme` compatible with official `[tui] theme` presets, and Android 16 `ProgressStyle` Live Updates.
+- **Three-Deck Adaptive Flagship Frontend**: Phone single-handed 3-Deck (Deck 0 Glass Drawer ↔ Deck 1 Thread Canvas + Floating 48dp Dynamic Capsule + 3-Layer Thumb Command Dock ↔ Deck 2 Engineering Workbench: Diff with Stage/Revert & Inline Annotations, Files/Ripgrep/ZIP Previewer, Multi-Tab 60fps PTY Terminal, Lazy Browser Annotate/Adjust) seamlessly scaling into Foldable 2-Pane and Tablet/Desktop 3-Pane layouts.
+- **Late-2026 Android Optical & Haptic Stack**: Gradle 9.6.0, AGP 9.5.3 (`compileSdk 37.1`), Kotlin 2.4.21, Jetpack Compose BOM `2026.12.00` (Compose 1.13 + Material 3 1.5 Expressive), Navigation 3 (`1.2.2`), Haze 2.2 liquid glass, single-pass AGSL specular rim & viewport-clamped 112° shimmer, 4-tier S/A/B/C optical degradation, Android 16/17 PWLE wideband haptics, `Notification.ProgressStyle` Live Updates with lockscreen Approve/Decline, Quick Settings Tile, and 15 official `[tui] theme` presets.
 
 ## Documentation
 

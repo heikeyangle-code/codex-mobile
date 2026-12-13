@@ -128,6 +128,10 @@ dependencies {
     implementation(libs.compose.ui.tooling.preview)
     implementation(libs.compose.foundation)
     implementation(libs.compose.material3)
+    implementation(libs.compose.material3.adaptive)
+    implementation(libs.haze)
+    implementation(libs.haze.glass)
+    implementation(libs.graphics.shapes)
     implementation(libs.icons.lucide)
 
     implementation(libs.core.ktx)
