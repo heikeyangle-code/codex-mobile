@@ -30,7 +30,7 @@ import java.util.concurrent.Executors
 object PersistentProcessSpawner {
 
     private val spawner = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "pi-process-spawner").apply { isDaemon = true }
+        Thread(runnable, "codex-process-spawner").apply { isDaemon = true }
     }
 
     fun start(builder: ProcessBuilder): Process {

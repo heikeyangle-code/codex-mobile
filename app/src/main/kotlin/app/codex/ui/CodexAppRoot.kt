@@ -73,6 +73,7 @@ import app.codex.core.runtime.GuestEngine
 import app.codex.core.runtime.termux.GuestSystem
 import app.codex.core.terminal.CodexTerminalManager
 import app.codex.core.terminal.TerminalPane
+import app.codex.runtime.CodexAppServerHost
 import app.codex.ui.runtime.CodexRuntimeController
 import app.codex.ui.theme.CodexColorMode
 import app.codex.ui.theme.CodexPalette
@@ -313,6 +314,8 @@ private fun ChatOverviewScreen(
     palette: CodexPalette,
 ) {
     val context = LocalContext.current
+    val hostStatus by CodexAppServerHost.shared.status.collectAsStateWithLifecycle()
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -321,8 +324,10 @@ private fun ChatOverviewScreen(
         item(key = "runtime_card") {
             RuntimeStatusCard(
                 runtimeState = runtimeState,
+                hostStatus = hostStatus,
                 onRetry = { runtimeController.boot(context) },
                 onRepair = { runtimeController.boot(context, repair = true) },
+                onRestartServer = { runtimeController.restartAppServer(context) },
                 onOpenTerminal = onOpenTerminal,
                 palette = palette,
             )
@@ -355,8 +360,10 @@ private fun ChatOverviewScreen(
 @Composable
 private fun RuntimeStatusCard(
     runtimeState: CodexRuntimeController.RuntimeUiState,
+    hostStatus: CodexAppServerHost.HostStatus,
     onRetry: () -> Unit,
     onRepair: () -> Unit,
+    onRestartServer: () -> Unit,
     onOpenTerminal: () -> Unit,
     palette: CodexPalette,
 ) {
@@ -426,6 +433,23 @@ private fun RuntimeStatusCard(
                     }
                 }
             } else if (runtimeState.phase == CodexRuntimeController.BootPhase.Ready) {
+                val serverLine = when (hostStatus) {
+                    is CodexAppServerHost.HostStatus.Connected -> tr(
+                        "App Server 已连接 · ${hostStatus.transportMode.name} · ${hostStatus.userAgent}",
+                        "App Server connected · ${hostStatus.transportMode.name} · ${hostStatus.userAgent}",
+                    )
+                    is CodexAppServerHost.HostStatus.Starting -> hostStatus.detail
+                    is CodexAppServerHost.HostStatus.Failed -> tr(
+                        "App Server 启动失败：${hostStatus.message}",
+                        "App Server failed: ${hostStatus.message}",
+                    )
+                    CodexAppServerHost.HostStatus.Stopped -> tr("App Server 未连接", "App Server stopped")
+                }
+                Text(
+                    text = serverLine,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (hostStatus is CodexAppServerHost.HostStatus.Failed) palette.danger else palette.inkSecondary,
+                )
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -440,6 +464,11 @@ private fun RuntimeStatusCard(
                         Icon(Lucide.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(tr("打开原生终端", "Open Native Terminal"))
+                    }
+                    OutlinedButton(onClick = onRestartServer) {
+                        Icon(Lucide.RefreshCw, contentDescription = null, modifier = Modifier.size(14.dp), tint = palette.ink)
+                        Spacer(Modifier.width(6.dp))
+                        Text(tr("重启引擎", "Restart Server"), color = palette.ink)
                     }
                 }
             }

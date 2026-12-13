@@ -12,6 +12,7 @@ import app.codex.core.runtime.termux.GuestSystem
 import app.codex.core.runtime.termux.TermuxProvisioner
 import app.codex.core.terminal.CodexEngineController
 import app.codex.core.terminal.CodexTerminalManager
+import app.codex.runtime.CodexAppServerHost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -160,6 +161,11 @@ class CodexRuntimeController {
                         indeterminate = false,
                     )
                 }
+                if (layout.isCodexInstalled()) {
+                    scope.launch(Dispatchers.IO) {
+                        CodexAppServerHost.shared.start(app, paths, system, engine)
+                    }
+                }
             } catch (t: Throwable) {
                 val msg = t.message ?: t::class.java.simpleName
                 _state.value = _state.value.copy(
@@ -180,10 +186,26 @@ class CodexRuntimeController {
         }
     }
 
+    fun restartAppServer(context: Context) {
+        val app = context.applicationContext
+        val prefs = RuntimePreferences.get(app)
+        val system = prefs.selectedSystem
+        val engine = prefs.selectedEngine
+        val paths = RuntimePaths(
+            filesDir = app.filesDir,
+            nativeLibDir = File(app.applicationInfo.nativeLibraryDir),
+            systemOverride = system,
+        )
+        scope.launch(Dispatchers.IO) {
+            CodexAppServerHost.shared.start(app, paths, system, engine)
+        }
+    }
+
     fun switchSystem(context: Context, target: GuestSystem) {
         val app = context.applicationContext
         val prefs = RuntimePreferences.get(app)
         if (prefs.selectedSystem == target && _state.value.phase == BootPhase.Ready) return
+        scope.launch(Dispatchers.IO) { CodexAppServerHost.shared.stop() }
         CodexTerminalManager.closeAll()
         prefs.setSelectedSystem(target)
         _state.value = _state.value.copy(activeSystem = target)
@@ -197,6 +219,7 @@ class CodexRuntimeController {
         _state.value = _state.value.copy(activeEngine = engine)
         if (prefs.selectedSystem == GuestSystem.Ubuntu) {
             CodexTerminalManager.closeAll()
+            restartAppServer(app)
         }
     }
 

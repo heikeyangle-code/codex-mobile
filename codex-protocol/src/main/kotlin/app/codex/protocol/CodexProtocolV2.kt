@@ -2,11 +2,15 @@ package app.codex.protocol
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 
 /**
  * Authoritative RPC method names verified against upstream `openai/codex` `rust-v0.177.4`
@@ -16,6 +20,7 @@ object CodexMethods {
     // --- Lifecycle & Handshake ---
     const val INITIALIZE = "initialize"
     const val INITIALIZED = "initialized"
+    const val SERVER_DIAGNOSTICS = "server/diagnostics"
 
     // --- Account & Auth ---
     const val ACCOUNT_READ = "account/read"
@@ -23,6 +28,7 @@ object CodexMethods {
     const val ACCOUNT_LOGIN_CANCEL = "account/login/cancel"
     const val ACCOUNT_LOGOUT = "account/logout"
     const val ACCOUNT_RATE_LIMITS_READ = "account/rateLimits/read"
+    const val ACCOUNT_USAGE_READ = "account/usage/read"
     const val ACCOUNT_UPDATED = "account/updated"
     const val ACCOUNT_LOGIN_COMPLETED = "account/login/completed"
     const val ACCOUNT_RATE_LIMITS_UPDATED = "account/rateLimits/updated"
@@ -48,13 +54,18 @@ object CodexMethods {
     const val THREAD_READ = "thread/read"
     const val THREAD_TURNS_LIST = "thread/turns/list"
     const val THREAD_ITEMS_READ = "thread/items/read"
+    const val THREAD_SEARCH = "thread/search"
     const val THREAD_ARCHIVE = "thread/archive"
     const val THREAD_UNARCHIVE = "thread/unarchive"
+    const val THREAD_DELETE = "thread/delete"
     const val THREAD_UNSUBSCRIBE = "thread/unsubscribe"
     const val THREAD_NAME_SET = "thread/name/set"
     const val THREAD_COMPACT_START = "thread/compact/start"
     const val THREAD_REVERT = "thread/revert"
+    const val THREAD_SHELL_COMMAND = "thread/shellCommand"
     const val THREAD_CLEAN_BACKGROUND_TERMINALS = "thread/backgroundTerminals/clean"
+    const val MEMORY_STATUS = "memory/status"
+    const val MEMORY_RESET = "memory/reset"
 
     // --- Turns & Review ---
     const val TURN_START = "turn/start"
@@ -62,7 +73,7 @@ object CodexMethods {
     const val TURN_INTERRUPT = "turn/interrupt"
     const val REVIEW_START = "review/start"
 
-    // --- Ecosystem (Skills, Plugins, MCP, Apps, Collaboration, FS, Exec) ---
+    // --- Ecosystem (Skills, Plugins, MCP, Apps, Collaboration, Remote Control, FS, Exec) ---
     const val SKILLS_LIST = "skills/list"
     const val SKILLS_CONFIG_WRITE = "skills/config/write"
     const val PLUGIN_LIST = "plugin/list"
@@ -72,9 +83,17 @@ object CodexMethods {
     const val MCP_SERVER_RELOAD = "config/mcpServer/reload"
     const val MCP_SERVER_OAUTH_LOGIN = "mcpServer/oauth/login"
     const val APPS_LIST = "app/list"
+    const val HOOKS_LIST = "hooks/list"
     const val COLLABORATION_MODE_LIST = "collaborationMode/list"
     const val EXPERIMENTAL_FEATURE_LIST = "experimentalFeature/list"
+    const val EXPERIMENTAL_FEATURE_ENABLEMENT_SET = "experimentalFeature/enablement/set"
+    const val REMOTE_CONTROL_STATUS_READ = "remoteControl/status/read"
+    const val REMOTE_CONTROL_ENABLE = "remoteControl/enable"
+    const val REMOTE_CONTROL_DISABLE = "remoteControl/disable"
     const val FUZZY_FILE_SEARCH = "fuzzyFileSearch"
+    const val FS_READ_FILE = "fs/readFile"
+    const val FS_WRITE_FILE = "fs/writeFile"
+    const val FS_READ_DIRECTORY = "fs/readDirectory"
     const val COMMAND_EXEC = "command/exec"
     const val FEEDBACK_UPLOAD = "feedback/upload"
 
@@ -83,6 +102,7 @@ object CodexMethods {
     const val NOTIFY_THREAD_STATUS_CHANGED = "thread/status/changed"
     const val NOTIFY_THREAD_NAME_UPDATED = "thread/name/updated"
     const val NOTIFY_THREAD_TOKEN_USAGE_UPDATED = "thread/tokenUsage/updated"
+    const val NOTIFY_THREAD_COMPACTED = "thread/compacted"
     const val NOTIFY_TURN_STARTED = "turn/started"
     const val NOTIFY_TURN_COMPLETED = "turn/completed"
     const val NOTIFY_TURN_DIFF_UPDATED = "turn/diff/updated"
@@ -95,8 +115,15 @@ object CodexMethods {
     const val NOTIFY_REASONING_TEXT_DELTA = "item/reasoning/textDelta"
     const val NOTIFY_COMMAND_OUTPUT_DELTA = "item/commandExecution/outputDelta"
     const val NOTIFY_FILE_CHANGE_OUTPUT_DELTA = "item/fileChange/outputDelta"
+    const val NOTIFY_FILE_CHANGE_PATCH_UPDATED = "item/fileChange/patchUpdated"
     const val NOTIFY_MCP_PROGRESS = "item/mcpToolCall/progress"
+    const val NOTIFY_AUTO_APPROVAL_STARTED = "item/autoApprovalReview/started"
+    const val NOTIFY_AUTO_APPROVAL_COMPLETED = "item/autoApprovalReview/completed"
+    const val NOTIFY_MODEL_REROUTED = "model/rerouted"
     const val NOTIFY_SERVER_REQUEST_RESOLVED = "serverRequest/resolved"
+    const val NOTIFY_WARNING = "warning"
+    const val NOTIFY_GUARDIAN_WARNING = "guardianWarning"
+    const val NOTIFY_CONFIG_WARNING = "configWarning"
     const val NOTIFY_ERROR = "error"
 
     // --- Server -> Client Interactive Requests (8 v2 + 2 legacy) ---
@@ -341,6 +368,14 @@ data class TranscriptItem(
     val summary: String = "",
     val status: String = "inProgress",
     val completed: Boolean = false,
+    val command: String? = null,
+    val cwd: String? = null,
+    val exitCode: Int? = null,
+    val durationMs: Long? = null,
+    val serverName: String? = null,
+    val toolName: String? = null,
+    val filePaths: List<String> = emptyList(),
+    val progressNotes: List<String> = emptyList(),
     val rawPayload: JsonObject = JsonObject(emptyMap()),
 )
 
@@ -355,17 +390,27 @@ data class CodexSessionState(
     val serverUserAgent: String? = null,
     val codexHome: String? = null,
     val activeThreadId: String? = null,
+    val activeThreadName: String? = null,
+    val activeModel: String? = null,
+    val activeModelProvider: String? = null,
+    val activeCwd: String? = null,
     val activeTurnId: String? = null,
     val turnInFlight: Boolean = false,
     val latestDiff: String? = null,
+    val plan: TurnPlanUpdate? = null,
+    val tokenUsage: ThreadTokenUsage? = null,
+    val account: Account? = null,
+    val rateLimits: RateLimitSnapshot? = null,
+    val autoReviews: Map<String, AutoApprovalReviewInfo> = emptyMap(),
     val items: List<TranscriptItem> = emptyList(),
     val pendingRequests: List<PendingServerRequest> = emptyList(),
+    val lastWarningMessage: String? = null,
     val lastErrorMessage: String? = null,
 )
 
 /**
- * Pure, unidirectional state reducer from Codex App Server notifications & server requests
- * into immutable [CodexSessionState]. Zero Android dependencies; unit-testable on plain JVM.
+ * Pure, unidirectional state reducer from Codex App Server notifications, thread history,
+ * and server requests into immutable [CodexSessionState]. Zero Android dependencies.
  */
 object CodexStateReducer {
 
@@ -375,9 +420,58 @@ object CodexStateReducer {
             codexHome = response.codexHome,
         )
 
+    fun onThreadHydrated(
+        state: CodexSessionState,
+        thread: ThreadRecord,
+        model: String? = null,
+        modelProvider: String? = null,
+        cwd: String? = null,
+    ): CodexSessionState {
+        val hydrated = mutableListOf<TranscriptItem>()
+        for (turn in thread.turns) {
+            val turnCompleted = turn.status != "inProgress"
+            for (itemObj in turn.items) {
+                parseItemObject(itemObj, completed = turnCompleted)?.let { hydrated.add(it) }
+            }
+        }
+        return state.copy(
+            activeThreadId = thread.id,
+            activeThreadName = thread.displayTitle,
+            activeModel = model?.takeIf { it.isNotBlank() } ?: state.activeModel,
+            activeModelProvider = modelProvider?.takeIf { it.isNotBlank() } ?: thread.modelProvider.ifBlank { state.activeModelProvider },
+            activeCwd = cwd?.takeIf { it.isNotBlank() } ?: thread.cwd.ifBlank { state.activeCwd },
+            turnInFlight = thread.turns.lastOrNull()?.status == "inProgress",
+            activeTurnId = thread.turns.lastOrNull()?.id,
+            items = hydrated,
+            latestDiff = null,
+            plan = null,
+            lastErrorMessage = null,
+        )
+    }
+
     fun onNotification(state: CodexSessionState, notification: RpcMessage.Notification): CodexSessionState {
         val obj = notification.params as? JsonObject ?: return state
         return when (notification.method) {
+            CodexMethods.NOTIFY_THREAD_STARTED -> {
+                val threadObj = obj["thread"]?.jsonObject
+                val id = threadObj?.get("id")?.jsonPrimitive?.contentOrNull ?: state.activeThreadId
+                state.copy(activeThreadId = id)
+            }
+
+            CodexMethods.NOTIFY_THREAD_NAME_UPDATED -> {
+                val name = obj["name"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["threadName"]?.jsonPrimitive?.contentOrNull
+                if (name != null) state.copy(activeThreadName = name) else state
+            }
+
+            CodexMethods.NOTIFY_THREAD_TOKEN_USAGE_UPDATED -> {
+                val usageObj = obj["tokenUsage"] ?: obj["usage"] ?: obj
+                val parsed = runCatching {
+                    CodexWireCodec.json.decodeFromJsonElement(ThreadTokenUsage.serializer(), usageObj)
+                }.getOrNull()
+                if (parsed != null) state.copy(tokenUsage = parsed) else state
+            }
+
             CodexMethods.NOTIFY_TURN_STARTED -> {
                 val turnId = obj["turn"]?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull
                     ?: obj["turnId"]?.jsonPrimitive?.contentOrNull
@@ -391,6 +485,13 @@ object CodexStateReducer {
             CodexMethods.NOTIFY_TURN_DIFF_UPDATED -> {
                 val diff = obj["diff"]?.jsonPrimitive?.contentOrNull
                 state.copy(latestDiff = diff)
+            }
+
+            CodexMethods.NOTIFY_TURN_PLAN_UPDATED -> {
+                val parsed = runCatching {
+                    CodexWireCodec.json.decodeFromJsonElement(TurnPlanUpdate.serializer(), obj)
+                }.getOrNull()
+                if (parsed != null) state.copy(plan = parsed) else state
             }
 
             CodexMethods.NOTIFY_ITEM_STARTED -> {
@@ -427,12 +528,70 @@ object CodexStateReducer {
                 appendDelta(state, obj, fallbackType = ThreadItemType.FileChange)
             }
 
+            CodexMethods.NOTIFY_MCP_PROGRESS -> {
+                val itemId = obj["itemId"]?.jsonPrimitive?.contentOrNull ?: return state
+                val message = obj["message"]?.jsonPrimitive?.contentOrNull ?: return state
+                val mutable = state.items.toMutableList()
+                val idx = mutable.indexOfFirst { it.id == itemId }
+                if (idx >= 0) {
+                    mutable[idx] = mutable[idx].copy(progressNotes = mutable[idx].progressNotes + message)
+                    state.copy(items = mutable)
+                } else {
+                    state
+                }
+            }
+
+            CodexMethods.NOTIFY_AUTO_APPROVAL_STARTED,
+            CodexMethods.NOTIFY_AUTO_APPROVAL_COMPLETED -> {
+                val itemId = obj["itemId"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["targetItemId"]?.jsonPrimitive?.contentOrNull
+                    ?: return state
+                val reviewObj = obj["review"]?.jsonObject ?: obj
+                val info = AutoApprovalReviewInfo(
+                    itemId = itemId,
+                    status = reviewObj["status"]?.jsonPrimitive?.contentOrNull
+                        ?: if (notification.method == CodexMethods.NOTIFY_AUTO_APPROVAL_STARTED) "inProgress" else "completed",
+                    riskLevel = reviewObj["riskLevel"]?.jsonPrimitive?.contentOrNull,
+                    rationale = reviewObj["rationale"]?.jsonPrimitive?.contentOrNull,
+                )
+                state.copy(autoReviews = state.autoReviews + (itemId to info))
+            }
+
+            CodexMethods.ACCOUNT_UPDATED -> {
+                val acctElem = obj["account"] ?: return state.copy(account = null)
+                val acct = runCatching {
+                    CodexWireCodec.json.decodeFromJsonElement(Account.serializer(), acctElem)
+                }.getOrNull()
+                state.copy(account = acct)
+            }
+
+            CodexMethods.ACCOUNT_RATE_LIMITS_UPDATED -> {
+                val snapElem = obj["rateLimits"] ?: obj
+                val snap = runCatching {
+                    CodexWireCodec.json.decodeFromJsonElement(RateLimitSnapshot.serializer(), snapElem)
+                }.getOrNull()
+                if (snap != null) state.copy(rateLimits = snap) else state
+            }
+
+            CodexMethods.NOTIFY_MODEL_REROUTED -> {
+                val toModel = obj["toModel"]?.jsonPrimitive?.contentOrNull
+                if (toModel != null) state.copy(activeModel = toModel) else state
+            }
+
             CodexMethods.NOTIFY_SERVER_REQUEST_RESOLVED -> {
                 val rawId = obj["requestId"] ?: obj["id"] ?: return state
                 val resolvedStr = rawId.jsonPrimitive.contentOrNull ?: return state
                 state.copy(
                     pendingRequests = state.pendingRequests.filterNot { it.id.toString() == resolvedStr },
                 )
+            }
+
+            CodexMethods.NOTIFY_WARNING,
+            CodexMethods.NOTIFY_GUARDIAN_WARNING,
+            CodexMethods.NOTIFY_CONFIG_WARNING -> {
+                val msg = obj["message"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["summary"]?.jsonPrimitive?.contentOrNull
+                if (msg != null) state.copy(lastWarningMessage = msg) else state
             }
 
             CodexMethods.NOTIFY_ERROR -> {
@@ -464,37 +623,91 @@ object CodexStateReducer {
         itemObj: JsonObject,
         completed: Boolean,
     ): CodexSessionState {
-        val id = itemObj["id"]?.jsonPrimitive?.contentOrNull ?: return state
-        val type = ThreadItemType.fromWire(itemObj["type"]?.jsonPrimitive?.contentOrNull)
-        val text = itemObj["text"]?.jsonPrimitive?.contentOrNull
-            ?: itemObj["aggregatedOutput"]?.jsonPrimitive?.contentOrNull
-            ?: ""
-        val status = itemObj["status"]?.jsonPrimitive?.contentOrNull
-            ?: if (completed) "completed" else "inProgress"
-
-        val idx = state.items.indexOfFirst { it.id == id }
+        val parsed = parseItemObject(itemObj, completed) ?: return state
+        val idx = state.items.indexOfFirst { it.id == parsed.id }
         val nextItem = if (idx >= 0) {
             val existing = state.items[idx]
-            existing.copy(
-                type = if (type != ThreadItemType.Unknown) type else existing.type,
-                text = if (text.isNotEmpty() || completed) text.ifEmpty { existing.text } else existing.text,
-                status = status,
-                completed = completed,
-                rawPayload = itemObj,
+            parsed.copy(
+                type = if (parsed.type != ThreadItemType.Unknown) parsed.type else existing.type,
+                text = parsed.text.ifEmpty { existing.text },
+                summary = parsed.summary.ifEmpty { existing.summary },
+                command = parsed.command ?: existing.command,
+                cwd = parsed.cwd ?: existing.cwd,
+                exitCode = parsed.exitCode ?: existing.exitCode,
+                durationMs = parsed.durationMs ?: existing.durationMs,
+                serverName = parsed.serverName ?: existing.serverName,
+                toolName = parsed.toolName ?: existing.toolName,
+                filePaths = parsed.filePaths.ifEmpty { existing.filePaths },
+                progressNotes = existing.progressNotes,
             )
         } else {
-            TranscriptItem(
-                id = id,
-                type = type,
-                text = text,
-                status = status,
-                completed = completed,
-                rawPayload = itemObj,
-            )
+            parsed
         }
         val mutable = state.items.toMutableList()
         if (idx >= 0) mutable[idx] = nextItem else mutable.add(nextItem)
         return state.copy(items = mutable)
+    }
+
+    private fun parseItemObject(itemObj: JsonObject, completed: Boolean): TranscriptItem? {
+        val id = itemObj["id"]?.jsonPrimitive?.contentOrNull ?: return null
+        val type = ThreadItemType.fromWire(itemObj["type"]?.jsonPrimitive?.contentOrNull)
+
+        val text = when (type) {
+            ThreadItemType.UserMessage -> extractUserMessageText(itemObj)
+            ThreadItemType.Reasoning -> joinStringArray(itemObj["content"])
+            ThreadItemType.CommandExecution -> itemObj["aggregatedOutput"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            ThreadItemType.WebSearch -> itemObj["query"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            ThreadItemType.EnteredReviewMode,
+            ThreadItemType.ExitedReviewMode -> itemObj["review"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            ThreadItemType.ImageView -> itemObj["path"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            else -> itemObj["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        }
+        val summary = when (type) {
+            ThreadItemType.Reasoning -> joinStringArray(itemObj["summary"])
+            else -> ""
+        }
+        val filePaths = (itemObj["changes"] as? JsonArray)?.mapNotNull { ch ->
+            (ch as? JsonObject)?.get("path")?.jsonPrimitive?.contentOrNull
+        }.orEmpty()
+        val status = itemObj["status"]?.jsonPrimitive?.contentOrNull
+            ?: if (completed) "completed" else "inProgress"
+
+        return TranscriptItem(
+            id = id,
+            type = type,
+            text = text,
+            summary = summary,
+            status = status,
+            completed = completed,
+            command = itemObj["command"]?.jsonPrimitive?.contentOrNull,
+            cwd = itemObj["cwd"]?.jsonPrimitive?.contentOrNull,
+            exitCode = itemObj["exitCode"]?.jsonPrimitive?.intOrNull,
+            durationMs = itemObj["durationMs"]?.jsonPrimitive?.longOrNull,
+            serverName = itemObj["server"]?.jsonPrimitive?.contentOrNull,
+            toolName = itemObj["tool"]?.jsonPrimitive?.contentOrNull
+                ?: itemObj["name"]?.jsonPrimitive?.contentOrNull,
+            filePaths = filePaths,
+            rawPayload = itemObj,
+        )
+    }
+
+    private fun extractUserMessageText(itemObj: JsonObject): String {
+        val arr = itemObj["content"] as? JsonArray ?: return ""
+        return arr.mapNotNull { elem ->
+            val part = elem as? JsonObject ?: return@mapNotNull null
+            when (part["type"]?.jsonPrimitive?.contentOrNull) {
+                "text" -> part["text"]?.jsonPrimitive?.contentOrNull
+                "skill" -> "$${part["name"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
+                "mention" -> "@${part["name"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
+                "image", "localImage" -> "[image]"
+                else -> part["text"]?.jsonPrimitive?.contentOrNull
+            }
+        }.joinToString("\n")
+    }
+
+    private fun joinStringArray(elem: JsonElement?): String {
+        val arr = elem as? JsonArray ?: return ""
+        return arr.mapNotNull { it.jsonPrimitive.contentOrNull }.joinToString("\n")
     }
 
     private fun appendDelta(

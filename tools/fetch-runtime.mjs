@@ -397,15 +397,34 @@ async function main() {
     console.log(`  ${out.padEnd(26)} ${(statSync(dst).size / 1024 / 1024).toFixed(1).padStart(8)} MiB  ok`);
   }
 
-  // Node xz -> gz
+  // Node xz -> slim gz (strip C++ headers, docs, manpages & corepack; keeps full node/npm/npx)
   {
     const src = join(CACHE, artifacts.node.url.split("/").pop());
     const dst = join(ASSETS, `node${PAYLOAD_SUFFIX}`);
+    const nodeStage = join(STAGE, "node-slim");
+    rmSync(nodeStage, { recursive: true, force: true });
+    mkdirSync(nodeStage, { recursive: true });
+    execFileSync("tar", [
+      "-xJf",
+      src,
+      "-C",
+      nodeStage,
+      "--exclude=*/include",
+      "--exclude=*/share/doc",
+      "--exclude=*/share/man",
+      "--exclude=*/lib/node_modules/corepack",
+      "--exclude=*/lib/node_modules/npm/docs",
+      "--exclude=*/lib/node_modules/npm/man",
+      "--exclude=*/CHANGELOG.md",
+    ]);
+    const topDir = readdirSync(nodeStage)[0];
+    if (!topDir) throw new Error("Extracted Node archive had no top-level directory");
     execFileSync("bash", [
       "-c",
-      `set -o pipefail; xz -dc ${JSON.stringify(src)} | gzip -9 > ${JSON.stringify(dst)}`,
+      `set -o pipefail; tar ${DETERMINISTIC_TAR.join(" ")} -cf - -C ${JSON.stringify(nodeStage)} ${JSON.stringify(topDir)} | gzip -9 > ${JSON.stringify(dst)}`,
     ]);
-    console.log(`  ${`node${PAYLOAD_SUFFIX}`.padEnd(26)} ${(statSync(dst).size / 1024 / 1024).toFixed(1).padStart(8)} MiB  ok (xz -> gz)`);
+    rmSync(nodeStage, { recursive: true, force: true });
+    console.log(`  ${`node${PAYLOAD_SUFFIX}`.padEnd(26)} ${(statSync(dst).size / 1024 / 1024).toFixed(1).padStart(8)} MiB  ok (xz -> slim gz)`);
   }
 
   assembleGitPayload(artifacts);
