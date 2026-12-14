@@ -1271,8 +1271,13 @@ export function createGatewayServer({
       const usePiAiEngine = Boolean(piProvider) && !providers;
 
       if (usePiAiEngine) {
+        // Never kill long reasoning/tool streams on socket idle timeout
+        if (typeof req.setTimeout === "function") req.setTimeout(0);
+        if (typeof res.setTimeout === "function") res.setTimeout(0);
         const abortController = new AbortController();
-        req.on("close", () => {
+        // CRITICAL (Node 18+): req 'close' fires as soon as readBody(req) consumes the body!
+        // Only res 'close' before res.writableEnded indicates an actual client disconnect.
+        res.on("close", () => {
           if (!res.writableEnded) abortController.abort();
         });
         const responseId = `resp_${randomUUID().replace(/-/g, "").slice(0, 20)}`;

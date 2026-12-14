@@ -150,13 +150,20 @@ fun CodexThumbCommandDock(
     val slashCatalog = remember {
         listOf(
             "/plan" to tr("切换规划模式（先产出可执行计划）", "Toggle Plan Mode"),
-            "/goal " to tr("设定长时自主运行目标", "Set a long-running Goal"),
-            "/persistent" to tr("切换 Persistent (∞) 零 Token 休眠模式", "Toggle Persistent (∞) mode"),
             "/review" to tr("对当前未提交更改发起代码审查", "Review uncommitted workspace changes"),
             "/compact" to tr("压缩当前会话上下文", "Compact conversation context"),
+            "/fork" to tr("从当前对话分叉出新线程", "Fork current thread"),
+            "/undo" to tr("撤回上一轮对话与文件变更", "Revert last turn and changes"),
+            "/stop" to tr("立即中断当前正在运行的轮次", "Interrupt active turn"),
+            "/effort " to tr("设置思考深度（low/medium/high/xhigh/max）", "Set reasoning effort"),
+            "/approval" to tr("切换工具审批策略", "Cycle tool approval policy"),
+            "/rename " to tr("重命名当前线程", "Rename active thread"),
+            "/goal " to tr("设定长时自主运行目标", "Set a long-running Goal"),
+            "/persistent" to tr("切换 Persistent (∞) 零 Token 休眠模式", "Toggle Persistent (∞) mode"),
             "/memory" to tr("刷新当前线程记忆摘要", "Refresh thread memory summary"),
-            "/status" to tr("查看当前模型与 Token 用量状态", "Show active model & token status"),
+            "/status" to tr("查看当前模型、通道与 Token 状态", "Show active model, provider & tokens"),
             "/new" to tr("开启全新线程", "Start a new thread"),
+            "/help" to tr("查看全部支持的斜杠命令", "Show all slash commands"),
             "!git status" to tr("直接运行终端快捷命令（!前缀）", "Run shell command directly (! prefix)"),
         )
     }

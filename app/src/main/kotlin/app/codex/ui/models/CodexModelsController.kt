@@ -73,6 +73,7 @@ class CodexModelsController {
         val canChangeDefaultProvider: Boolean = false,
         val activeModelId: String = "",
         val activeProviderId: String = "openai",
+        val activeNativeProviderId: String = "openai",
         val deviceCode: DeviceCodePrompt? = null,
         val channelBProviders: List<ChannelBProviderForm> = emptyList(),
         val piCatalog: ChannelBGatewayClient.PiCatalogSnapshot? = null,
@@ -132,10 +133,33 @@ class CodexModelsController {
                 val sessionsDef = async { runCatching { client.account.sessionsList() }.getOrNull() }
                 val securityDef = async { runCatching { client.account.securitySetupRead() }.getOrNull() }
                 val wsMsgDef = async { runCatching { client.account.workspaceMessagesRead() }.getOrNull() }
-                val modelsDef = async { runCatching { client.models.list(includeHidden = false) }.getOrNull() }
                 val provDef = async { runCatching { client.models.providersList() }.getOrNull() }
                 val capDef = async { runCatching { client.models.capabilitiesRead() }.getOrNull() }
                 val cfgDef = async { runCatching { client.config.read() }.getOrNull() }
+
+                val provResp = provDef.await()
+                val cfgResp = cfgDef.await()
+
+                val filteredNativeProviders = provResp?.data.orEmpty()
+                    .filterNot { it.id.startsWith(ChannelBRepository.MANAGED_PREFIX, ignoreCase = true) }
+                val cfgProvider = (cfgResp?.config?.get("model_provider") as? JsonPrimitive)?.content
+                    ?: provResp?.defaultProviderId
+                    ?: _state.value.activeProviderId
+                val defaultProv = provResp?.defaultProviderId.orEmpty()
+                val nativeProviderForList = when {
+                    cfgProvider.isNotBlank() && !cfgProvider.startsWith(ChannelBRepository.MANAGED_PREFIX, ignoreCase = true) -> cfgProvider
+                    defaultProv.isNotBlank() && !defaultProv.startsWith(ChannelBRepository.MANAGED_PREFIX, ignoreCase = true) -> defaultProv
+                    filteredNativeProviders.any { it.id.equals("openai", ignoreCase = true) } -> "openai"
+                    filteredNativeProviders.isNotEmpty() -> filteredNativeProviders.first().id
+                    else -> _state.value.activeNativeProviderId.ifBlank { "openai" }
+                }
+
+                // Always query Channel A models against the explicit native provider so Channel B (cb_*) never contaminates model/list.
+                val modelsDef = async {
+                    runCatching {
+                        client.models.list(includeHidden = false, modelProvider = nativeProviderForList)
+                    }.getOrNull()
+                }
 
                 val acctResp = acctDef.await()
                 val limitsResp = limitsDef.await()
@@ -144,16 +168,11 @@ class CodexModelsController {
                 val securityResp = securityDef.await()
                 val wsMsgResp = wsMsgDef.await()
                 val modelsResp = modelsDef.await()
-                val provResp = provDef.await()
                 val capResp = capDef.await()
-                val cfgResp = cfgDef.await()
 
                 val cfgModel = (cfgResp?.config?.get("model") as? JsonPrimitive)?.content
                     ?: modelsResp?.data?.firstOrNull { it.isDefault }?.model
                     ?: _state.value.activeModelId
-                val cfgProvider = (cfgResp?.config?.get("model_provider") as? JsonPrimitive)?.content
-                    ?: provResp?.defaultProviderId
-                    ?: _state.value.activeProviderId
 
                 _state.value = _state.value.copy(
                     loading = false,
@@ -168,10 +187,11 @@ class CodexModelsController {
                     workspaceMessages = wsMsgResp?.messages.orEmpty().filter { it.archivedAt == null },
                     providerCapabilities = capResp,
                     nativeModels = modelsResp?.data.orEmpty(),
-                    nativeProviders = provResp?.data.orEmpty(),
+                    nativeProviders = filteredNativeProviders,
                     canChangeDefaultProvider = provResp?.canChangeDefault ?: false,
                     activeModelId = cfgModel,
                     activeProviderId = cfgProvider,
+                    activeNativeProviderId = nativeProviderForList,
                     channelBProviders = cbList,
                     piCatalog = livePiCatalog ?: _state.value.piCatalog,
                     piPrefs = livePiCatalog?.prefs ?: _state.value.piPrefs,
@@ -347,22 +367,33 @@ class CodexModelsController {
         }
     }
 
-    fun selectNativeModel(context: Context, modelId: String, providerId: String = "openai") {
+    fun selectNativeModel(context: Context, modelId: String, providerId: String = "") {
         val client = CodexAppServerHost.shared.client ?: return
+        val targetProvider = providerId.ifBlank { _state.value.activeNativeProviderId.ifBlank { "openai" } }
+        val wasChannelB = _state.value.activeProviderId.startsWith(ChannelBRepository.MANAGED_PREFIX, ignoreCase = true)
         scope.launch {
             runCatching {
                 client.config.batchWrite(
                     edits = listOf(
-                        app.codex.protocol.ConfigEdit("model_provider", JsonPrimitive(providerId)),
+                        app.codex.protocol.ConfigEdit("model_provider", JsonPrimitive(targetProvider)),
                         app.codex.protocol.ConfigEdit("model", JsonPrimitive(modelId)),
                     ),
                     reloadUserConfig = true,
                 )
+                // Also notify modelProvider/default/set (best-effort) so upstream app-server invalidates model_catalog.
+                runCatching { client.models.setDefaultProvider(targetProvider) }
             }.onSuccess {
-                CodexAppServerHost.shared.applyActiveModelSelection(modelId, providerId)
+                CodexAppServerHost.shared.applyActiveModelSelection(modelId, targetProvider)
+                val refreshedCaps = if (wasChannelB) runCatching { client.models.capabilitiesRead() }.getOrNull() else null
+                val refreshedModels = if (wasChannelB) {
+                    runCatching { client.models.list(includeHidden = false, modelProvider = targetProvider) }.getOrNull()
+                } else null
                 _state.value = _state.value.copy(
                     activeModelId = modelId,
-                    activeProviderId = providerId,
+                    activeProviderId = targetProvider,
+                    activeNativeProviderId = targetProvider,
+                    providerCapabilities = refreshedCaps ?: _state.value.providerCapabilities,
+                    nativeModels = refreshedModels?.data ?: _state.value.nativeModels,
                     statusBanner = tr("已切换至原生模型 $modelId", "Switched to native model $modelId"),
                 )
             }.onFailure { err ->
@@ -416,14 +447,20 @@ class CodexModelsController {
     fun probeChannelBEndpoint(form: ChannelBProviderForm) {
         scope.launch {
             _state.value = _state.value.copy(probing = true, errorMessage = null, probeResults = null)
-            ChannelBEndpointProber.probe(
-                providerId = form.id,
-                baseUrl = form.baseUrl,
-                api = form.api,
-                apiKey = form.apiKey,
-                authHeader = form.authHeader,
-                headersText = form.headersText,
-            ).onSuccess { result ->
+            val appCtx = CodexAppServerHost.shared.appContext
+            val probeOutcome = if (appCtx != null) {
+                ChannelBRepository.probeProviderModels(appCtx, form)
+            } else {
+                ChannelBEndpointProber.probe(
+                    providerId = form.id,
+                    baseUrl = form.baseUrl,
+                    api = form.api,
+                    apiKey = form.apiKey,
+                    authHeader = form.authHeader,
+                    headersText = form.headersText,
+                )
+            }
+            probeOutcome.onSuccess { result ->
                 _state.value = _state.value.copy(
                     probing = false,
                     probeEndpoint = result.endpoint,
@@ -443,40 +480,12 @@ class CodexModelsController {
         provider: ChannelBProviderForm,
         modelId: String,
     ) {
-        val app = context.applicationContext
-        scope.launch {
-            _state.value = _state.value.copy(loading = true, errorMessage = null)
-            ChannelBRepository.activateModel(app, provider, modelId).onSuccess { result ->
-                val client = CodexAppServerHost.shared.client
-                if (client != null) {
-                    val synced = runCatching {
-                        client.config.batchWrite(
-                            edits = result.configEdits,
-                            reloadUserConfig = true,
-                        )
-                    }
-                    if (synced.isFailure) {
-                        // Fallback: restart local codex app-server so fresh config.toml table is loaded.
-                        runCatching { CodexAppServerHost.shared.restartLocal(app) }
-                    }
-                }
-                CodexAppServerHost.shared.applyActiveModelSelection(result.modelId, result.codexProviderId)
-                _state.value = _state.value.copy(
-                    loading = false,
-                    activeModelId = result.modelId,
-                    activeProviderId = result.codexProviderId,
-                    statusBanner = tr(
-                        "已激活扩展模型 ${result.modelId}（${provider.name.ifBlank { provider.id }}）",
-                        "Activated extended model ${result.modelId} (${provider.name.ifBlank { provider.id }})",
-                    ),
-                )
-            }.onFailure { err ->
-                _state.value = _state.value.copy(
-                    loading = false,
-                    errorMessage = err.message ?: err::class.java.simpleName,
-                )
-            }
-        }
+        activatePiModel(
+            context = context,
+            providerId = provider.id,
+            providerDisplayName = provider.name.ifBlank { provider.id },
+            modelId = modelId,
+        )
     }
 
     fun openUrlInCustomTab(context: Context, url: String) {

@@ -61,7 +61,7 @@ object ChannelBRepository {
     private const val DIR_NAME = "channel-b"
     private const val MODELS_FILE = "models.json"
     private const val LEGACY_PROVIDERS_FILE = "providers.json"
-    private const val MANAGED_PREFIX = "cb_"
+    const val MANAGED_PREFIX = "cb_"
     private val GATEWAY_ASSETS = listOf(
         "package.json",
         "translator.mjs",
@@ -395,6 +395,54 @@ object ChannelBRepository {
             }
         }.onFailure { err ->
             Log.w(TAG, "Failed to pre-warm Channel B Pi-AI gateway for $activeCodexProviderId", err)
+        }
+    }
+
+    /**
+     * Ensures the local loopback Pi-AI gateway is running and refreshes `[model_providers.<cb_id>]`
+     * with the live ephemeral port & bearer token without changing the global default `model_provider`.
+     * Used when resuming or sending on an existing Channel B (`cb_*`) thread after a Channel A boot
+     * or gateway restart.
+     */
+    suspend fun ensureProviderGatewayReady(
+        context: Context,
+        codexProviderId: String,
+    ): Result<List<ConfigEdit>> = mutex.withLock {
+        val cleanCodexId = codexProviderId.trim()
+        if (!cleanCodexId.startsWith(MANAGED_PREFIX, ignoreCase = true)) {
+            return@withLock Result.success(emptyList())
+        }
+        runCatching {
+            val gw = ensureGatewayRunningLocked(context)
+            val port = gw.port ?: error("Channel B Pi-AI gateway port unavailable")
+            val token = gw.token.orEmpty()
+            val snap = _catalog.value ?: runCatching { ChannelBGatewayClient.fetchCatalog(port, token) }.getOrNull()?.also {
+                _catalog.value = it
+                _prefs.value = it.prefs
+            }
+            val piProviderId = snap?.providers?.firstOrNull { codexProviderIdFor(it.id).equals(cleanCodexId, ignoreCase = true) }?.id
+                ?: _providers.value.firstOrNull { codexProviderIdFor(it.id).equals(cleanCodexId, ignoreCase = true) }?.id
+                ?: cleanCodexId.removePrefix(MANAGED_PREFIX)
+            val displayName = snap?.providers?.firstOrNull { it.id == piProviderId }?.name
+                ?: _providers.value.firstOrNull { it.id == piProviderId }?.name?.ifBlank { piProviderId }
+                ?: piProviderId
+            val providerTableJson = buildGatewayProviderJsonObject(piProviderId, displayName, port, token)
+            withContext(Dispatchers.IO) {
+                syncGatewayProviderToCodexConfig(
+                    context = context,
+                    providerId = piProviderId,
+                    displayName = displayName,
+                    port = port,
+                    token = token,
+                )
+            }
+            listOf(
+                ConfigEdit(
+                    keyPath = "model_providers.$cleanCodexId",
+                    value = providerTableJson,
+                    mergeStrategy = MergeStrategy.Replace,
+                ),
+            )
         }
     }
 

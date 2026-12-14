@@ -252,62 +252,165 @@ export class FileCredentialStore {
 }
 
 // ============================================================================
-// Built-in Catalog Lookup (4-tier matching matching pi-android)
+// Built-in Catalog Lookup (canonical direct-provider priority, zero prefix leak)
 // ============================================================================
 
-function normalizeModelIdForMatch(raw) {
+const DIRECT_PROVIDERS = new Set([
+  "openai",
+  "anthropic",
+  "google",
+  "google-gemini-cli",
+  "google-antigravity",
+  "google-ai-ultra",
+  "deepseek",
+  "xai",
+  "mistral",
+  "groq",
+  "cerebras",
+  "minimax",
+  "minimax-cn",
+  "zai",
+  "kimi-coding",
+  "moonshot",
+  "qwen",
+  "dashscope",
+  "alibaba",
+]);
+
+const AGGREGATOR_PROVIDERS = new Set([
+  "openrouter",
+  "vercel-ai-gateway",
+  "opencode",
+  "opencode-go",
+  "github-copilot",
+  "huggingface",
+  "amazon-bedrock",
+  "google-vertex",
+  "azure-openai-responses",
+  "zenmux",
+  "kilo",
+  "kilocode",
+  "ai-gateway",
+  "litellm",
+]);
+
+const VENDOR_COLON_PREFIX_RE = /^(?:openai|anthropic|google|deepseek|qwen|alibaba|meta|meta-llama|mistral|mistralai|x-ai|xai|cohere|perplexity|moonshot|moonshotai|z-ai|zai|zhipu|minimax|bytedance|baidu|tencent|microsoft|nvidia|amazon|amazon-bedrock|nous|nousresearch|liquid|ai21|inflection|stepfun|xiaomi|allenai|arcee|arcee-ai|ibm|inception|meituan|morph|prime-intellect|reka|relace|sao10k|thedrummer|tng|upstage|writer|aion|alfredpros|anthracite|cognitivecomputations|eleutherai|essentialai|gryphe|kwaipilot|mancer|neversleep|openrouter|raifle|scb10x|shisa|switchpoint|undi95)(?:\s+[a-z0-9.+-]+){0,2}:\s+(.+)$/i;
+
+function cleanCatalogDisplayName(rawName, fallbackId = "") {
+  const s = String(rawName || "").trim();
+  if (!s) return String(fallbackId || "").trim();
+  const match = VENDOR_COLON_PREFIX_RE.exec(s);
+  if (match && match[1] && match[1].trim().length > 0) {
+    return match[1].trim();
+  }
+  return s;
+}
+
+function catalogCandidateRank(m) {
+  const prov = String(m?.provider || "").toLowerCase();
+  let score = 20;
+  if (DIRECT_PROVIDERS.has(prov)) score = 40;
+  else if (AGGREGATOR_PROVIDERS.has(prov)) score = 10;
+  if (m?.id && !String(m.id).includes("/")) score += 4;
+  if (m?.name && !VENDOR_COLON_PREFIX_RE.test(String(m.name))) score += 2;
+  if (m?.thinkingLevelMap) score += 1;
+  return score;
+}
+
+function stripModelPrefixAndTags(raw) {
   let s = String(raw || "").trim().toLowerCase();
+  if (!s) return "";
+  if (s.startsWith("models/")) s = s.slice(7);
   const slash = s.lastIndexOf("/");
   if (slash >= 0 && slash + 1 < s.length) s = s.slice(slash + 1);
-  s = s.replace(/:(free|beta|extended|thinking|nitro|exacto)$/i, "");
+  // Strip routing colon prefixes (e.g. openrouter:deepseek-chat) and Bedrock region/vendor dot prefixes
+  s = s.replace(/^(?:openrouter|openai|anthropic|google|deepseek|qwen|mistral|xai|meta|bedrock|vertex|azure):/i, "");
+  s = s.replace(/^(?:us|eu|ap|au|jp|global)\./i, "");
+  s = s.replace(/^(?:anthropic|meta|amazon|mistral|deepseek|cohere|ai21|stability|twelvelabs)\./i, "");
+  // Strip routing/tier suffix tags
+  s = s.replace(/:(free|beta|extended|thinking|nitro|exacto|floor|online)$/i, "");
+  s = s.replace(/@(?:latest|default)$/i, "");
+  return s.trim();
+}
+
+function normalizeModelIdForMatch(raw) {
+  let s = stripModelPrefixAndTags(raw);
+  if (!s) return "";
+  // Strip Bedrock version suffix (-v1:0, -v2:0) and date stamps (-20250514, -2025-05-14)
+  s = s.replace(/-v\d+(?::\d+)?$/i, "");
   s = s.replace(/-20\d{6}$/, "").replace(/-20\d{2}-\d{2}-\d{2}$/, "");
-  return s;
+  // Unify dot/dash version numbers (3.5 <-> 3-5, 4.5 <-> 4-5, 2.5 <-> 2-5)
+  s = s.replace(/(\d+)\.(\d+)/g, "$1-$2");
+  s = s.replace(/_/g, "-").replace(/-{2,}/g, "-");
+  return s.trim();
 }
 
 function buildBuiltinIndex(allBuiltinModels) {
   const byProviderAndId = new Map();
+  const byProviderAndStripped = new Map();
+  const byProviderAndNorm = new Map();
   const byExactId = new Map();
+  const byStrippedId = new Map();
   const byNormalizedId = new Map();
-  const list = [];
+
+  const putBest = (map, key, candidate) => {
+    if (!key) return;
+    const prev = map.get(key);
+    if (!prev || catalogCandidateRank(candidate) > catalogCandidateRank(prev)) {
+      map.set(key, candidate);
+    }
+  };
 
   for (const m of allBuiltinModels) {
-    list.push(m);
-    byProviderAndId.set(`${m.provider}::${m.id.toLowerCase()}`, m);
-    const idLower = m.id.toLowerCase();
-    if (!byExactId.has(idLower)) byExactId.set(idLower, m);
+    const prov = String(m.provider || "").toLowerCase();
+    const idLower = String(m.id || "").toLowerCase();
+    const stripped = stripModelPrefixAndTags(m.id);
     const norm = normalizeModelIdForMatch(m.id);
-    if (norm && !byNormalizedId.has(norm)) byNormalizedId.set(norm, m);
+
+    if (prov && idLower) {
+      byProviderAndId.set(`${prov}::${idLower}`, m);
+      if (stripped) putBest(byProviderAndStripped, `${prov}::${stripped}`, m);
+      if (norm) putBest(byProviderAndNorm, `${prov}::${norm}`, m);
+    }
+    putBest(byExactId, idLower, m);
+    putBest(byStrippedId, stripped, m);
+    putBest(byNormalizedId, norm, m);
   }
 
   return {
     match(providerId, rawModelId) {
       const id = String(rawModelId || "").trim();
       if (!id) return null;
+      const prov = String(providerId || "").trim().toLowerCase();
       const idLower = id.toLowerCase();
-      if (providerId) {
-        const hit1 = byProviderAndId.get(`${providerId}::${idLower}`);
+      const stripped = stripModelPrefixAndTags(id);
+      const norm = normalizeModelIdForMatch(id);
+
+      // Tier 1: Exact (provider, id)
+      if (prov) {
+        const hit1 = byProviderAndId.get(`${prov}::${idLower}`);
         if (hit1) return hit1;
       }
+      // Tier 2: Exact id across all providers (canonical direct-provider priority)
       const hit2 = byExactId.get(idLower);
       if (hit2) return hit2;
-      const norm = normalizeModelIdForMatch(id);
-      if (norm) {
-        const hit3 = byNormalizedId.get(norm);
-        if (hit3) return hit3;
-        // Tier 4: prefix family match (longest normalized prefix >= 6 chars)
-        let best = null;
-        let bestLen = 0;
-        for (const candidate of list) {
-          const cNorm = normalizeModelIdForMatch(candidate.id);
-          if (cNorm.length >= 6 && (norm.startsWith(cNorm) || cNorm.startsWith(norm))) {
-            const score = Math.min(norm.length, cNorm.length);
-            if (score > bestLen) {
-              bestLen = score;
-              best = candidate;
-            }
-          }
+      // Tier 3: Prefix/tag-stripped exact match (same provider first, then canonical global)
+      if (stripped) {
+        if (prov) {
+          const hit3p = byProviderAndStripped.get(`${prov}::${stripped}`);
+          if (hit3p) return hit3p;
         }
-        if (best) return best;
+        const hit3 = byStrippedId.get(stripped);
+        if (hit3) return hit3;
+      }
+      // Tier 4: Canonical key match (date-stripped + dot/dash version normalized; never cross-matches distinct models)
+      if (norm) {
+        if (prov) {
+          const hit4p = byProviderAndNorm.get(`${prov}::${norm}`);
+          if (hit4p) return hit4p;
+        }
+        const hit4 = byNormalizedId.get(norm);
+        if (hit4) return hit4;
       }
       return null;
     },
@@ -317,7 +420,8 @@ function buildBuiltinIndex(allBuiltinModels) {
 function summarizeMatchedCatalogModel(m) {
   if (!m) return null;
   return {
-    name: m.name || m.id,
+    matchedId: m.id,
+    name: cleanCatalogDisplayName(m.name, m.id),
     reasoning: Boolean(m.reasoning),
     input: Array.isArray(m.input) ? m.input : ["text"],
     contextWindow: typeof m.contextWindow === "number" ? m.contextWindow : 128000,
@@ -487,7 +591,7 @@ export class PiRuntime {
         id,
         provider: providerId,
         type: "chat",
-        name: rawM.name || matched?.name || id,
+        name: rawM.name || (matched ? cleanCatalogDisplayName(matched.name, matched.id) : id),
         api,
         baseUrl,
         reasoning: typeof rawM.reasoning === "boolean" ? rawM.reasoning : Boolean(matched?.reasoning),
@@ -1078,6 +1182,10 @@ export class PiRuntime {
   async probeProvider({ providerId = "", baseUrl = "", api = "openai-completions", apiKey = "", headers = {}, authHeader = false } = {}) {
     const cleanBase = String(baseUrl || "").trim().replace(/\/+$/, "");
     if (!cleanBase) throw new Error("baseUrl is required to probe models");
+    const proto = String(api || "openai-completions").trim().toLowerCase();
+    if (proto === "bedrock-converse-stream") {
+      throw new Error("AWS Bedrock requires SigV4 signing; add model IDs manually.");
+    }
 
     const cmdCache = new Map();
     let resolvedKey = resolveSecretValue(apiKey, cmdCache);
@@ -1094,80 +1202,210 @@ export class PiRuntime {
       accept: "application/json",
       ...(resolveHeaderMap(headers, cmdCache) || {}),
     };
+    const hasHeaderCI = (name) => Object.keys(reqHeaders).some((k) => k.toLowerCase() === name.toLowerCase());
 
-    const isAnthropic = api === "anthropic-messages";
-    const isGemini = api === "google-generative-ai" || api === "google-interactions";
+    const isAnthropic = proto === "anthropic-messages";
+    const isGemini = proto === "google-generative-ai" || proto === "google-interactions" || proto === "google-gemini-cli" || proto === "google-vertex";
+    let pathNoSlash = "";
+    try {
+      pathNoSlash = new URL(cleanBase).pathname.replace(/\/+$/, "");
+    } catch {
+      pathNoSlash = cleanBase;
+    }
+    const endsWithModels = /\/models$/i.test(pathNoSlash);
+    const endsWithVersion = /\/v\d+(?:beta\d*|alpha\d*)?$/i.test(pathNoSlash);
 
-    let probeUrl;
+    const candidateUrls = [];
+    const addUrl = (u) => { if (u && !candidateUrls.includes(u)) candidateUrls.push(u); };
     if (isAnthropic) {
-      probeUrl = /\/v1$/i.test(cleanBase) ? `${cleanBase}/models` : `${cleanBase}/v1/models`;
-      if (!reqHeaders["anthropic-version"]) reqHeaders["anthropic-version"] = "2023-06-01";
+      if (endsWithModels) addUrl(cleanBase);
+      else if (endsWithVersion) addUrl(`${cleanBase}/models`);
+      else {
+        addUrl(`${cleanBase}/v1/models`);
+        addUrl(`${cleanBase}/models`);
+      }
+      if (!hasHeaderCI("anthropic-version")) reqHeaders["anthropic-version"] = "2023-06-01";
       if (resolvedKey) {
-        if (authHeader) reqHeaders.authorization = `Bearer ${resolvedKey}`;
-        else reqHeaders["x-api-key"] = resolvedKey;
+        if (authHeader) {
+          if (!hasHeaderCI("authorization")) reqHeaders.authorization = `Bearer ${resolvedKey}`;
+        } else if (!hasHeaderCI("x-api-key") && !hasHeaderCI("authorization")) {
+          reqHeaders["x-api-key"] = resolvedKey;
+        }
       }
     } else if (isGemini) {
-      probeUrl = `${cleanBase}/models`;
+      if (endsWithModels) addUrl(cleanBase);
+      else if (endsWithVersion) addUrl(`${cleanBase}/models`);
+      else {
+        addUrl(`${cleanBase}/v1beta/models`);
+        addUrl(`${cleanBase}/models`);
+        addUrl(`${cleanBase}/v1/models`);
+      }
       if (resolvedKey) {
-        if (authHeader) reqHeaders.authorization = `Bearer ${resolvedKey}`;
-        else reqHeaders["x-goog-api-key"] = resolvedKey;
+        if (authHeader) {
+          if (!hasHeaderCI("authorization")) reqHeaders.authorization = `Bearer ${resolvedKey}`;
+        } else if (!hasHeaderCI("x-goog-api-key") && !hasHeaderCI("authorization")) {
+          reqHeaders["x-goog-api-key"] = resolvedKey;
+        }
       }
     } else {
-      probeUrl = `${cleanBase}/models`;
-      if (resolvedKey) reqHeaders.authorization = `Bearer ${resolvedKey}`;
+      if (endsWithModels) addUrl(cleanBase);
+      else {
+        addUrl(`${cleanBase}/models`);
+        if (!endsWithVersion) addUrl(`${cleanBase}/v1/models`);
+      }
+      if (resolvedKey && !hasHeaderCI("authorization")) {
+        reqHeaders.authorization = `Bearer ${resolvedKey}`;
+      }
     }
 
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), PROBE_TIMEOUT_MS);
-    try {
-      const resp = await fetch(probeUrl, { method: "GET", headers: reqHeaders, signal: ac.signal });
-      const text = await resp.text();
-      if (Buffer.byteLength(text, "utf8") > PROBE_MAX_BODY_BYTES) {
-        throw new Error("Probe response exceeded 8 MiB limit");
+    const posNum = (...vals) => {
+      for (const v of vals) {
+        const n = typeof v === "number" ? v : (typeof v === "string" && v.trim() ? Number(v) : NaN);
+        if (Number.isFinite(n) && n > 0) return Math.round(n);
       }
-      if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status}: ${text.slice(0, 240)}`);
-      }
-      const parsed = JSON.parse(text);
-      const rawItems = Array.isArray(parsed?.data)
-        ? parsed.data
-        : Array.isArray(parsed?.models)
-          ? parsed.models
-          : Array.isArray(parsed)
-            ? parsed
-            : [];
+      return null;
+    };
+    const toPerMillion = (v) => {
+      const n = typeof v === "number" ? v : (typeof v === "string" && v.trim() ? Number(v) : NaN);
+      if (!Number.isFinite(n) || n < 0) return null;
+      // OpenRouter / LiteLLM pricing is per-token (e.g. 0.000003); convert to $/1M tokens when < 0.01
+      return n > 0 && n < 0.01 ? Number((n * 1_000_000).toFixed(6)) : n;
+    };
 
-      const out = [];
-      const seen = new Set();
-      for (const item of rawItems) {
-        let id = "";
-        if (typeof item === "string") id = item.trim();
-        else if (item && typeof item === "object") {
-          id = String(item.id || item.name || "").trim();
-          if (isGemini && id.startsWith("models/")) id = id.slice(7);
+    let lastErr = new Error("Unable to reach /models endpoint");
+    for (const probeUrl of candidateUrls) {
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), PROBE_TIMEOUT_MS);
+      try {
+        const resp = await fetch(probeUrl, { method: "GET", headers: reqHeaders, signal: ac.signal });
+        const text = await resp.text();
+        if (Buffer.byteLength(text, "utf8") > PROBE_MAX_BODY_BYTES) {
+          throw new Error("Probe response exceeded 8 MiB limit");
         }
-        if (!id || seen.has(id)) continue;
-        seen.add(id);
+        if (!resp.ok) {
+          const err = new Error(`HTTP ${resp.status}: ${text.slice(0, 240)}`);
+          lastErr = err;
+          if (resp.status === 401 || resp.status === 403 || resp.status === 429) {
+            throw err;
+          }
+          continue;
+        }
+        const parsed = JSON.parse(text);
+        const rawItems = Array.isArray(parsed?.data)
+          ? parsed.data
+          : Array.isArray(parsed?.models)
+            ? parsed.models
+            : Array.isArray(parsed?.items)
+              ? parsed.items
+              : Array.isArray(parsed?.result)
+                ? parsed.result
+                : Array.isArray(parsed)
+                  ? parsed
+                  : null;
+        if (!rawItems) {
+          lastErr = new Error("Unrecognized /models JSON response shape");
+          continue;
+        }
 
-        const catalogHit = this._builtinIndex.match(providerId, id);
-        const rawCtx = item?.context_length || item?.inputTokenLimit || item?.context_window;
-        const rawMax = item?.max_completion_tokens || item?.outputTokenLimit || item?.max_tokens;
-        out.push({
-          id,
-          name: item?.display_name || item?.displayName || catalogHit?.name || id,
-          reasoning: Boolean(catalogHit?.reasoning || /reason|think|r1|o1|o3|o4|opus-4|sonnet-4|gemini-2\.5|gemini-3/i.test(id)),
-          input: catalogHit?.input || ["text"],
-          contextWindow: typeof rawCtx === "number" && rawCtx > 0 ? rawCtx : (catalogHit?.contextWindow || 128000),
-          maxTokens: typeof rawMax === "number" && rawMax > 0 ? rawMax : (catalogHit?.maxTokens || 16384),
-          cost: catalogHit?.cost || { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-          thinkingLevelMap: catalogHit?.thinkingLevelMap || undefined,
-          matchedCatalog: Boolean(catalogHit),
-        });
+        const out = [];
+        const seen = new Set();
+        for (const item of rawItems) {
+          let rawId = "";
+          if (typeof item === "string") rawId = item.trim();
+          else if (item && typeof item === "object") {
+            rawId = String(item.id || item.model || item.name || "").trim();
+          }
+          const id = rawId.startsWith("models/") ? rawId.slice(7).trim() : rawId;
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+
+          const catalogHit = this._builtinIndex.match(providerId, id);
+          const caps = item && typeof item === "object" ? item.capabilities : null;
+          const limits = item && typeof item === "object" ? (item.limits || item.limit || caps?.limits) : null;
+          const topProv = item && typeof item === "object" ? item.top_provider : null;
+          const pricing = item && typeof item === "object" ? (item.pricing || item.cost) : null;
+
+          const rawCtx = posNum(
+            item?.context_window, item?.contextWindow, item?.context_length, item?.contextLength,
+            item?.max_context_length, item?.max_context_tokens, item?.inputTokenLimit, item?.input_token_limit,
+            limits?.context, limits?.context_window, limits?.max_context_window_tokens,
+            topProv?.context_length,
+          );
+          const rawMax = posNum(
+            item?.max_completion_tokens, item?.maxCompletionTokens, item?.outputTokenLimit, item?.output_token_limit,
+            item?.max_output_tokens, item?.maxOutputTokens, item?.max_tokens, item?.maxTokens,
+            limits?.output, limits?.max_output_tokens,
+            topProv?.max_completion_tokens,
+          );
+
+          const rawDisplay = typeof item === "object" && item
+            ? (item.display_name || item.displayName || (item.name && item.name !== rawId ? item.name : ""))
+            : "";
+          const cleanUpstreamName = rawDisplay ? cleanCatalogDisplayName(rawDisplay, id) : "";
+          const cleanCatalogName = catalogHit ? cleanCatalogDisplayName(catalogHit.name, catalogHit.id) : "";
+
+          // Detect image input capability from upstream modalities/architecture/capabilities
+          const modalityTokens = [];
+          const collectTokens = (v) => {
+            if (Array.isArray(v)) v.forEach((x) => modalityTokens.push(String(x || "").toLowerCase()));
+            else if (typeof v === "string") v.toLowerCase().split(/[\s,/+->]+/).forEach((x) => { if (x) modalityTokens.push(x); });
+          };
+          collectTokens(item?.input_modalities);
+          collectTokens(item?.architecture?.input_modalities);
+          collectTokens(item?.architecture?.modality);
+          collectTokens(item?.modalities?.input);
+          const upstreamVision = Boolean(
+            caps?.supports?.vision === true ||
+            caps?.vision === true ||
+            item?.vision === true ||
+            modalityTokens.some((t) => t === "image" || t === "images" || t === "vision" || t === "image_url" || t === "multimodal")
+          );
+          const inputList = upstreamVision
+            ? ["text", "image"]
+            : (Array.isArray(catalogHit?.input) && catalogHit.input.length > 0 ? catalogHit.input : ["text"]);
+
+          const upstreamReasoning =
+            typeof item?.reasoning === "boolean" ? item.reasoning
+              : typeof item?.thinking === "boolean" ? item.thinking
+                : typeof caps?.reasoning === "boolean" ? caps.reasoning
+                  : null;
+          const reasoning = upstreamReasoning !== null
+            ? upstreamReasoning
+            : Boolean(catalogHit?.reasoning || /(?:^|[-_/])(r1|o1|o3|o4|qwq|reasoner|thinking)(?:$|[-_/])|opus-4|sonnet-4|gemini-2\.5|gemini-3/i.test(id));
+
+          const upstreamCost = pricing && typeof pricing === "object"
+            ? {
+                input: toPerMillion(pricing.prompt ?? pricing.input) ?? (catalogHit?.cost?.input || 0),
+                output: toPerMillion(pricing.completion ?? pricing.output) ?? (catalogHit?.cost?.output || 0),
+                cacheRead: toPerMillion(pricing.input_cache_read ?? pricing.cacheRead ?? pricing.cache_read) ?? (catalogHit?.cost?.cacheRead || 0),
+                cacheWrite: toPerMillion(pricing.input_cache_write ?? pricing.cacheWrite ?? pricing.cache_write) ?? (catalogHit?.cost?.cacheWrite || 0),
+              }
+            : (catalogHit?.cost || { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+
+          out.push({
+            id,
+            name: cleanUpstreamName || cleanCatalogName || id,
+            reasoning,
+            input: inputList,
+            contextWindow: rawCtx || catalogHit?.contextWindow || 128000,
+            maxTokens: rawMax || catalogHit?.maxTokens || 16384,
+            cost: upstreamCost,
+            thinkingLevelMap: catalogHit?.thinkingLevelMap || undefined,
+            matchedCatalog: Boolean(catalogHit),
+            matchedCatalogId: catalogHit?.id || undefined,
+          });
+        }
+        return { url: probeUrl, models: out };
+      } catch (err) {
+        lastErr = err;
+        if (err?.message && /^HTTP (401|403|429):/.test(err.message)) {
+          throw err;
+        }
+      } finally {
+        clearTimeout(timer);
       }
-      return { url: probeUrl, models: out };
-    } finally {
-      clearTimeout(timer);
     }
+    throw lastErr;
   }
 
   // ==========================================================================
@@ -1185,7 +1423,7 @@ export class PiRuntime {
     const matched = this._builtinIndex.match(providerId, modelId);
     return {
       id: modelId,
-      name: matched?.name || modelId,
+      name: matched ? cleanCatalogDisplayName(matched.name, matched.id) : modelId,
       api: sample?.api || matched?.api || "openai-completions",
       provider: providerId,
       baseUrl: provider.baseUrl || sample?.baseUrl || matched?.baseUrl || "",
@@ -1274,7 +1512,7 @@ export class PiRuntime {
           const parsed = JSON.parse(m.arguments || "{}");
           if (parsed && typeof parsed === "object") args = parsed;
         } catch {
-          args = {};
+          args = m.arguments ? { input: String(m.arguments) } : {};
         }
         const asst = ensureAssistant();
         const hasThinking = asst.content.some((b) => b.type === "thinking");
@@ -1386,8 +1624,13 @@ export class PiRuntime {
 
     let headersSent = false;
     let keepaliveTimer = null;
+    let ttftWatchdog = null;
 
     const ensureStreamStarted = () => {
+      if (ttftWatchdog) {
+        clearTimeout(ttftWatchdog);
+        ttftWatchdog = null;
+      }
       if (stream && !headersSent) {
         res.writeHead(200, {
           "content-type": "text/event-stream; charset=utf-8",
@@ -1397,9 +1640,14 @@ export class PiRuntime {
         });
         headersSent = true;
         emitter.start();
-        keepaliveTimer = setInterval(() => emitter.writeKeepalive(), 12_000);
+        keepaliveTimer = setInterval(() => emitter.writeKeepalive(), 10_000);
       }
     };
+
+    const isRetryableUpstreamError = (msg) =>
+      /(?:429|500|502|503|504|529|overloaded|rate.?limit|econnreset|etimedout|socket|terminated|fetch failed|network|temporarily unavailable)/i.test(
+        String(msg || ""),
+      );
 
     try {
       for (let hop = 0; hop <= maxWebHops; hop++) {
@@ -1413,109 +1661,157 @@ export class PiRuntime {
           ...(typeof body.temperature === "number" ? { temperature: body.temperature } : {}),
         };
 
-        const eventStream = this.models.streamSimple(model, piContext, streamOpts);
         let finalMessage = null;
         const hopGatewayToolCalls = [];
         const startedExternalTools = new Map();
+        const maxAttempts = 3;
 
-        for await (const ev of eventStream) {
-          if (signal?.aborted) break;
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          let emittedVisibleOutput = false;
+          let retryableErrMsg = null;
 
-          if (ev.type === "start") {
-            ensureStreamStarted();
-          } else if (ev.type === "thinking_delta") {
-            ensureStreamStarted();
-            emitter.pushReasoningDelta(ev.delta);
-          } else if (ev.type === "thinking_end") {
-            const block = ev.partial?.content?.[ev.contentIndex];
-            if (block?.thinkingSignature) emitter.setReasoningSignature(block.thinkingSignature);
-          } else if (ev.type === "text_delta") {
-            ensureStreamStarted();
-            emitter.pushTextDelta(ev.delta);
-          } else if (ev.type === "toolcall_start" || ev.type === "toolcall_delta") {
-            const block = ev.partial?.content?.[ev.contentIndex];
-            const name = block?.name || "";
-            const route = name ? toolCatalog.wireToRoute.get(name) : null;
-            if (route?.isGatewayWebTool) continue; // execute internally after turn
-            if (name) {
-              ensureStreamStarted();
-              const key = `pi_${hop}_${ev.contentIndex}`;
-              startedExternalTools.set(ev.contentIndex, key);
-              emitter.pushToolCallDelta({
-                key,
-                callId: block?.id || `call_${hop}_${ev.contentIndex}`,
-                name,
-                argsDelta: ev.type === "toolcall_delta" ? ev.delta : "",
-              });
-            }
-          } else if (ev.type === "toolcall_end") {
-            const tc = ev.toolCall;
-            if (tc?.thoughtSignature) emitter.setThoughtSignature(tc.thoughtSignature);
-            const route = tc?.name ? toolCatalog.wireToRoute.get(tc.name) : null;
-            if (route?.isGatewayWebTool) {
-              hopGatewayToolCalls.push(tc);
-            } else if (tc) {
-              ensureStreamStarted();
-              const key = startedExternalTools.get(ev.contentIndex) || `pi_${hop}_${ev.contentIndex}`;
-              const alreadyEmitted = emitter.toolCalls.get(key);
-              const serializedArgs = JSON.stringify(tc.arguments ?? {});
-              emitter.pushToolCallDelta({
-                key,
-                callId: tc.id || `call_${hop}_${ev.contentIndex}`,
-                name: tc.name,
-                argsDelta: !alreadyEmitted || !alreadyEmitted.arguments ? serializedArgs : "",
-              });
-            }
-          } else if (ev.type === "done") {
-            finalMessage = ev.message;
-            if (finalMessage?.usage) {
-              const u = finalMessage.usage;
-              emitter.addUsage(
-                (u.input || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0),
-                u.output || 0,
-              );
-            }
-            for (const block of finalMessage?.content || []) {
-              if (block.type === "thinking" && block.thinkingSignature) {
-                emitter.setReasoningSignature(block.thinkingSignature);
+          // Flush SSE headers + keepalive if a slow reasoning model takes >8s for first token
+          if (stream && !headersSent && !ttftWatchdog) {
+            ttftWatchdog = setTimeout(() => {
+              if (!signal?.aborted) {
+                ensureStreamStarted();
+                emitter.writeKeepalive();
               }
-              if (block.type === "toolCall" && block.thoughtSignature) {
-                emitter.setThoughtSignature(block.thoughtSignature);
-              }
-            }
-          } else if (ev.type === "error") {
-            const msg = ev.error?.errorMessage || "Pi-AI upstream error";
-            if (!headersSent) {
-              throw new Error(msg);
-            }
-            emitter.fail(msg);
-            return;
+            }, 8_000);
           }
+
+          try {
+            const eventStream = this.models.streamSimple(model, piContext, streamOpts);
+            for await (const ev of eventStream) {
+              if (signal?.aborted) break;
+
+              if (ev.type === "start") {
+                ensureStreamStarted();
+              } else if (ev.type === "thinking_delta") {
+                emittedVisibleOutput = true;
+                ensureStreamStarted();
+                emitter.pushReasoningDelta(ev.delta);
+              } else if (ev.type === "thinking_end") {
+                const block = ev.partial?.content?.[ev.contentIndex];
+                if (block?.thinkingSignature) emitter.setReasoningSignature(block.thinkingSignature);
+              } else if (ev.type === "text_delta") {
+                emittedVisibleOutput = true;
+                ensureStreamStarted();
+                emitter.pushTextDelta(ev.delta);
+              } else if (ev.type === "toolcall_start" || ev.type === "toolcall_delta") {
+                const block = ev.partial?.content?.[ev.contentIndex];
+                const name = block?.name || "";
+                const route = name ? toolCatalog.wireToRoute.get(name) : null;
+                if (route?.isGatewayWebTool) continue; // execute internally after turn
+                if (name) {
+                  emittedVisibleOutput = true;
+                  ensureStreamStarted();
+                  const key = `pi_${hop}_${ev.contentIndex}`;
+                  startedExternalTools.set(ev.contentIndex, key);
+                  emitter.pushToolCallDelta({
+                    key,
+                    callId: block?.id || `call_${hop}_${ev.contentIndex}`,
+                    name,
+                    argsDelta: ev.type === "toolcall_delta" ? ev.delta : "",
+                  });
+                }
+              } else if (ev.type === "toolcall_end") {
+                const tc = ev.toolCall;
+                if (tc?.thoughtSignature) emitter.setThoughtSignature(tc.thoughtSignature);
+                const route = tc?.name ? toolCatalog.wireToRoute.get(tc.name) : null;
+                if (route?.isGatewayWebTool) {
+                  hopGatewayToolCalls.push(tc);
+                } else if (tc) {
+                  emittedVisibleOutput = true;
+                  ensureStreamStarted();
+                  const key = startedExternalTools.get(ev.contentIndex) || `pi_${hop}_${ev.contentIndex}`;
+                  startedExternalTools.set(ev.contentIndex, key);
+                  emitter.finalizeToolCall({
+                    key,
+                    callId: tc.id || `call_${hop}_${ev.contentIndex}`,
+                    name: tc.name,
+                    serializedArgs: JSON.stringify(tc.arguments ?? {}),
+                  });
+                }
+              } else if (ev.type === "done") {
+                finalMessage = ev.message;
+                if (finalMessage?.usage) {
+                  const u = finalMessage.usage;
+                  emitter.addUsage(
+                    (u.input || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0),
+                    u.output || 0,
+                  );
+                }
+                for (const block of finalMessage?.content || []) {
+                  if (block.type === "thinking" && block.thinkingSignature) {
+                    emitter.setReasoningSignature(block.thinkingSignature);
+                  }
+                  if (block.type === "toolCall" && block.thoughtSignature) {
+                    emitter.setThoughtSignature(block.thoughtSignature);
+                  }
+                }
+              } else if (ev.type === "error") {
+                const msg = ev.error?.errorMessage || "Pi-AI upstream error";
+                if (!emittedVisibleOutput && attempt + 1 < maxAttempts && !signal?.aborted && isRetryableUpstreamError(msg)) {
+                  retryableErrMsg = msg;
+                  break;
+                }
+                if (!headersSent) {
+                  throw new Error(msg);
+                }
+                emitter.fail(msg);
+                return;
+              }
+            }
+          } catch (streamErr) {
+            const msg = streamErr?.message || String(streamErr);
+            if (!emittedVisibleOutput && attempt + 1 < maxAttempts && !signal?.aborted && isRetryableUpstreamError(msg)) {
+              retryableErrMsg = msg;
+            } else {
+              throw streamErr;
+            }
+          }
+
+          if (retryableErrMsg) {
+            await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+            continue;
+          }
+          break;
         }
 
-        if (hopGatewayToolCalls.length > 0 && hop < maxWebHops && finalMessage) {
+        if (hopGatewayToolCalls.length > 0 && startedExternalTools.size === 0 && hop < maxWebHops && finalMessage) {
           ensureStreamStarted();
           piContext.messages.push(finalMessage);
           for (const tc of hopGatewayToolCalls) {
             const args = tc.arguments || {};
             let resultText = "";
-            if (tc.name === GATEWAY_WEB_SEARCH_TOOL) {
-              const query = String(args.query || "").trim();
-              const wsEntry = emitter.beginWebSearchCall({ type: "search", query });
-              resultText = await webSearchExecutor(query, Number(args.max_results) || 6);
-              emitter.completeWebSearchCall(wsEntry, { type: "search", query });
-            } else if (tc.name === GATEWAY_WEB_OPEN_TOOL) {
-              const targetUrl = String(args.url || "").trim();
-              const wsEntry = emitter.beginWebSearchCall({ type: "open_page", url: targetUrl });
-              resultText = await webOpenExecutor(targetUrl);
-              emitter.completeWebSearchCall(wsEntry, { type: "open_page", url: targetUrl });
+            let isToolError = false;
+            try {
+              if (tc.name === GATEWAY_WEB_SEARCH_TOOL) {
+                const query = String(args.query || "").trim();
+                const action = { type: "search", query, queries: query ? [query] : [] };
+                const wsEntry = emitter.beginWebSearchCall(action);
+                const rawRes = await webSearchExecutor(query, Number(args.max_results) || 6);
+                resultText = typeof rawRes === "string" ? rawRes : JSON.stringify(rawRes);
+                emitter.completeWebSearchCall(wsEntry, action);
+              } else if (tc.name === GATEWAY_WEB_OPEN_TOOL) {
+                const targetUrl = String(args.url || "").trim();
+                const action = { type: "open_page", url: targetUrl };
+                const wsEntry = emitter.beginWebSearchCall(action);
+                const rawRes = await webOpenExecutor(targetUrl);
+                resultText = typeof rawRes === "string" ? rawRes : JSON.stringify(rawRes);
+                emitter.completeWebSearchCall(wsEntry, action);
+              }
+            } catch (toolErr) {
+              isToolError = true;
+              resultText = JSON.stringify({ error: toolErr?.message || String(toolErr) });
             }
             piContext.messages.push({
               role: "toolResult",
               toolCallId: tc.id,
               toolName: tc.name,
               content: [{ type: "text", text: resultText }],
-              isError: false,
+              isError: isToolError,
               timestamp: Date.now(),
             });
           }
@@ -1537,6 +1833,7 @@ export class PiRuntime {
         res.end(payload);
       }
     } finally {
+      if (ttftWatchdog) clearTimeout(ttftWatchdog);
       if (keepaliveTimer) clearInterval(keepaliveTimer);
     }
   }

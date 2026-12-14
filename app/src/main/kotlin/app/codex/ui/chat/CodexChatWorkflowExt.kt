@@ -467,8 +467,73 @@ internal fun CodexChatController.handleSlashCommand(context: Context, raw: Strin
     val cmd = parts[0].lowercase()
     val arg = parts.getOrNull(1)?.trim().orEmpty()
     return when (cmd) {
-        "/new" -> {
+        "/new", "/clear" -> {
             startNewThread(context)
+            true
+        }
+        "/fork" -> {
+            val tid = session.value.activeThreadId
+            if (!tid.isNullOrBlank()) forkThread(tid)
+            else setStatus(tr("当前没有可分叉的线程", "No active thread to fork"))
+            true
+        }
+        "/undo", "/rollback" -> {
+            val lastTurnId = session.value.items.lastOrNull { !it.turnId.isNullOrBlank() }?.turnId
+            if (!lastTurnId.isNullOrBlank()) {
+                revertAndEditTurn(lastTurnId, "")
+                setStatus(tr("已撤回上一轮变更", "Reverted last turn"))
+            } else {
+                setStatus(tr("当前没有可撤回的轮次", "No turn to revert"))
+            }
+            true
+        }
+        "/stop", "/interrupt" -> {
+            interruptActiveTurn()
+            setStatus(tr("已请求中断当前执行", "Interrupt requested"))
+            true
+        }
+        "/rename" -> {
+            val tid = session.value.activeThreadId
+            if (!tid.isNullOrBlank() && arg.isNotBlank()) {
+                renameThread(tid, arg)
+                setStatus(tr("已重命名线程：$arg", "Renamed thread to: $arg"))
+            } else {
+                setStatus(tr("用法：/rename <新名称>", "Usage: /rename <new title>"))
+            }
+            true
+        }
+        "/effort" -> {
+            val mapped = when (arg.lowercase()) {
+                "off", "none" -> app.codex.protocol.ReasoningEffort.None
+                "minimal", "min" -> app.codex.protocol.ReasoningEffort.Minimal
+                "low" -> app.codex.protocol.ReasoningEffort.Low
+                "medium", "med" -> app.codex.protocol.ReasoningEffort.Medium
+                "high" -> app.codex.protocol.ReasoningEffort.High
+                "xhigh" -> app.codex.protocol.ReasoningEffort.XHigh
+                "max" -> app.codex.protocol.ReasoningEffort.Max
+                else -> null
+            }
+            if (mapped != null) {
+                setEffort(mapped)
+                setStatus(tr("思考深度已设为 ${mapped.name}", "Reasoning effort set to ${mapped.name}"))
+            } else {
+                setStatus(tr("用法：/effort <none|minimal|low|medium|high|xhigh|max>", "Usage: /effort <none|minimal|low|medium|high|xhigh|max>"))
+            }
+            true
+        }
+        "/fast" -> {
+            setServiceTier(app.codex.protocol.ServiceTier.Fast)
+            setStatus(tr("已切换至 Fast 服务档位", "Switched service tier to Fast"))
+            true
+        }
+        "/flex" -> {
+            setServiceTier(app.codex.protocol.ServiceTier.Flex)
+            setStatus(tr("已切换至 Flex 服务档位", "Switched service tier to Flex"))
+            true
+        }
+        "/approval" -> {
+            cycleApprovalMode()
+            setStatus(tr("已切换审批策略：${ui.value.approvalPolicy.name}", "Approval policy: ${ui.value.approvalPolicy.name}"))
             true
         }
         "/review" -> {
@@ -508,7 +573,12 @@ internal fun CodexChatController.handleSlashCommand(context: Context, raw: Strin
             val s = session.value
             val tokens = s.tokenUsage?.total?.totalTokens ?: 0L
             val model = s.activeModel?.substringAfterLast('/') ?: "default"
-            setStatus("$model · ${s.threadStatus} · ${tokens} tok")
+            val prov = s.activeModelProvider ?: "openai"
+            setStatus("$model ($prov) · ${s.threadStatus} · ${tokens} tok")
+            true
+        }
+        "/help" -> {
+            setStatus("/new /clear /fork /undo /stop /rename /effort /approval /fast /flex /plan /review /compact /goal /persistent /memory /status !cmd")
             true
         }
         else -> false

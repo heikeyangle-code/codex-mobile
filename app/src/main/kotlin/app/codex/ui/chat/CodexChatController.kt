@@ -244,6 +244,7 @@ class CodexChatController {
                         limit = 60,
                         archived = archived,
                         searchTerm = searchQuery.trim().takeIf { it.isNotEmpty() },
+                        modelProviders = emptyList(),
                     ),
                 )
             }.onSuccess { resp ->
@@ -262,6 +263,23 @@ class CodexChatController {
         return if (isChannelB && cfg.persistentMode) cfg.effort else cfg.effectiveEffort
     }
 
+    private suspend fun ensureChannelBGatewayForProvider(
+        context: Context?,
+        client: app.codex.protocol.CodexClient,
+        providerId: String?,
+    ) {
+        if (isRemoteHost()) return
+        val cleanProvider = providerId?.trim().orEmpty()
+        if (!cleanProvider.startsWith(app.codex.models.ChannelBRepository.MANAGED_PREFIX, ignoreCase = true)) return
+        val appCtx = (context ?: CodexAppServerHost.shared.appContext)?.applicationContext ?: return
+        val edits = app.codex.models.ChannelBRepository.ensureProviderGatewayReady(appCtx, cleanProvider).getOrNull()
+        if (!edits.isNullOrEmpty()) {
+            runCatching {
+                client.config.batchWrite(edits = edits, reloadUserConfig = true)
+            }
+        }
+    }
+
     fun startNewThread(
         context: Context,
         cwdOverride: String? = null,
@@ -276,6 +294,7 @@ class CodexChatController {
             val cfg = _ui.value
             val cur = session.value
             val remote = isRemoteHost()
+            ensureChannelBGatewayForProvider(context, client, cur.activeModelProvider)
             runCatching {
                 client.threads.start(
                     ThreadStartParams(
@@ -314,9 +333,14 @@ class CodexChatController {
                 _ui.update { it.copy(errorMessage = err.message) }
                 return@launch
             }
+            val knownProvider = _ui.value.threads.firstOrNull { it.id == threadId }?.modelProvider
+            ensureChannelBGatewayForProvider(null, client, knownProvider)
             runCatching {
                 client.threads.resume(ThreadResumeParams(threadId = threadId))
             }.onSuccess { resp ->
+                if (!resp.modelProvider.equals(knownProvider, ignoreCase = true)) {
+                    ensureChannelBGatewayForProvider(null, client, resp.modelProvider)
+                }
                 CodexMemoryTrimmer.onThreadReplaced()
                 val queued = runCatching { client.workflow.queueList(threadId).data }.getOrDefault(emptyList())
                 val goal = runCatching { client.workflow.goalGet(threadId) }.getOrNull()
@@ -380,6 +404,7 @@ class CodexChatController {
             }
             val remote = isRemoteHost()
             val currentSession = session.value
+            ensureChannelBGatewayForProvider(context, client, currentSession.activeModelProvider)
             val threadId = currentSession.activeThreadId ?: run {
                 val started = runCatching {
                     client.threads.start(

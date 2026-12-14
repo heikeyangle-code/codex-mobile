@@ -634,6 +634,7 @@ data class ThreadListParams(
     val parentThreadId: String? = null,
     val ancestorThreadId: String? = null,
     val attachedToThreadId: String? = null,
+    val modelProviders: List<String>? = null,
     val currentAccountOnly: Boolean? = null,
     val useStateDbOnly: Boolean? = null,
 )

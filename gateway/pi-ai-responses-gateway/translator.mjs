@@ -179,6 +179,24 @@ export function buildToolCatalog(body) {
         continue;
       }
 
+      if (t.type === "local_shell" || t.type === "shell") {
+        registerTool({
+          name: t.name || "local_shell",
+          description: t.description || "Execute a local shell command in the workspace.",
+          parameters: t.parameters || {
+            type: "object",
+            properties: {
+              command: { type: "array", items: { type: "string" }, description: "Command argv to execute" },
+              workdir: { type: "string", description: "Working directory" },
+              timeout_ms: { type: "integer", description: "Timeout in milliseconds" },
+            },
+            required: ["command"],
+          },
+          kind: "function",
+        });
+        continue;
+      }
+
       if (t.type === "web_search" || t.type === "web_search_preview") {
         webSearchRequested = true;
         if (t.external_web_access === false) externalWebAccess = false;
@@ -1047,7 +1065,7 @@ export class ResponsesSseEmitter {
         });
       }
     } else {
-      if (callId && !entry.call_id) entry.call_id = callId;
+      if (callId && (!entry.call_id || /^call_\d+/.test(entry.call_id))) entry.call_id = callId;
       if (name && !entry.wireName) {
         entry.wireName = name;
         const route = this.toolCatalog?.wireToRoute.get(name);
@@ -1062,6 +1080,46 @@ export class ResponsesSseEmitter {
           item_id: entry.id,
           output_index: entry.outputIndex,
           delta: argsDelta,
+        });
+      }
+    }
+  }
+
+  /**
+   * Ensures a completed tool call has its authoritative call_id and valid JSON arguments
+   * (protecting against providers whose streamed deltas are empty, partial, or non-JSON).
+   */
+  finalizeToolCall({ key, callId, name, serializedArgs }) {
+    let entry = this.toolCalls.get(key);
+    if (!entry) {
+      this.pushToolCallDelta({ key, callId, name, argsDelta: serializedArgs || "{}" });
+      return;
+    }
+    if (callId) entry.call_id = callId;
+    if (name && !entry.wireName) {
+      entry.wireName = name;
+      const route = this.toolCatalog?.wireToRoute.get(name);
+      entry.name = route ? route.name : name;
+      entry.namespace = route?.namespace || null;
+    }
+    const candidate = serializedArgs || "{}";
+    let currentValid = false;
+    if (entry.arguments && entry.arguments.trim()) {
+      try {
+        JSON.parse(entry.arguments);
+        currentValid = true;
+      } catch {
+        currentValid = false;
+      }
+    }
+    if (!currentValid) {
+      const missingDelta = !entry.arguments ? candidate : "";
+      entry.arguments = candidate;
+      if (missingDelta && entry.type === "function_call") {
+        this.emit("response.function_call_arguments.delta", {
+          item_id: entry.id,
+          output_index: entry.outputIndex,
+          delta: missingDelta,
         });
       }
     }

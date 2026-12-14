@@ -292,6 +292,11 @@ object ChannelBGatewayClient {
         val models = (obj["models"] as? JsonArray).orEmpty().mapNotNull { el ->
             val m = el as? JsonObject ?: return@mapNotNull null
             val costObj = m["cost"] as? JsonObject
+            val thinkingMap = (m["thinkingLevelMap"] as? JsonObject)
+                ?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }
+                ?.toMap()
+                ?.takeIf { it.isNotEmpty() }
+            val matchedId = m.str("matchedCatalogId").ifBlank { m.str("id") }
             ChannelBCatalog.ProbedModel(
                 id = m.str("id"),
                 name = m.str("name").takeIf { it.isNotBlank() },
@@ -301,12 +306,13 @@ object ChannelBGatewayClient {
                 acceptsImages = (m["input"] as? JsonArray)?.any {
                     (it as? JsonPrimitive)?.contentOrNull == "image"
                 } == true,
+                thinkingLevelMap = thinkingMap,
                 costInput = costObj?.dbl("input"),
                 costOutput = costObj?.dbl("output"),
                 costCacheRead = costObj?.dbl("cacheRead"),
                 costCacheWrite = costObj?.dbl("cacheWrite"),
                 metadataSource = if (m.bool("matchedCatalog")) "pi-ai-catalog" else "probe",
-                matchedCatalogId = if (m.bool("matchedCatalog")) m.str("id") else null,
+                matchedCatalogId = if (m.bool("matchedCatalog")) matchedId else null,
             )
         }
         ChannelBEndpointProber.ProbeResult(endpoint = endpoint, models = models)
@@ -328,6 +334,10 @@ object ChannelBGatewayClient {
         for ((id, el) in matched) {
             val m = el as? JsonObject ?: continue
             val costObj = m["cost"] as? JsonObject
+            val thinkingMap = (m["thinkingLevelMap"] as? JsonObject)
+                ?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }
+                ?.toMap()
+                .orEmpty()
             out[id.lowercase()] = ChannelBProviderForm.fromProbedModel(
                 id = id,
                 name = m.str("name").takeIf { it.isNotBlank() },
@@ -337,6 +347,7 @@ object ChannelBGatewayClient {
                 acceptsImages = (m["input"] as? JsonArray)?.any {
                     (it as? JsonPrimitive)?.contentOrNull == "image"
                 } == true,
+                thinkingLevelMap = thinkingMap,
                 costInput = costObj?.dbl("input"),
                 costOutput = costObj?.dbl("output"),
                 costCacheRead = costObj?.dbl("cacheRead"),

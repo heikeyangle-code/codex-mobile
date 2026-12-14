@@ -391,7 +391,8 @@ internal fun CodexModelConsoleSheet(
                         Column {
                             scopedModelFacts.forEachIndexed { idx, fact ->
                                 if (idx > 0) ModelsDivider(startIndent = 14.dp)
-                                val expectedProv = if (fact.isNativeChannelA) "openai" else ChannelBRepository.codexProviderIdFor(fact.providerId)
+                                val nativeProv = modelsState.activeNativeProviderId.ifBlank { "openai" }
+                                val expectedProv = if (fact.isNativeChannelA) fact.providerId.ifBlank { nativeProv } else ChannelBRepository.codexProviderIdFor(fact.providerId)
                                 val isCurrent = activeModelId == fact.id &&
                                     (activeProviderId.equals(expectedProv, ignoreCase = true) ||
                                         (fact.isNativeChannelA && activeProviderId.isBlank()) ||
@@ -403,7 +404,7 @@ internal fun CodexModelConsoleSheet(
                                     showProvider = fact.providerName,
                                     onClick = {
                                         if (fact.isNativeChannelA) {
-                                            CodexModelsController.shared.selectNativeModel(ctx, fact.id, "openai")
+                                            CodexModelsController.shared.selectNativeModel(ctx, fact.id, expectedProv)
                                         } else {
                                             CodexModelsController.shared.activatePiModel(ctx, fact.providerId, fact.providerName, fact.id)
                                         }
@@ -426,14 +427,15 @@ internal fun CodexModelConsoleSheet(
                         Column {
                             allNativeFacts.forEachIndexed { idx, fact ->
                                 if (idx > 0) ModelsDivider(startIndent = 14.dp)
+                                val nativeProv = modelsState.activeNativeProviderId.ifBlank { "openai" }
                                 val isCurrent = activeModelId == fact.id &&
-                                    (activeProviderId == "openai" || activeProviderId.isBlank())
+                                    (activeProviderId.equals(nativeProv, ignoreCase = true) || activeProviderId.isBlank())
                                 ModelRow(
                                     model = fact,
                                     current = isCurrent,
                                     selected = isCurrent,
                                     onClick = {
-                                        CodexModelsController.shared.selectNativeModel(ctx, fact.id, "openai")
+                                        CodexModelsController.shared.selectNativeModel(ctx, fact.id, nativeProv)
                                         onDismiss()
                                     },
                                 )

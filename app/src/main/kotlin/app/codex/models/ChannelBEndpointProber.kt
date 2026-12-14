@@ -56,6 +56,10 @@ object ChannelBEndpointProber {
     }
 
     private val ENDS_WITH_MODELS_RE = Regex("/models$", RegexOption.IGNORE_CASE)
+    private val VENDOR_COLON_PREFIX_RE = Regex(
+        "^(?:openai|anthropic|google|deepseek|qwen|alibaba|meta|meta-llama|mistral|mistralai|x-ai|xai|cohere|perplexity|moonshot|moonshotai|z-ai|zai|zhipu|minimax|bytedance|baidu|tencent|microsoft|nvidia|amazon|amazon-bedrock|nous|nousresearch|liquid|ai21|inflection|stepfun|xiaomi|allenai|arcee|arcee-ai|ibm|inception|meituan|morph|prime-intellect|reka|relace|sao10k|thedrummer|tng|upstage|writer)(?:\\s+[a-z0-9.+-]+){0,2}:\\s+(.+)$",
+        RegexOption.IGNORE_CASE,
+    )
     private val ENDS_WITH_VERSION_RE = Regex("/v\\d+(?:beta\\d*|alpha\\d*)?$", RegexOption.IGNORE_CASE)
     private val IMAGE_TOKENS = setOf("image", "images", "vision", "image_url", "multimodal")
     private val OFF_ALIASES = setOf("none", "disabled", "false", "0")
@@ -227,7 +231,10 @@ object ChannelBEndpointProber {
 
             val rawDisplay = str(item["display_name"]) ?: str(item["displayName"])
                 ?: str(item["name"])?.takeIf { it != rawId }
-            val displayName = rawDisplay?.takeIf { it != id }
+            val cleanedDisplay = rawDisplay?.let { d ->
+                VENDOR_COLON_PREFIX_RE.matchEntire(d)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() } ?: d
+            }
+            val displayName = cleanedDisplay?.takeIf { it != id }
 
             val caps = item["capabilities"] as? JsonObject
             val capsLimits = caps?.get("limits") as? JsonObject

@@ -113,6 +113,7 @@ class CodexAppServerHost {
     private var stderrJob: Job? = null
     private var eventPumpJob: Job? = null
     private var requestPumpJob: Job? = null
+    private var transportWatchJob: Job? = null
     private var activeWsUrl: String? = null
     private var activeBearerToken: String? = null
     private var isRemoteConnection: Boolean = false
@@ -121,6 +122,8 @@ class CodexAppServerHost {
     private var lastEngineNotifSignature: Triple<CodexEngineController.Phase, String, Boolean>? = null
 
     private var lastContext: Context? = null
+    val appContext: Context?
+        get() = lastContext
     private var lastPaths: RuntimePaths? = null
     private var lastSystem: GuestSystem = GuestSystem.Ubuntu
     private var lastEngine: GuestEngine = GuestEngine.Tawcroot
@@ -701,6 +704,41 @@ class CodexAppServerHost {
             }
         }
 
+        transportWatchJob?.cancel()
+        transportWatchJob = scope.launch {
+            transport.state.collect { connState ->
+                if (connState != CodexTransport.ConnectionState.Disconnected) return@collect
+                if (client !== codexClient) return@collect
+                Log.w(TAG, "WebSocket disconnected mid-session; attempting automatic reconnect")
+                val delays = longArrayOf(350L, 1_000L, 2_500L)
+                var recovered = false
+                for (waitMs in delays) {
+                    delay(waitMs)
+                    if (client !== codexClient) return@collect
+                    val tid = _session.value.activeThreadId
+                    val res = ensureConnected(activeThreadId = tid, context = lastContext)
+                    if (res.isSuccess) {
+                        recovered = true
+                        Log.i(TAG, "WebSocket auto-reconnected and reconciled thread=$tid")
+                        break
+                    }
+                }
+                if (!recovered && client === codexClient) {
+                    _session.update { cur ->
+                        cur.copy(
+                            turnInFlight = false,
+                            lastErrorMessage = tr("与本地 Codex 连接中断，请重试。", "Connection to Codex interrupted; please retry."),
+                        )
+                    }
+                    _status.value = HostStatus.Failed(
+                        message = tr("Codex 连接已断开", "Codex connection lost"),
+                        stderrTail = stderrTail.takeLast(12).joinToString("
+"),
+                    )
+                }
+            }
+        }
+
         scope.launch { hydrateAccountAndConfig(codexClient) }
 
         return codexClient
@@ -778,6 +816,8 @@ class CodexAppServerHost {
         eventPumpJob = null
         requestPumpJob?.cancel()
         requestPumpJob = null
+        transportWatchJob?.cancel()
+        transportWatchJob = null
         stderrJob?.cancel()
         stderrJob = null
 

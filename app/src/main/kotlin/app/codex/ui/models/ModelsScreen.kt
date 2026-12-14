@@ -148,16 +148,22 @@ fun CodexModelsScreen(
             expanded = showAllProviders,
         )
     }
-    val allSelectableModels = remember(ui.nativeModels, ui.channelBProviders, ui.piCatalog, providerNameMap, providerFormMap) {
+    val nativeProviderId = ui.activeNativeProviderId.ifBlank { "openai" }
+    val nativeProviderDisplayName = remember(ui.nativeProviders, nativeProviderId) {
+        ui.nativeProviders.firstOrNull { it.id.equals(nativeProviderId, ignoreCase = true) }?.name
+            ?.takeIf { it.isNotBlank() }
+            ?: if (nativeProviderId.equals("openai", ignoreCase = true)) "OpenAI" else nativeProviderId
+    }
+    val allSelectableModels = remember(ui.nativeModels, nativeProviderId, nativeProviderDisplayName, ui.channelBProviders, ui.piCatalog, providerNameMap, providerFormMap) {
         val seen = HashSet<String>()
         buildList {
             ui.nativeModels.forEach { m ->
-                val key = "openai/${m.model}".lowercase()
+                val key = "$nativeProviderId/${m.model}".lowercase()
                 if (seen.add(key)) {
                     add(
                         ModelFacts(
-                            providerId = "openai",
-                            providerName = tr("OpenAI · Codex 原生", "OpenAI · Codex Native"),
+                            providerId = nativeProviderId,
+                            providerName = tr("$nativeProviderDisplayName · Codex 原生", "$nativeProviderDisplayName · Codex Native"),
                             id = m.model,
                             name = m.displayName.ifBlank { m.model },
                             reasoning = m.supportedReasoningEfforts.isNotEmpty(),
@@ -451,10 +457,10 @@ fun CodexModelsScreen(
                                 ui.nativeModels.forEachIndexed { idx, m ->
                                     if (idx > 0) ModelsDivider(startIndent = ModelsCardPadding)
                                     val isCurrent = ui.activeModelId == m.model &&
-                                        (ui.activeProviderId == "openai" || ui.activeProviderId.isBlank())
+                                        (ui.activeProviderId.equals(nativeProviderId, ignoreCase = true) || ui.activeProviderId.isBlank())
                                     val fact = ModelFacts(
-                                        providerId = "openai",
-                                        providerName = "OpenAI",
+                                        providerId = nativeProviderId,
+                                        providerName = nativeProviderDisplayName,
                                         id = m.model,
                                         name = m.displayName.ifBlank { m.model },
                                         reasoning = m.supportedReasoningEfforts.isNotEmpty(),
@@ -466,7 +472,7 @@ fun CodexModelsScreen(
                                         model = fact,
                                         current = isCurrent,
                                         selected = isCurrent,
-                                        onClick = { controller.selectNativeModel(context, m.model) },
+                                        onClick = { controller.selectNativeModel(context, m.model, nativeProviderId) },
                                     )
                                 }
                             }
@@ -750,7 +756,7 @@ fun CodexModelsScreen(
             onDismiss = { showUnifiedPicker = false },
             onPick = { picked ->
                 if (picked.isNativeChannelA) {
-                    controller.selectNativeModel(context, picked.id, "openai")
+                    controller.selectNativeModel(context, picked.id, picked.providerId.ifBlank { nativeProviderId })
                 } else {
                     controller.activatePiModel(context, picked.providerId, picked.providerName, picked.id)
                 }

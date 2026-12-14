@@ -86,6 +86,11 @@ async function runTests() {
 
   // 2. End-to-end true SSE streaming test: OpenAI Chat Completions (reasoning + text + tool call)
   const mockOpenAI = await startMockUpstream((req, res) => {
+    if (req.method === "GET" && req.url === "/models") {
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "not found" }));
+      return;
+    }
     if (req.method === "GET" && req.url === "/v1/models") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ data: [{ id: "deepseek-reasoner" }, { id: "claude-sonnet-4-6" }] }));
@@ -343,14 +348,48 @@ async function runTests() {
     assert.equal(probeResp.models.length, 2);
     assert.equal(probeResp.models[1].matchedCatalog, true, "Probed claude-sonnet-4-6 enriched from Pi-AI catalog");
 
+    // Probe fallback without /v1 suffix must automatically try /v1/models
+    const probeFallbackResp = await (
+      await fetch(`${piBase}/_gw/probe`, {
+        method: "POST",
+        headers: piHeaders,
+        body: JSON.stringify({
+          providerId: "deepseek",
+          baseUrl: `${mockOpenAI.url}`,
+          api: "openai-completions",
+        }),
+      })
+    ).json();
+    assert.equal(probeFallbackResp.models.length, 2);
+    assert.ok(probeFallbackResp.url.endsWith("/v1/models"), "Fallback probe resolved /v1/models");
+
     const matchResp = await (
       await fetch(`${piBase}/_gw/match-catalog`, {
         method: "POST",
         headers: piHeaders,
-        body: JSON.stringify({ providerId: "anthropic", modelIds: ["claude-sonnet-4-6"] }),
+        body: JSON.stringify({
+          providerId: "",
+          modelIds: [
+            "claude-sonnet-4-6",
+            "claude-sonnet-4.5",
+            "deepseek-chat",
+            "openai/gpt-4o",
+            "models/gemini-2.5-pro",
+            "claude-sonnet-4",
+            "gpt-4",
+            "qwen3-coder-plus",
+          ],
+        }),
       })
     ).json();
     assert.equal(matchResp.matched["claude-sonnet-4-6"].reasoning, true);
+    assert.ok(matchResp.matched["claude-sonnet-4.5"], "Dot/dash version normalization matches claude-sonnet-4.5");
+    assert.equal(matchResp.matched["deepseek-chat"].name, "DeepSeek V3", "No aggregator vendor colon prefix leak");
+    assert.equal(matchResp.matched["openai/gpt-4o"].name, "GPT-4o", "No OpenAI: prefix leak");
+    assert.equal(matchResp.matched["models/gemini-2.5-pro"].name, "Gemini 2.5 Pro", "models/ prefix stripped cleanly");
+    assert.equal(matchResp.matched["claude-sonnet-4"], undefined, "No false Tier-4 cross-match for claude-sonnet-4");
+    assert.equal(matchResp.matched["gpt-4"], undefined, "No false Tier-4 cross-match for gpt-4");
+    assert.equal(matchResp.matched["qwen3-coder-plus"], undefined, "No false Tier-4 cross-match for qwen3-coder-plus");
 
     // Prefs persistence (scopedModels, modelThinkingLevels, cacheRetention)
     const prefsOut = await (
