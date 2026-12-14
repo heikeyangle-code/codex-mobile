@@ -58,6 +58,7 @@ import app.codex.ui.models.ModelsDivider
 import app.codex.ui.models.ModelsPageHorizontal
 import app.codex.ui.models.ModelsSectionLabel
 import app.codex.ui.models.TagPill
+import app.codex.ui.models.activatePiModel
 import app.codex.ui.models.toModelFacts
 import app.codex.ui.theme.CodexRadii
 import app.codex.ui.theme.CodexTabularMonoStyle
@@ -337,34 +338,74 @@ internal fun CodexModelConsoleSheet(
                 }
             }
 
-            // Native models first (clean Codex Desktop naming)
-            if (modelsUi.nativeModels.isNotEmpty()) {
-                item(key = "ca_hdr") {
-                    ModelsSectionLabel(tr("Codex 模型（${modelsUi.nativeModels.size}）", "Codex Models (${modelsUi.nativeModels.size})"))
+            // Pinned / Scoped Models first when configured
+            val providerNames = remember(modelsUi.piCatalog, modelsUi.channelBProviders) {
+                buildMap<String, String> {
+                    modelsUi.piCatalog?.providers?.forEach { put(it.id.lowercase(), it.name.ifBlank { it.id }) }
+                    modelsUi.channelBProviders.forEach { put(it.id.lowercase(), it.name.ifBlank { it.id }) }
                 }
-                item(key = "ca_list") {
+            }
+            val allChannelBModels = remember(modelsUi.piCatalog, modelsUi.channelBProviders, providerNames) {
+                val seen = HashSet<String>()
+                buildList {
+                    modelsUi.piCatalog?.models?.filter { it.available }?.forEach { pm ->
+                        val k = "${pm.provider}/${pm.id}".lowercase()
+                        if (seen.add(k)) {
+                            add(pm.toModelFacts(providerNames[pm.provider.lowercase()] ?: pm.provider))
+                        }
+                    }
+                    modelsUi.channelBProviders.forEach { prov ->
+                        prov.models.forEach { m ->
+                            val k = "${prov.id}/${m.id}".lowercase()
+                            if (seen.add(k)) add(m.toModelFacts(prov))
+                        }
+                    }
+                }
+            }
+            val allNativeFacts = remember(modelsUi.nativeModels) {
+                modelsUi.nativeModels.map { m ->
+                    ModelFacts(
+                        providerId = "openai",
+                        providerName = "OpenAI",
+                        id = m.model,
+                        name = m.displayName.ifBlank { m.model },
+                        reasoning = m.supportedReasoningEfforts.isNotEmpty(),
+                        images = m.inputModalities.any { it.equals("image", ignoreCase = true) },
+                        contextWindow = null,
+                        isNativeChannelA = true,
+                    )
+                }
+            }
+            val scopedModelFacts = remember(modelsUi.piPrefs.scopedModels, allNativeFacts, allChannelBModels) {
+                val byKey = (allNativeFacts + allChannelBModels).associateBy { it.compositeKey.lowercase() }
+                modelsUi.piPrefs.scopedModels.mapNotNull { byKey[it.lowercase()] }
+            }
+
+            if (scopedModelFacts.isNotEmpty()) {
+                item(key = "scoped_hdr") {
+                    ModelsSectionLabel(tr("常用循环模型（${scopedModelFacts.size}）", "Scoped Models (${scopedModelFacts.size})"))
+                }
+                item(key = "scoped_list") {
                     ModelsCard {
                         Column {
-                            modelsUi.nativeModels.forEachIndexed { idx, m ->
+                            scopedModelFacts.forEachIndexed { idx, fact ->
                                 if (idx > 0) ModelsDivider(startIndent = 14.dp)
-                                val isCurrent = activeModelId == m.model &&
-                                    (activeProviderId == "openai" || activeProviderId.isBlank())
-                                val fact = ModelFacts(
-                                    providerId = "openai",
-                                    providerName = "OpenAI",
-                                    id = m.model,
-                                    name = m.displayName.ifBlank { m.model },
-                                    reasoning = m.supportedReasoningEfforts.isNotEmpty(),
-                                    images = m.inputModalities.any { it.equals("image", ignoreCase = true) },
-                                    contextWindow = null,
-                                    isNativeChannelA = true,
-                                )
+                                val expectedProv = if (fact.isNativeChannelA) "openai" else ChannelBRepository.codexProviderIdFor(fact.providerId)
+                                val isCurrent = activeModelId == fact.id &&
+                                    (activeProviderId.equals(expectedProv, ignoreCase = true) ||
+                                        (fact.isNativeChannelA && activeProviderId.isBlank()) ||
+                                        activeProviderId.equals(fact.providerId, ignoreCase = true))
                                 ModelRow(
                                     model = fact,
                                     current = isCurrent,
                                     selected = isCurrent,
+                                    showProvider = fact.providerName,
                                     onClick = {
-                                        CodexModelsController.shared.selectNativeModel(ctx, m.model, "openai")
+                                        if (fact.isNativeChannelA) {
+                                            CodexModelsController.shared.selectNativeModel(ctx, fact.id, "openai")
+                                        } else {
+                                            CodexModelsController.shared.activatePiModel(ctx, fact.providerId, fact.providerName, fact.id)
+                                        }
                                         onDismiss()
                                     },
                                 )
@@ -374,18 +415,42 @@ internal fun CodexModelConsoleSheet(
                 }
             }
 
-            // Custom configured provider models (cleanly labeled without exposing Dual-Channel jargon)
-            val customModels = modelsUi.channelBProviders.flatMap { prov ->
-                prov.models.map { it.toModelFacts(prov) }
+            // Native models (clean Codex Desktop naming)
+            if (allNativeFacts.isNotEmpty()) {
+                item(key = "ca_hdr") {
+                    ModelsSectionLabel(tr("Codex 模型（${allNativeFacts.size}）", "Codex Models (${allNativeFacts.size})"))
+                }
+                item(key = "ca_list") {
+                    ModelsCard {
+                        Column {
+                            allNativeFacts.forEachIndexed { idx, fact ->
+                                if (idx > 0) ModelsDivider(startIndent = 14.dp)
+                                val isCurrent = activeModelId == fact.id &&
+                                    (activeProviderId == "openai" || activeProviderId.isBlank())
+                                ModelRow(
+                                    model = fact,
+                                    current = isCurrent,
+                                    selected = isCurrent,
+                                    onClick = {
+                                        CodexModelsController.shared.selectNativeModel(ctx, fact.id, "openai")
+                                        onDismiss()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
             }
-            if (customModels.isNotEmpty()) {
+
+            // Connected Pi-AI & Custom provider models (built-in OAuth/API-key + custom models.json)
+            if (allChannelBModels.isNotEmpty()) {
                 item(key = "cb_hdr") {
-                    ModelsSectionLabel(tr("已配置的自定义模型（${customModels.size}）", "Custom Models (${customModels.size})"))
+                    ModelsSectionLabel(tr("已连接的 Pi-AI / 自定义模型（${allChannelBModels.size}）", "Pi-AI & Custom Models (${allChannelBModels.size})"))
                 }
                 item(key = "cb_list") {
                     ModelsCard {
                         Column {
-                            customModels.forEachIndexed { idx, fact ->
+                            allChannelBModels.take(60).forEachIndexed { idx, fact ->
                                 if (idx > 0) ModelsDivider(startIndent = 14.dp)
                                 val codexId = ChannelBRepository.codexProviderIdFor(fact.providerId)
                                 val isCurrent = activeModelId == fact.id &&
@@ -397,9 +462,7 @@ internal fun CodexModelConsoleSheet(
                                     selected = isCurrent,
                                     showProvider = fact.providerName,
                                     onClick = {
-                                        fact.channelBProvider?.let { prov ->
-                                            CodexModelsController.shared.activateChannelBModel(ctx, prov, fact.id)
-                                        }
+                                        CodexModelsController.shared.activatePiModel(ctx, fact.providerId, fact.providerName, fact.id)
                                         onDismiss()
                                     },
                                 )
@@ -409,7 +472,7 @@ internal fun CodexModelConsoleSheet(
                 }
             }
 
-            if (customModels.isEmpty() && modelsUi.nativeModels.isEmpty()) {
+            if (allChannelBModels.isEmpty() && allNativeFacts.isEmpty()) {
                 item(key = "empty_models") {
                     ModelsCard(
                         onClick = {
@@ -425,7 +488,7 @@ internal fun CodexModelConsoleSheet(
                             Icon(Lucide.Cpu, null, tint = p.accent, modifier = Modifier.size(18.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(tr("登录账号或添加模型供应商", "Sign In or Configure Providers"), style = MaterialTheme.typography.bodyMedium, color = p.ink)
-                                Text(tr("在设置中管理账号登录与自定义模型", "Manage sign-in and custom model providers in Settings"), style = MaterialTheme.typography.bodySmall, color = p.inkMuted)
+                                Text(tr("在设置中管理账号登录与 Pi-AI 模型供应商", "Manage sign-in and Pi-AI model providers in Settings"), style = MaterialTheme.typography.bodySmall, color = p.inkMuted)
                             }
                             TagPill(tr("打开", "Open"), tone = p.accent)
                         }

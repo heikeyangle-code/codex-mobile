@@ -186,8 +186,8 @@ internal fun ProviderAvatar(
 internal fun ConnectionPill(connection: ProviderConnection, modifier: Modifier = Modifier) {
     val p = LocalCodexPalette.current
     val color = when (connection) {
-        ProviderConnection.Connected -> p.accent
-        ProviderConnection.Saved, ProviderConnection.Custom -> p.success
+        ProviderConnection.Subscription, ProviderConnection.OAuth, ProviderConnection.Connected -> p.accent
+        ProviderConnection.ApiKey, ProviderConnection.Saved, ProviderConnection.Custom -> p.success
         ProviderConnection.None -> p.inkMuted
     }
     Row(
@@ -305,8 +305,12 @@ internal fun ProviderRow(
                 )
                 when {
                     facts.isActiveProvider -> TagPill(tr("当前", "Active"), tone = p.accent)
-                    facts.overridesBuiltin -> TagPill(tr("已配置", "Saved"), tone = p.success)
+                    facts.usingSubscription -> TagPill(tr("订阅", "Sub"), tone = p.accent)
+                    facts.usingOAuth -> TagPill("OAuth", tone = p.accent) // i18n-ok
+                    facts.overridesBuiltin -> TagPill(tr("已覆盖", "Override"), tone = p.success)
                     facts.custom -> TagPill(tr("自定义", "Custom"))
+                    facts.offersSubscription -> TagPill(tr("支持订阅", "Subscription"))
+                    facts.offersWebLogin -> TagPill(tr("网页登录", "Web Login"))
                 }
             }
             Row(

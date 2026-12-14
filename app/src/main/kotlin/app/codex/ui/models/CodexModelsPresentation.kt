@@ -4,18 +4,23 @@ import androidx.compose.runtime.Immutable
 import app.codex.core.i18n.tr
 import app.codex.models.ChannelBApiProtocol
 import app.codex.models.ChannelBCatalog
+import app.codex.models.ChannelBGatewayClient
 import app.codex.models.ChannelBProviderForm
 import java.math.BigDecimal
 import java.util.Locale
 
 /**
- * Pure presentation logic & built-in extended provider presets for the Dual-Channel Models hub.
+ * Pure presentation logic & provider classification for the Dual-Channel Models hub.
  *
- * Ports 100% of the Channel B provider classification, search/filter ordering, capability badges,
- * pricing formatting, and ID validation rules cleanly into `app.codex.ui.models`.
+ * Mirrors 100% of `@earendil-works/pi-ai@1.10.0` provider metadata (all 44 built-in providers,
+ * OAuth subscriptions, web logins, API keys, custom `models.json` overrides, capability badges,
+ * pricing formatting, thinking formats, and ID validation rules) cleanly in `app.codex.ui.models`.
  */
 
 enum class ProviderConnection {
+    Subscription,
+    OAuth,
+    ApiKey,
     Connected,
     Saved,
     Custom,
@@ -24,6 +29,9 @@ enum class ProviderConnection {
 
     val label: String
         get() = when (this) {
+            Subscription -> tr("订阅已连接", "Subscription")
+            OAuth -> tr("OAuth 已授权", "OAuth")
+            ApiKey -> "API Key" // i18n-ok
             Connected -> tr("已连接", "Connected")
             Saved -> tr("已保存", "Saved")
             Custom -> tr("自定义", "Custom")
@@ -41,11 +49,13 @@ data class BuiltInExtendedPreset(
     val defaultApi: String,
     val authHeader: Boolean = true,
     val requiresApiKey: Boolean = true,
+    val offersSubscription: Boolean = false,
+    val offersWebLogin: Boolean = false,
     val compat: ChannelBProviderForm.CompatForm = ChannelBProviderForm.CompatForm(),
     val starterModelIds: List<String> = emptyList(),
 )
 
-/** 20 curated flagship Channel B provider presets with accurate endpoints, protocols, and starter models. */
+/** Curated offline fallback presets shown before the live 44-provider Pi-AI gateway boots. */
 val BUILTIN_EXTENDED_PRESETS: List<BuiltInExtendedPreset> = listOf(
     BuiltInExtendedPreset(
         id = "anthropic",
@@ -53,15 +63,17 @@ val BUILTIN_EXTENDED_PRESETS: List<BuiltInExtendedPreset> = listOf(
         defaultBaseUrl = "https://api.anthropic.com",
         defaultApi = "anthropic-messages",
         authHeader = false,
+        offersSubscription = true,
         starterModelIds = listOf("claude-opus-4-6", "claude-sonnet-4-6", "claude-sonnet-4-5", "claude-haiku-4-5"),
     ),
     BuiltInExtendedPreset(
-        id = "deepseek",
-        name = "DeepSeek",
-        defaultBaseUrl = "https://api.deepseek.com/v1",
+        id = "github-copilot",
+        name = "GitHub Copilot",
+        defaultBaseUrl = "https://api.individual.githubcopilot.com",
         defaultApi = "openai-completions",
-        compat = ChannelBProviderForm.CompatForm(thinkingFormat = "deepseek"),
-        starterModelIds = listOf("deepseek-chat", "deepseek-reasoner", "deepseek-v3.2", "deepseek-r1"),
+        requiresApiKey = false,
+        offersSubscription = true,
+        starterModelIds = listOf("claude-sonnet-4-6", "gpt-5.4"),
     ),
     BuiltInExtendedPreset(
         id = "google",
@@ -76,15 +88,33 @@ val BUILTIN_EXTENDED_PRESETS: List<BuiltInExtendedPreset> = listOf(
         name = "OpenRouter",
         defaultBaseUrl = "https://openrouter.ai/api/v1",
         defaultApi = "openai-completions",
+        offersWebLogin = true,
         compat = ChannelBProviderForm.CompatForm(thinkingFormat = "openrouter"),
         starterModelIds = listOf("claude-sonnet-4-6", "deepseek-v3.2", "gemini-2.5-pro", "gpt-5.4"),
+    ),
+    BuiltInExtendedPreset(
+        id = "deepseek",
+        name = "DeepSeek",
+        defaultBaseUrl = "https://api.deepseek.com/v1",
+        defaultApi = "openai-completions",
+        compat = ChannelBProviderForm.CompatForm(thinkingFormat = "deepseek"),
+        starterModelIds = listOf("deepseek-chat", "deepseek-reasoner", "deepseek-v3.2", "deepseek-r1"),
     ),
     BuiltInExtendedPreset(
         id = "xai",
         name = "xAI Grok",
         defaultBaseUrl = "https://api.x.ai/v1",
         defaultApi = "openai-completions",
+        offersWebLogin = true,
         starterModelIds = listOf("grok-4", "grok-code-fast-1"),
+    ),
+    BuiltInExtendedPreset(
+        id = "kimi-coding",
+        name = "Kimi Coding",
+        defaultBaseUrl = "https://api.kimi.com/coding/v1",
+        defaultApi = "anthropic-messages",
+        offersSubscription = true,
+        starterModelIds = listOf("kimi-k2.5", "kimi-k2"),
     ),
     BuiltInExtendedPreset(
         id = "qwen",
@@ -172,7 +202,7 @@ val BUILTIN_EXTENDED_PRESETS: List<BuiltInExtendedPreset> = listOf(
         defaultApi = "openai-completions",
     ),
     BuiltInExtendedPreset(
-        id = "azure-openai",
+        id = "azure-openai-responses",
         name = "Azure OpenAI",
         defaultBaseUrl = "https://YOUR_RESOURCE.openai.azure.com/openai/v1",
         defaultApi = "azure-openai-responses",
@@ -221,6 +251,7 @@ data class ProviderFacts(
     val id: String,
     val name: String,
     val configured: Boolean,
+    val builtin: Boolean = false,
     val custom: Boolean,
     val overridesBuiltin: Boolean,
     val baseUrl: String?,
@@ -228,15 +259,30 @@ data class ProviderFacts(
     val modelCount: Int,
     val hasApiKey: Boolean,
     val isActiveProvider: Boolean,
-    val form: ChannelBProviderForm?,
-    val preset: BuiltInExtendedPreset?,
+    val usingOAuth: Boolean = false,
+    val usingSubscription: Boolean = false,
+    val offersSubscription: Boolean = false,
+    val offersWebLogin: Boolean = false,
+    val offersApiKey: Boolean = true,
+    val hasAmbientAuth: Boolean = false,
+    val source: String = "none",
+    val oauthLabel: String = "",
+    val signedInLabel: String = "",
+    val form: ChannelBProviderForm? = null,
+    val preset: BuiltInExtendedPreset? = null,
+    val piSnapshot: ChannelBGatewayClient.PiProviderSnapshot? = null,
 ) {
     val title: String get() = name.ifBlank { id }
+    val supportsOAuth: Boolean get() = offersSubscription || offersWebLogin
     val connection: ProviderConnection
         get() = when {
+            configured && usingSubscription -> ProviderConnection.Subscription
+            configured && usingOAuth -> ProviderConnection.OAuth
             configured && isActiveProvider -> ProviderConnection.Connected
+            configured && source == "stored" -> ProviderConnection.ApiKey
             configured && hasApiKey -> ProviderConnection.Saved
-            configured -> ProviderConnection.Custom
+            configured && (custom || overridesBuiltin) -> ProviderConnection.Custom
+            configured -> ProviderConnection.Connected
             else -> ProviderConnection.None
         }
 }
@@ -244,6 +290,7 @@ data class ProviderFacts(
 enum class ProviderFilter {
     All,
     Connected,
+    Account,
     Custom,
     ;
 
@@ -251,6 +298,7 @@ enum class ProviderFilter {
         get() = when (this) {
             All -> tr("全部", "All")
             Connected -> tr("已连接", "Connected")
+            Account -> tr("账号登录", "Account / OAuth")
             Custom -> tr("自定义", "Custom")
         }
 }
@@ -259,11 +307,13 @@ enum class ProviderFilter {
 data class ProviderFilterCounts(
     val all: Int,
     val connected: Int,
+    val account: Int,
     val custom: Int,
 ) {
     fun countOf(filter: ProviderFilter): Int = when (filter) {
         ProviderFilter.All -> all
         ProviderFilter.Connected -> connected
+        ProviderFilter.Account -> account
         ProviderFilter.Custom -> custom
     }
 }
@@ -276,22 +326,44 @@ data class UnifiedProvidersView(
     val counts: ProviderFilterCounts,
 )
 
-private const val MIN_UNIFIED_VISIBLE = 8
+private const val MIN_UNIFIED_VISIBLE = 10
+
+private val FEATURED_PROVIDER_PRIORITY: List<String> = listOf(
+    "anthropic",
+    "openai",
+    "openai-codex",
+    "google",
+    "github-copilot",
+    "openrouter",
+    "deepseek",
+    "xai",
+    "kimi-coding",
+    "google-gemini-cli",
+    "google-antigravity",
+    "google-vertex",
+    "amazon-bedrock",
+    "azure-openai-responses",
+    "groq",
+    "mistral",
+    "cerebras",
+    "zai",
+    "minimax",
+    "huggingface",
+)
 
 private val UNIFIED_PROVIDER_ORDER = Comparator<ProviderFacts> { a, b ->
     fun tier(p: ProviderFacts): Int = when {
         p.configured && p.isActiveProvider -> 0
         p.configured -> 1
         p.custom -> 2
-        else -> 3
+        p.supportsOAuth -> 3
+        else -> 4
     }
     val byTier = tier(a).compareTo(tier(b))
     if (byTier != 0) return@Comparator byTier
-    if (a.preset != null && b.preset != null && !a.configured && !b.configured) {
-        val ai = BUILTIN_EXTENDED_PRESETS.indexOfFirst { it.id == a.preset.id }
-        val bi = BUILTIN_EXTENDED_PRESETS.indexOfFirst { it.id == b.preset.id }
-        if (ai != bi) return@Comparator ai.compareTo(bi)
-    }
+    val ai = FEATURED_PROVIDER_PRIORITY.indexOf(a.id.lowercase()).let { if (it < 0) Int.MAX_VALUE else it }
+    val bi = FEATURED_PROVIDER_PRIORITY.indexOf(b.id.lowercase()).let { if (it < 0) Int.MAX_VALUE else it }
+    if (ai != bi) return@Comparator ai.compareTo(bi)
     a.title.compareTo(b.title, ignoreCase = true)
 }
 
@@ -299,14 +371,55 @@ fun buildProviderFactsList(
     configuredForms: List<ChannelBProviderForm>,
     activeCodexProviderId: String,
     codexIdFor: (String) -> String,
+    piProviders: List<ChannelBGatewayClient.PiProviderSnapshot> = emptyList(),
 ): List<ProviderFacts> {
-    val byLowerId = configuredForms.associateBy { it.id.trim().lowercase() }
+    val formByLowerId = configuredForms.associateBy { it.id.trim().lowercase() }
     val result = mutableListOf<ProviderFacts>()
     val seen = HashSet<String>()
 
+    // 1. Live @earendil-works/pi-ai@1.10.0 providers (all 44 built-ins + custom models.json providers)
+    for (snap in piProviders) {
+        val key = snap.id.trim().lowercase()
+        if (key.isEmpty() || !seen.add(key)) continue
+        val form = formByLowerId[key]
+        val preset = BUILTIN_PRESET_BY_ID[key]
+        val codexId = codexIdFor(snap.id)
+        val isActive = activeCodexProviderId.equals(codexId, ignoreCase = true) ||
+            activeCodexProviderId.equals(snap.id, ignoreCase = true)
+        val effectiveUrl = snap.customBaseUrl.ifBlank {
+            form?.baseUrl?.takeIf { it.isNotBlank() } ?: snap.defaultBaseUrl.ifBlank { preset?.defaultBaseUrl.orEmpty() }
+        }.takeIf { it.isNotBlank() }
+        result += ProviderFacts(
+            id = snap.id,
+            name = form?.name?.takeIf { it.isNotBlank() } ?: snap.name.ifBlank { preset?.name ?: snap.id },
+            configured = snap.configured,
+            builtin = snap.builtin,
+            custom = snap.custom,
+            overridesBuiltin = snap.overridesBuiltin || (snap.builtin && form != null),
+            baseUrl = effectiveUrl,
+            api = form?.api?.takeIf { it.isNotBlank() } ?: snap.defaultApi.ifBlank { preset?.defaultApi ?: ChannelBApiProtocol.OpenAICompletions.wireId },
+            modelCount = maxOf(snap.modelCount, form?.models?.size ?: 0),
+            hasApiKey = (snap.configured && !snap.usingOAuth) || form?.apiKey?.isNotBlank() == true,
+            isActiveProvider = isActive,
+            usingOAuth = snap.usingOAuth,
+            usingSubscription = snap.usingSubscription,
+            offersSubscription = snap.offersSubscription,
+            offersWebLogin = snap.offersWebLogin,
+            offersApiKey = snap.offersApiKey,
+            hasAmbientAuth = snap.hasAmbientAuth,
+            source = snap.source,
+            oauthLabel = snap.oauthLabel,
+            signedInLabel = snap.signedInLabel,
+            form = form,
+            preset = preset,
+            piSnapshot = snap,
+        )
+    }
+
+    // 2. Local forms not yet reported by gateway (e.g. before gateway boots)
     for (form in configuredForms) {
         val key = form.id.trim().lowercase()
-        seen += key
+        if (key.isEmpty() || !seen.add(key)) continue
         val preset = BUILTIN_PRESET_BY_ID[key]
         val codexId = codexIdFor(form.id)
         val isActive = activeCodexProviderId.equals(codexId, ignoreCase = true) ||
@@ -315,6 +428,7 @@ fun buildProviderFactsList(
             id = form.id,
             name = form.name.ifBlank { preset?.name ?: form.id },
             configured = true,
+            builtin = preset != null,
             custom = preset == null,
             overridesBuiltin = preset != null,
             baseUrl = form.baseUrl.ifBlank { preset?.defaultBaseUrl },
@@ -322,28 +436,39 @@ fun buildProviderFactsList(
             modelCount = form.models.size,
             hasApiKey = form.apiKey.isNotBlank() || preset?.requiresApiKey == false,
             isActiveProvider = isActive,
+            offersSubscription = preset?.offersSubscription == true,
+            offersWebLogin = preset?.offersWebLogin == true,
+            offersApiKey = preset?.requiresApiKey != false,
+            source = "models.json",
             form = form,
             preset = preset,
         )
     }
 
-    for (preset in BUILTIN_EXTENDED_PRESETS) {
-        val key = preset.id.lowercase()
-        if (key in seen || byLowerId.containsKey(key)) continue
-        result += ProviderFacts(
-            id = preset.id,
-            name = preset.name,
-            configured = false,
-            custom = false,
-            overridesBuiltin = false,
-            baseUrl = preset.defaultBaseUrl,
-            api = preset.defaultApi,
-            modelCount = preset.starterModelIds.size,
-            hasApiKey = false,
-            isActiveProvider = false,
-            form = null,
-            preset = preset,
-        )
+    // 3. Offline fallback presets when gateway catalog has not loaded yet
+    if (piProviders.isEmpty()) {
+        for (preset in BUILTIN_EXTENDED_PRESETS) {
+            val key = preset.id.lowercase()
+            if (!seen.add(key)) continue
+            result += ProviderFacts(
+                id = preset.id,
+                name = preset.name,
+                configured = false,
+                builtin = true,
+                custom = false,
+                overridesBuiltin = false,
+                baseUrl = preset.defaultBaseUrl,
+                api = preset.defaultApi,
+                modelCount = preset.starterModelIds.size,
+                hasApiKey = false,
+                isActiveProvider = false,
+                offersSubscription = preset.offersSubscription,
+                offersWebLogin = preset.offersWebLogin,
+                offersApiKey = preset.requiresApiKey,
+                form = null,
+                preset = preset,
+            )
+        }
     }
     return result
 }
@@ -357,15 +482,17 @@ fun buildUnifiedProviders(
     val counts = ProviderFilterCounts(
         all = all.size,
         connected = all.count { it.configured },
-        custom = all.count { it.configured && (it.custom || it.overridesBuiltin) },
+        account = all.count { it.supportsOAuth },
+        custom = all.count { it.custom || it.overridesBuiltin },
     )
     val sorted = all.filter { p ->
         val matchesFilter = when (filter) {
             ProviderFilter.All -> true
             ProviderFilter.Connected -> p.configured
-            ProviderFilter.Custom -> p.configured && (p.custom || p.overridesBuiltin)
+            ProviderFilter.Account -> p.supportsOAuth
+            ProviderFilter.Custom -> p.custom || p.overridesBuiltin
         }
-        matchesFilter && matches(query, p.title, p.id, p.baseUrl.orEmpty())
+        matchesFilter && matches(query, p.title, p.id, p.baseUrl.orEmpty(), p.oauthLabel)
     }.sortedWith(UNIFIED_PROVIDER_ORDER)
 
     val searchingOrFiltered = query.isNotBlank() || filter != ProviderFilter.All
@@ -419,8 +546,11 @@ data class ModelFacts(
     val outputCost: Double? = null,
     val isNativeChannelA: Boolean = false,
     val channelBProvider: ChannelBProviderForm? = null,
+    val supportedThinkingLevels: List<String> = emptyList(),
+    val piModel: ChannelBGatewayClient.PiModelSnapshot? = null,
 ) {
     val title: String get() = name.ifBlank { id }
+    val compositeKey: String get() = "$providerId/$id"
 }
 
 fun ChannelBProviderForm.ModelForm.toModelFacts(provider: ChannelBProviderForm): ModelFacts =
@@ -438,6 +568,26 @@ fun ChannelBProviderForm.ModelForm.toModelFacts(provider: ChannelBProviderForm):
         isNativeChannelA = false,
         channelBProvider = provider,
     )
+
+fun ChannelBGatewayClient.PiModelSnapshot.toModelFacts(
+    providerDisplayName: String,
+    form: ChannelBProviderForm? = null,
+): ModelFacts = ModelFacts(
+    providerId = provider,
+    providerName = providerDisplayName.ifBlank { provider },
+    id = id,
+    name = name.ifBlank { id },
+    reasoning = reasoning,
+    images = acceptsImages,
+    contextWindow = contextWindow.takeIf { it > 0L },
+    maxTokens = maxTokens.takeIf { it > 0L },
+    inputCost = costInput,
+    outputCost = costOutput,
+    isNativeChannelA = false,
+    channelBProvider = form,
+    supportedThinkingLevels = supportedThinkingLevels,
+    piModel = this,
+)
 
 fun contextLabel(tokens: Long?): String? {
     if (tokens == null || tokens <= 0) return null
@@ -482,7 +632,11 @@ fun groupModels(models: List<ModelFacts>, activeProviderId: String?): List<Model
     models.groupBy { it.providerId }
         .map { (id, list) -> ModelGroup(id, list.first().providerName, list) }
         .sortedWith(
-            compareByDescending<ModelGroup> { it.providerId.equals(activeProviderId, ignoreCase = true) }
+            compareByDescending<ModelGroup> {
+                val ap = activeProviderId.orEmpty()
+                it.providerId.equals(ap, ignoreCase = true) ||
+                    "cb_${it.providerId.lowercase().replace(Regex("[^a-z0-9_]"), "_")}".equals(ap, ignoreCase = true)
+            }
                 .thenByDescending { it.models.firstOrNull()?.isNativeChannelA == true }
                 .thenBy(String.CASE_INSENSITIVE_ORDER) { it.providerName },
         )
@@ -506,9 +660,14 @@ val COMMON_APIS: List<ApiChoice>
     get() = listOf(
         ApiChoice("openai-completions", tr("OpenAI 兼容", "OpenAI Compatible")),
         ApiChoice("openai-responses", "OpenAI Responses"),
-        ApiChoice("anthropic-messages", "Anthropic"),
-        ApiChoice("google-generative-ai", "Gemini"),
+        ApiChoice("openai-codex-responses", "OpenAI Codex Responses"),
+        ApiChoice("anthropic-messages", "Anthropic Messages"),
+        ApiChoice("google-generative-ai", "Google Gemini"),
+        ApiChoice("google-vertex", "Google Vertex AI"),
+        ApiChoice("google-interactions", "Google Interactions"),
         ApiChoice("azure-openai-responses", "Azure Responses"),
+        ApiChoice("bedrock-converse-stream", "AWS Bedrock Converse"),
+        ApiChoice("mistral-conversations", "Mistral Conversations"),
     )
 
 val COMMON_THINKING_FORMATS: List<Pair<String, String>>
@@ -517,9 +676,12 @@ val COMMON_THINKING_FORMATS: List<Pair<String, String>>
         "openai" to "openai",
         "deepseek" to "deepseek",
         "qwen" to "qwen",
+        "qwen-chat-template" to "qwen-chat-template",
         "zai" to "zai",
         "openrouter" to "openrouter",
         "together" to "together",
+        "fireworks" to "fireworks",
+        "nvidia" to "nvidia",
         "chat-template" to "chat-template",
     )
 

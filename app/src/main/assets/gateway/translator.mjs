@@ -1,14 +1,21 @@
 /**
- * Pure OpenAI Responses API (`/v1/responses`) <-> multi-provider protocol translator
- * for Codex for Android Channel B.
+ * OpenAI Responses API (`/v1/responses`) <-> Multi-Provider Protocol Translator
+ * for Codex for Android Channel B (Extended Providers).
  *
- * Supports true incremental SSE streaming, multimodal inputs (`input_image`),
- * reasoning / thinking streams, and bidirectional tool calls across:
- *  - OpenAI Chat Completions (`openai-completions` / DeepSeek / OpenRouter / Qwen / One-API)
- *  - Anthropic Messages (`anthropic-messages`)
- *  - Google Gemini GenerateContent (`google-generative-ai`)
- *  - Native Responses pass-through (`openai-responses` / `azure-openai-responses`)
+ * Complete Codex `rust-v0.177.4` compatibility:
+ *  - Flattens & reversibly routes ALL Codex tool types: `function`, `namespace`
+ *    (multi-agent sub-agents, MCP servers, request_permissions, message_user),
+ *    `custom` (freeform tools like `apply_patch`), and hosted `web_search`.
+ *  - Lossless reasoning / thinking round-trip across multi-turn tool calls:
+ *    - OpenAI Chat Completions (`reasoning_content` for DeepSeek, Kimi, GLM, Qwen)
+ *    - Anthropic Messages (`thinking` + cryptographic `signature`)
+ *    - Google Gemini (`thought` + `thoughtSignature` + exact function name matching)
+ *  - Strict message coalescing (no consecutive same-role turns) & multimodal tool outputs.
  */
+
+const REASONING_ENVELOPE_PREFIX = "cb_rs_v1:";
+export const GATEWAY_WEB_SEARCH_TOOL = "codex_web_search";
+export const GATEWAY_WEB_OPEN_TOOL = "codex_web_open";
 
 export function parseDataUri(url) {
   if (typeof url !== "string" || !url.startsWith("data:")) return null;
@@ -20,11 +27,283 @@ export function parseDataUri(url) {
   return { mediaType, data };
 }
 
+export function encodeReasoningEnvelope(meta) {
+  if (!meta) return null;
+  const payload = {};
+  if (typeof meta.text === "string" && meta.text.length > 0) payload.t = meta.text;
+  if (typeof meta.signature === "string" && meta.signature.length > 0) payload.s = meta.signature;
+  if (typeof meta.thoughtSignature === "string" && meta.thoughtSignature.length > 0) {
+    payload.g = meta.thoughtSignature;
+  }
+  if (Object.keys(payload).length === 0) return null;
+  return REASONING_ENVELOPE_PREFIX + Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+}
+
+export function decodeReasoningEnvelope(raw) {
+  if (typeof raw !== "string" || !raw.startsWith(REASONING_ENVELOPE_PREFIX)) return null;
+  try {
+    const json = Buffer.from(raw.slice(REASONING_ENVELOPE_PREFIX.length), "base64url").toString("utf8");
+    const parsed = JSON.parse(json);
+    return {
+      text: typeof parsed?.t === "string" ? parsed.t : "",
+      signature: typeof parsed?.s === "string" ? parsed.s : null,
+      thoughtSignature: typeof parsed?.g === "string" ? parsed.g : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeWireToolName(raw, usedNames) {
+  let clean = String(raw || "tool").replace(/[^a-zA-Z0-9_-]/g, "_");
+  if (!/^[a-zA-Z_]/.test(clean)) clean = `t_${clean}`;
+  if (clean.length > 60) {
+    let hash = 0;
+    for (let i = 0; i < raw.length; i++) hash = ((hash << 5) - hash + raw.charCodeAt(i)) | 0;
+    const suffix = Math.abs(hash).toString(36).slice(0, 6);
+    clean = `${clean.slice(0, 52)}_${suffix}`;
+  }
+  let candidate = clean;
+  let counter = 2;
+  while (usedNames.has(candidate)) {
+    candidate = `${clean.slice(0, 58)}_${counter++}`;
+  }
+  usedNames.add(candidate);
+  return candidate;
+}
+
+function canonicalToolKey(namespace, name) {
+  const ns = typeof namespace === "string" && namespace && namespace !== "functions" ? namespace : "";
+  return `${ns}::${name || ""}`;
+}
+
+/**
+ * Builds a complete, reversible tool catalog from a Responses API request `body.tools`.
+ * Flattens `namespace` tools, wraps `custom` freeform tools, and exposes gateway-backed
+ * `web_search` tools whenever Codex requests `{ type: "web_search" }`.
+ */
+export function buildToolCatalog(body) {
+  const functions = [];
+  const wireToRoute = new Map();
+  const canonicalToWire = new Map();
+  const usedNames = new Set();
+  let webSearchRequested = false;
+  let externalWebAccess = true;
+
+  const registerTool = ({ namespace = null, name, description = "", parameters, kind = "function", isGatewayWebTool = false }) => {
+    if (!name || typeof name !== "string") return;
+    const ns = typeof namespace === "string" && namespace && namespace !== "functions" ? namespace : null;
+    const rawWire = ns ? `${ns}__${name}` : name;
+    const wireName = sanitizeWireToolName(rawWire, usedNames);
+    const route = { wireName, namespace: ns, name, kind, isGatewayWebTool };
+    wireToRoute.set(wireName, route);
+    canonicalToWire.set(canonicalToolKey(ns, name), wireName);
+    if (!ns && !canonicalToWire.has(canonicalToolKey(null, name))) {
+      canonicalToWire.set(canonicalToolKey(null, name), wireName);
+    }
+    functions.push({
+      name: wireName,
+      description: description || "",
+      parameters: parameters && typeof parameters === "object" ? parameters : { type: "object", properties: {} },
+    });
+  };
+
+  if (Array.isArray(body?.tools)) {
+    for (const t of body.tools) {
+      if (!t || typeof t !== "object") continue;
+
+      if (t.type === "function") {
+        const fn = t.function && typeof t.function === "object" ? t.function : t;
+        if (typeof fn.name === "string" && fn.name.trim()) {
+          registerTool({
+            namespace: fn.namespace || null,
+            name: fn.name.trim(),
+            description: fn.description || "",
+            parameters: fn.parameters,
+            kind: "function",
+          });
+        }
+        continue;
+      }
+
+      if (t.type === "custom" && typeof t.name === "string" && t.name.trim()) {
+        const formatNote = t.format?.syntax ? ` (format: ${t.format.syntax})` : "";
+        registerTool({
+          namespace: t.namespace || null,
+          name: t.name.trim(),
+          description: `${t.description || ""}${formatNote}\nPass the complete raw tool input string in the \`input\` argument.`.trim(),
+          parameters: {
+            type: "object",
+            properties: {
+              input: {
+                type: "string",
+                description: "Exact raw payload text for this freeform tool.",
+              },
+            },
+            required: ["input"],
+          },
+          kind: "custom",
+        });
+        continue;
+      }
+
+      if (t.type === "namespace" && Array.isArray(t.tools)) {
+        const nsName = typeof t.name === "string" ? t.name.trim() : "";
+        const nsPrefix = typeof t.description === "string" && t.description.trim() ? `[${nsName}] ${t.description.trim()}\n` : "";
+        for (const member of t.tools) {
+          if (!member || typeof member !== "object") continue;
+          if (member.type === "function" && typeof member.name === "string" && member.name.trim()) {
+            registerTool({
+              namespace: nsName || null,
+              name: member.name.trim(),
+              description: `${nsPrefix}${member.description || ""}`.trim(),
+              parameters: member.parameters,
+              kind: "function",
+            });
+          } else if (member.type === "custom" && typeof member.name === "string" && member.name.trim()) {
+            registerTool({
+              namespace: nsName || null,
+              name: member.name.trim(),
+              description: `${nsPrefix}${member.description || ""}\nPass raw payload in \`input\`.`.trim(),
+              parameters: {
+                type: "object",
+                properties: {
+                  input: { type: "string", description: "Exact raw payload text for this freeform tool." },
+                },
+                required: ["input"],
+              },
+              kind: "custom",
+            });
+          }
+        }
+        continue;
+      }
+
+      if (t.type === "web_search" || t.type === "web_search_preview") {
+        webSearchRequested = true;
+        if (t.external_web_access === false) externalWebAccess = false;
+      }
+    }
+  }
+
+  if (webSearchRequested) {
+    registerTool({
+      name: GATEWAY_WEB_SEARCH_TOOL,
+      description:
+        "Search the live web for up-to-date information, documentation, news, or facts. Returns titles, URLs, and snippets.",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "Search query keywords" },
+          max_results: { type: "integer", description: "Number of results to return (default 6, max 10)" },
+        },
+        required: ["query"],
+      },
+      kind: "function",
+      isGatewayWebTool: true,
+    });
+    registerTool({
+      name: GATEWAY_WEB_OPEN_TOOL,
+      description: "Fetch and read the main text content of a web page URL found via web search.",
+      parameters: {
+        type: "object",
+        properties: {
+          url: { type: "string", description: "Full http:// or https:// URL to read" },
+        },
+        required: ["url"],
+      },
+      kind: "function",
+      isGatewayWebTool: true,
+    });
+  }
+
+  return {
+    functions,
+    wireToRoute,
+    canonicalToWire,
+    webSearchRequested,
+    externalWebAccess,
+    resolveWireName(namespace, name) {
+      const hit = canonicalToWire.get(canonicalToolKey(namespace, name));
+      if (hit) return hit;
+      const plain = canonicalToWire.get(canonicalToolKey(null, name));
+      if (plain) return plain;
+      return namespace && namespace !== "functions" ? `${namespace}__${name}` : name || "tool";
+    },
+  };
+}
+
+/**
+ * Backwards-compatible helper returning flattened callable tools.
+ */
+export function extractFunctionTools(body) {
+  return buildToolCatalog(body).functions;
+}
+
+function normalizeToolOutputPayload(rawOutput) {
+  if (typeof rawOutput === "string") {
+    return { text: rawOutput, images: [] };
+  }
+  if (Array.isArray(rawOutput)) {
+    const textParts = [];
+    const images = [];
+    for (const part of rawOutput) {
+      if (!part || typeof part !== "object") {
+        if (typeof part === "string") textParts.push(part);
+        continue;
+      }
+      if (part.type === "input_text" || part.type === "output_text" || part.type === "text") {
+        if (typeof part.text === "string") textParts.push(part.text);
+      } else if (part.type === "input_image" || part.type === "image_url") {
+        const url = typeof part.image_url === "string" ? part.image_url : part.image_url?.url || part.url || "";
+        if (url) images.push({ url, detail: part.detail || part.image_url?.detail });
+      } else {
+        textParts.push(JSON.stringify(part));
+      }
+    }
+    return {
+      text: textParts.join("\n") || (images.length > 0 ? `[${images.length} image(s) attached]` : ""),
+      images,
+    };
+  }
+  if (rawOutput && typeof rawOutput === "object") {
+    if (typeof rawOutput.content === "string") return { text: rawOutput.content, images: [] };
+    if (Array.isArray(rawOutput.content_items)) return normalizeToolOutputPayload(rawOutput.content_items);
+    return { text: JSON.stringify(rawOutput), images: [] };
+  }
+  return { text: String(rawOutput ?? ""), images: [] };
+}
+
+function extractReasoningFromItem(item) {
+  const fromEnvelope = decodeReasoningEnvelope(item.encrypted_content);
+  const parts = [];
+  if (fromEnvelope?.text) {
+    parts.push(fromEnvelope.text);
+  } else {
+    if (Array.isArray(item.content)) {
+      for (const c of item.content) {
+        if (c && typeof c.text === "string" && c.text) parts.push(c.text);
+      }
+    }
+    if (parts.length === 0 && Array.isArray(item.summary)) {
+      for (const s of item.summary) {
+        if (s && typeof s.text === "string" && s.text) parts.push(s.text);
+      }
+    }
+  }
+  return {
+    text: parts.join("\n"),
+    signature: fromEnvelope?.signature || null,
+    thoughtSignature: fromEnvelope?.thoughtSignature || null,
+  };
+}
+
 /**
  * Normalize Responses API `input` (string or item array) + `instructions` into
- * canonical messages with text, images, tool calls, and tool results.
+ * canonical messages preserving reasoning, images, namespaced/custom tool calls, and results.
  */
-export function normalizeResponsesInput(body) {
+export function normalizeResponsesInput(body, toolCatalog = null, reasoningCache = null) {
+  const catalog = toolCatalog || buildToolCatalog(body);
   const messages = [];
   if (typeof body.instructions === "string" && body.instructions.trim()) {
     messages.push({ role: "system", parts: [{ type: "text", text: body.instructions }] });
@@ -40,22 +319,65 @@ export function normalizeResponsesInput(body) {
   for (const item of rawInput) {
     if (!item || typeof item !== "object") continue;
 
+    if (item.type === "reasoning") {
+      const r = extractReasoningFromItem(item);
+      if (r.text || r.signature || r.thoughtSignature) {
+        messages.push({
+          role: "assistant_reasoning",
+          text: r.text,
+          signature: r.signature,
+          thoughtSignature: r.thoughtSignature,
+        });
+      }
+      continue;
+    }
+
     if (item.type === "function_call") {
+      const callId = item.call_id || item.id || `call_${messages.length}`;
+      const wireName = catalog.resolveWireName(item.namespace, item.name);
+      const cached = reasoningCache?.get(callId) || null;
       messages.push({
         role: "assistant_tool_call",
-        callId: item.call_id || item.id || `call_${messages.length}`,
-        name: item.name || "tool",
+        callId,
+        name: wireName,
         arguments: typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments ?? {}),
+        cachedReasoning: cached,
       });
       continue;
     }
 
-    if (item.type === "function_call_output") {
+    if (item.type === "custom_tool_call") {
+      const callId = item.call_id || item.id || `call_${messages.length}`;
+      const wireName = catalog.resolveWireName(item.namespace, item.name);
+      const cached = reasoningCache?.get(callId) || null;
+      messages.push({
+        role: "assistant_tool_call",
+        callId,
+        name: wireName,
+        arguments: JSON.stringify({ input: typeof item.input === "string" ? item.input : String(item.input ?? "") }),
+        cachedReasoning: cached,
+      });
+      continue;
+    }
+
+    if (item.type === "function_call_output" || item.type === "custom_tool_call_output") {
+      const norm = normalizeToolOutputPayload(item.output);
       messages.push({
         role: "tool",
         callId: item.call_id || "",
-        output: typeof item.output === "string" ? item.output : JSON.stringify(item.output ?? ""),
+        output: norm.text,
+        images: norm.images,
       });
+      continue;
+    }
+
+    if (
+      item.type === "web_search_call" ||
+      item.type === "tool_search_call" ||
+      item.type === "tool_search_output" ||
+      item.type === "compaction" ||
+      item.type === "image_generation_call"
+    ) {
       continue;
     }
 
@@ -81,21 +403,38 @@ export function normalizeResponsesInput(body) {
   return messages;
 }
 
-export function extractFunctionTools(body) {
-  if (!Array.isArray(body.tools)) return [];
-  const out = [];
-  for (const t of body.tools) {
-    if (!t || typeof t !== "object") continue;
-    if (t.type === "function") {
-      const fn = t.function && typeof t.function === "object" ? t.function : t;
-      if (typeof fn.name === "string" && fn.name.trim()) {
-        out.push({
-          name: fn.name.trim(),
-          description: fn.description || "",
-          parameters: fn.parameters || { type: "object", properties: {} },
-        });
-      }
+// ============================================================================
+// JSON Schema Sanitizer for Gemini
+// ============================================================================
+
+export function sanitizeGeminiSchema(schema) {
+  if (!schema || typeof schema !== "object") return { type: "OBJECT", properties: {} };
+  if (Array.isArray(schema)) return schema.map(sanitizeGeminiSchema);
+
+  const out = {};
+  if (typeof schema.type === "string") {
+    out.type = schema.type;
+  } else if (Array.isArray(schema.type)) {
+    const nonNull = schema.type.find((t) => t !== "null");
+    if (nonNull) out.type = nonNull;
+    if (schema.type.includes("null")) out.nullable = true;
+  }
+  if (typeof schema.description === "string") out.description = schema.description;
+  if (Array.isArray(schema.enum)) out.enum = schema.enum.filter((v) => v !== null);
+  if (Array.isArray(schema.required)) out.required = schema.required;
+  if (schema.properties && typeof schema.properties === "object") {
+    out.properties = {};
+    for (const [k, v] of Object.entries(schema.properties)) {
+      out.properties[k] = sanitizeGeminiSchema(v);
     }
+  }
+  if (schema.items) {
+    out.items = sanitizeGeminiSchema(schema.items);
+  }
+  if (!out.type) {
+    if (out.properties) out.type = "object";
+    else if (out.items) out.type = "array";
+    else out.type = "string";
   }
   return out;
 }
@@ -104,34 +443,86 @@ export function extractFunctionTools(body) {
 // Upstream Request Builders
 // ============================================================================
 
-export function buildOpenAIChatRequest(body, provider = {}) {
+export function buildOpenAIChatRequest(body, provider = {}, options = {}) {
   const compat = provider.compat || {};
-  const normalized = normalizeResponsesInput(body);
+  const catalog = options.toolCatalog || buildToolCatalog(body);
+  const normalized = normalizeResponsesInput(body, catalog, options.reasoningCache || null);
   const messages = [];
 
+  let pendingReasoning = "";
+
+  const ensureAssistantMessage = () => {
+    const prev = messages[messages.length - 1];
+    if (prev && prev.role === "assistant") return prev;
+    const created = { role: "assistant", content: null };
+    messages.push(created);
+    return created;
+  };
+
   for (const m of normalized) {
+    if (m.role === "assistant_reasoning") {
+      if (m.text) {
+        pendingReasoning = pendingReasoning ? `${pendingReasoning}\n${m.text}` : m.text;
+      }
+      continue;
+    }
+
     if (m.role === "assistant_tool_call") {
       const tc = {
         id: m.callId,
         type: "function",
-        function: { name: m.name, arguments: m.arguments },
+        function: { name: m.name, arguments: m.arguments || "{}" },
       };
-      const prev = messages[messages.length - 1];
-      if (prev && prev.role === "assistant" && Array.isArray(prev.tool_calls)) {
-        prev.tool_calls.push(tc);
-      } else {
-        messages.push({ role: "assistant", content: null, tool_calls: [tc] });
+      const asst = ensureAssistantMessage();
+      if (!Array.isArray(asst.tool_calls)) asst.tool_calls = [];
+      asst.tool_calls.push(tc);
+      const rc = pendingReasoning || m.cachedReasoning?.text || "";
+      if (rc) {
+        asst.reasoning_content = asst.reasoning_content ? `${asst.reasoning_content}\n${rc}` : rc;
+        pendingReasoning = "";
       }
       continue;
     }
+
     if (m.role === "tool") {
+      pendingReasoning = "";
       messages.push({
         role: "tool",
         tool_call_id: m.callId,
         content: m.output,
       });
+      if (Array.isArray(m.images) && m.images.length > 0) {
+        messages.push({
+          role: "user",
+          content: [
+            { type: "text", text: `[Image output from tool ${m.callId}]` },
+            ...m.images.map((img) => ({
+              type: "image_url",
+              image_url: { url: img.url, ...(img.detail ? { detail: img.detail } : {}) },
+            })),
+          ],
+        });
+      }
       continue;
     }
+
+    if (m.role === "assistant") {
+      const text = m.parts.filter((p) => p.type === "text").map((p) => p.text).join("\n");
+      const asst = ensureAssistantMessage();
+      if (text) {
+        asst.content = typeof asst.content === "string" && asst.content ? `${asst.content}\n${text}` : text;
+      }
+      if (pendingReasoning) {
+        asst.reasoning_content = asst.reasoning_content
+          ? `${asst.reasoning_content}\n${pendingReasoning}`
+          : pendingReasoning;
+        pendingReasoning = "";
+      }
+      continue;
+    }
+
+    // User / system message resets any dangling reasoning buffer
+    pendingReasoning = "";
     const role = m.role === "system" && compat.supportsDeveloperRole === true ? "developer" : m.role;
     const hasImages = m.parts.some((p) => p.type === "image");
     if (!hasImages) {
@@ -145,6 +536,37 @@ export function buildOpenAIChatRequest(body, provider = {}) {
             : { type: "text", text: p.text },
         ),
       });
+    }
+  }
+
+  // Thinking-mode safety: DeepSeek/Kimi/GLM/Qwen thinking endpoints reject tool-calling
+  // assistant turns that omit `reasoning_content`. Ensure it's present whenever thinking
+  // mode is active or explicitly requested on retry.
+  const modelIdLower = String(body.model || "").toLowerCase();
+  const likelyThinkingModel =
+    provider.modelReasoning === true ||
+    compat.thinkingFormat === "qwen" ||
+    compat.thinkingFormat === "zai" ||
+    compat.thinkingFormat === "deepseek" ||
+    modelIdLower.includes("reasoner") ||
+    modelIdLower.includes("thinking") ||
+    modelIdLower.includes("deepseek") ||
+    modelIdLower.includes("kimi-k2") ||
+    modelIdLower.includes("glm-4") ||
+    modelIdLower.includes("qwen3");
+
+  const ensureReasoningField = options.forceReasoningContent === true || likelyThinkingModel;
+  if (ensureReasoningField && options.stripReasoningContent !== true) {
+    for (const msg of messages) {
+      if (msg.role === "assistant" && Array.isArray(msg.tool_calls) && msg.reasoning_content === undefined) {
+        msg.reasoning_content = "";
+      }
+    }
+  } else if (options.stripReasoningContent === true) {
+    for (const msg of messages) {
+      if (msg.role === "assistant" && "reasoning_content" in msg) {
+        delete msg.reasoning_content;
+      }
     }
   }
 
@@ -162,8 +584,7 @@ export function buildOpenAIChatRequest(body, provider = {}) {
     req[field] = maxOut;
   }
   if (typeof body.temperature === "number") req.temperature = body.temperature;
-  // Only forward reasoning effort when explicitly supported by the model or compat config.
-  // Non-reasoning OpenAI-compatible models (e.g. deepseek-chat / deepseek-flash) reject reasoning_effort with HTTP 400.
+
   const allowReasoningParam =
     compat.supportsReasoningEffort === true ||
     (provider.modelReasoning === true && compat.supportsReasoningEffort !== false) ||
@@ -176,9 +597,9 @@ export function buildOpenAIChatRequest(body, provider = {}) {
       req.reasoning_effort = body.reasoning.effort;
     }
   }
-  const tools = extractFunctionTools(body);
-  if (tools.length > 0) {
-    req.tools = tools.map((fn) => ({
+
+  if (catalog.functions.length > 0) {
+    req.tools = catalog.functions.map((fn) => ({
       type: "function",
       function: { name: fn.name, description: fn.description, parameters: fn.parameters },
     }));
@@ -186,14 +607,31 @@ export function buildOpenAIChatRequest(body, provider = {}) {
   return req;
 }
 
-export function buildAnthropicRequest(body) {
-  const normalized = normalizeResponsesInput(body);
+export function buildAnthropicRequest(body, provider = {}, options = {}) {
+  const catalog = options.toolCatalog || buildToolCatalog(body);
+  const normalized = normalizeResponsesInput(body, catalog, options.reasoningCache || null);
   const systemParts = [];
   const messages = [];
+
+  const pushBlocks = (role, blocks) => {
+    if (!blocks || blocks.length === 0) return;
+    const prev = messages[messages.length - 1];
+    if (prev && prev.role === role) {
+      prev.content.push(...blocks);
+    } else {
+      messages.push({ role, content: [...blocks] });
+    }
+  };
 
   for (const m of normalized) {
     if (m.role === "system") {
       systemParts.push(m.parts.map((p) => p.text).join("\n"));
+      continue;
+    }
+    if (m.role === "assistant_reasoning") {
+      if (m.text && m.signature) {
+        pushBlocks("assistant", [{ type: "thinking", thinking: m.text, signature: m.signature }]);
+      }
       continue;
     }
     if (m.role === "assistant_tool_call") {
@@ -203,17 +641,34 @@ export function buildAnthropicRequest(body) {
       } catch {
         inputObj = {};
       }
-      messages.push({
-        role: "assistant",
-        content: [{ type: "tool_use", id: m.callId, name: m.name, input: inputObj }],
-      });
+      const blocks = [];
+      const prev = messages[messages.length - 1];
+      const hasThinkingAlready = prev?.role === "assistant" && prev.content.some((b) => b.type === "thinking");
+      if (!hasThinkingAlready && m.cachedReasoning?.text && m.cachedReasoning?.signature) {
+        blocks.push({
+          type: "thinking",
+          thinking: m.cachedReasoning.text,
+          signature: m.cachedReasoning.signature,
+        });
+      }
+      blocks.push({ type: "tool_use", id: m.callId, name: m.name, input: inputObj });
+      pushBlocks("assistant", blocks);
       continue;
     }
     if (m.role === "tool") {
-      messages.push({
-        role: "user",
-        content: [{ type: "tool_result", tool_use_id: m.callId, content: m.output }],
-      });
+      let content = m.output;
+      if (Array.isArray(m.images) && m.images.length > 0) {
+        content = [
+          ...(m.output ? [{ type: "text", text: m.output }] : []),
+          ...m.images.map((img) => {
+            const parsed = parseDataUri(img.url);
+            return parsed
+              ? { type: "image", source: { type: "base64", media_type: parsed.mediaType, data: parsed.data } }
+              : { type: "image", source: { type: "url", url: img.url } };
+          }),
+        ];
+      }
+      pushBlocks("user", [{ type: "tool_result", tool_use_id: m.callId, content }]);
       continue;
     }
     const content = m.parts.map((p) => {
@@ -229,25 +684,27 @@ export function buildAnthropicRequest(body) {
       }
       return { type: "text", text: p.text };
     });
-    messages.push({ role: m.role === "assistant" ? "assistant" : "user", content });
+    pushBlocks(m.role === "assistant" ? "assistant" : "user", content);
   }
 
   const req = {
     model: body.model,
-    max_tokens: body.max_output_tokens || body.max_tokens || 8192,
+    max_tokens: body.max_output_tokens || body.max_tokens || 16384,
     stream: body.stream !== false,
     messages,
   };
   if (systemParts.length > 0) req.system = systemParts.join("\n\n");
   if (typeof body.temperature === "number") req.temperature = body.temperature;
-  if (body.reasoning?.effort && body.reasoning.effort !== "none") {
+  if (body.reasoning?.effort && body.reasoning.effort !== "none" && provider.compat?.supportsReasoningEffort !== false) {
     const budgetByEffort = { minimal: 1024, low: 2048, medium: 6144, high: 12288, xhigh: 24576, max: 32768 };
     const budget = budgetByEffort[body.reasoning.effort] || 4096;
-    req.thinking = { type: "enabled", budget_tokens: Math.min(budget, Math.max(1024, req.max_tokens - 1024)) };
+    if (req.max_tokens <= budget) req.max_tokens = budget + 4096;
+    req.thinking = { type: "enabled", budget_tokens: budget };
+    // Anthropic forbids custom temperature when extended thinking is enabled
+    delete req.temperature;
   }
-  const tools = extractFunctionTools(body);
-  if (tools.length > 0) {
-    req.tools = tools.map((fn) => ({
+  if (catalog.functions.length > 0) {
+    req.tools = catalog.functions.map((fn) => ({
       name: fn.name,
       description: fn.description,
       input_schema: fn.parameters,
@@ -256,33 +713,64 @@ export function buildAnthropicRequest(body) {
   return req;
 }
 
-export function buildGeminiRequest(body) {
-  const normalized = normalizeResponsesInput(body);
+export function buildGeminiRequest(body, _provider = {}, options = {}) {
+  const catalog = options.toolCatalog || buildToolCatalog(body);
+  const normalized = normalizeResponsesInput(body, catalog, options.reasoningCache || null);
   const systemParts = [];
   const contents = [];
+  const callIdToName = new Map();
+
+  const pushParts = (role, parts) => {
+    if (!parts || parts.length === 0) return;
+    const prev = contents[contents.length - 1];
+    if (prev && prev.role === role) {
+      prev.parts.push(...parts);
+    } else {
+      contents.push({ role, parts: [...parts] });
+    }
+  };
+
+  let pendingThoughtSig = null;
 
   for (const m of normalized) {
     if (m.role === "system") {
       systemParts.push(m.parts.map((p) => p.text).join("\n"));
       continue;
     }
+    if (m.role === "assistant_reasoning") {
+      if (m.thoughtSignature) pendingThoughtSig = m.thoughtSignature;
+      continue;
+    }
     if (m.role === "assistant_tool_call") {
+      callIdToName.set(m.callId, m.name);
       let args = {};
       try {
         args = JSON.parse(m.arguments || "{}");
       } catch {
         args = {};
       }
-      contents.push({ role: "model", parts: [{ functionCall: { name: m.name, args } }] });
+      const part = { functionCall: { name: m.name, args } };
+      const sig = pendingThoughtSig || m.cachedReasoning?.thoughtSignature;
+      if (sig) {
+        part.thoughtSignature = sig;
+        pendingThoughtSig = null;
+      }
+      pushParts("model", [part]);
       continue;
     }
     if (m.role === "tool") {
-      contents.push({
-        role: "user",
-        parts: [{ functionResponse: { name: m.callId || "tool", response: { result: m.output } } }],
-      });
+      const fnName = callIdToName.get(m.callId) || m.callId || "tool";
+      const parts = [{ functionResponse: { name: fnName, response: { result: m.output } } }];
+      if (Array.isArray(m.images)) {
+        for (const img of m.images) {
+          const parsed = parseDataUri(img.url);
+          if (parsed) parts.push({ inlineData: { mimeType: parsed.mediaType, data: parsed.data } });
+        }
+      }
+      pushParts("user", parts);
       continue;
     }
+    pendingThoughtSig = null;
     const parts = m.parts.map((p) => {
       if (p.type === "image") {
         const parsed = parseDataUri(p.url);
@@ -293,7 +781,7 @@ export function buildGeminiRequest(body) {
       }
       return { text: p.text };
     });
-    contents.push({ role: m.role === "assistant" ? "model" : "user", parts });
+    pushParts(m.role === "assistant" ? "model" : "user", parts);
   }
 
   const req = { contents };
@@ -307,14 +795,13 @@ export function buildGeminiRequest(body) {
   }
   if (Object.keys(generationConfig).length > 0) req.generationConfig = generationConfig;
 
-  const tools = extractFunctionTools(body);
-  if (tools.length > 0) {
+  if (catalog.functions.length > 0) {
     req.tools = [
       {
-        functionDeclarations: tools.map((fn) => ({
+        functionDeclarations: catalog.functions.map((fn) => ({
           name: fn.name,
           description: fn.description,
-          parameters: fn.parameters,
+          parameters: sanitizeGeminiSchema(fn.parameters),
         })),
       },
     ];
@@ -323,14 +810,17 @@ export function buildGeminiRequest(body) {
 }
 
 // ============================================================================
-// Incremental Responses API SSE Emitter
+// Incremental Responses API SSE Emitter (supports reasoning, messages,
+// function_call with namespace, custom_tool_call, and web_search_call)
 // ============================================================================
 
 export class ResponsesSseEmitter {
-  constructor(res, { responseId, model }) {
+  constructor(res, { responseId, model, toolCatalog = null, reasoningCache = null }) {
     this.res = res;
     this.responseId = responseId;
     this.model = model;
+    this.toolCatalog = toolCatalog;
+    this.reasoningCache = reasoningCache;
     this.seq = 0;
     this.outputItems = [];
     this.messageItem = null;
@@ -339,12 +829,23 @@ export class ResponsesSseEmitter {
     this.usage = { input_tokens: 0, output_tokens: 0, total_tokens: 0 };
     this.started = false;
     this.finished = false;
+    this.signature = null;
+    this.thoughtSignature = null;
   }
 
   emit(eventType, payload) {
     if (this.finished) return;
     const framed = { type: eventType, sequence_number: this.seq++, ...payload };
     this.res.write(`event: ${eventType}\ndata: ${JSON.stringify(framed)}\n\n`);
+  }
+
+  writeKeepalive() {
+    if (this.finished || !this.started) return;
+    try {
+      this.res.write(": keepalive\n\n");
+    } catch {
+      // socket already closed
+    }
   }
 
   start() {
@@ -359,6 +860,14 @@ export class ResponsesSseEmitter {
     };
     this.emit("response.created", { response: base });
     this.emit("response.in_progress", { response: base });
+  }
+
+  setReasoningSignature(sig) {
+    if (typeof sig === "string" && sig) this.signature = sig;
+  }
+
+  setThoughtSignature(sig) {
+    if (typeof sig === "string" && sig) this.thoughtSignature = sig;
   }
 
   pushReasoningDelta(delta) {
@@ -387,6 +896,67 @@ export class ResponsesSseEmitter {
       summary_index: 0,
       delta,
     });
+  }
+
+  /**
+   * Close out any active reasoning block cleanly (e.g. before a gateway-executed web search hop).
+   */
+  flushActiveReasoning() {
+    if (!this.reasoningItem || this.reasoningItem.status === "completed") return;
+    const item = this.reasoningItem;
+    item.status = "completed";
+    const encrypted = encodeReasoningEnvelope({
+      text: item.text,
+      signature: this.signature,
+      thoughtSignature: this.thoughtSignature,
+    });
+    const doneItem = {
+      id: item.id,
+      type: "reasoning",
+      status: "completed",
+      summary: item.text ? [{ type: "summary_text", text: item.text }] : [],
+      ...(encrypted ? { encrypted_content: encrypted } : {}),
+    };
+    item.doneItem = doneItem;
+    this.emit("response.output_item.done", { output_index: item.outputIndex, item: doneItem });
+    this.reasoningItem = null;
+  }
+
+  /**
+   * Emit a real Responses API `web_search_call` item so Codex Desktop / Android renders
+   * the native Searching Web card and citations cleanly.
+   */
+  beginWebSearchCall(action) {
+    this.start();
+    this.flushActiveReasoning();
+    const idx = this.outputItems.length;
+    const entry = {
+      id: `ws_${this.responseId}_${idx}`,
+      type: "web_search_call",
+      status: "in_progress",
+      action,
+      outputIndex: idx,
+    };
+    this.outputItems.push(entry);
+    this.emit("response.output_item.added", {
+      output_index: idx,
+      item: { id: entry.id, type: "web_search_call", status: "in_progress", action },
+    });
+    return entry;
+  }
+
+  completeWebSearchCall(entry, actionOverride = null) {
+    if (!entry || entry.status === "completed") return;
+    entry.status = "completed";
+    if (actionOverride) entry.action = actionOverride;
+    const doneItem = {
+      id: entry.id,
+      type: "web_search_call",
+      status: "completed",
+      action: entry.action,
+    };
+    entry.doneItem = doneItem;
+    this.emit("response.output_item.done", { output_index: entry.outputIndex, item: doneItem });
   }
 
   pushTextDelta(delta) {
@@ -434,39 +1004,66 @@ export class ResponsesSseEmitter {
     let entry = this.toolCalls.get(key);
     if (!entry) {
       const idx = this.outputItems.length;
+      const route = name && this.toolCatalog ? this.toolCatalog.wireToRoute.get(name) : null;
+      const isCustom = route?.kind === "custom";
       entry = {
-        id: `fc_${this.responseId}_${idx}`,
-        type: "function_call",
+        id: `${isCustom ? "ctc" : "fc"}_${this.responseId}_${idx}`,
+        type: isCustom ? "custom_tool_call" : "function_call",
         call_id: callId || `call_${idx}`,
-        name: name || "",
+        wireName: name || "",
+        name: route ? route.name : name || "",
+        namespace: route?.namespace || null,
         arguments: "",
         status: "in_progress",
         outputIndex: idx,
       };
       this.toolCalls.set(key, entry);
       this.outputItems.push(entry);
-      this.emit("response.output_item.added", {
-        output_index: idx,
-        item: {
-          id: entry.id,
-          type: "function_call",
-          call_id: entry.call_id,
-          name: entry.name,
-          arguments: "",
-          status: "in_progress",
-        },
-      });
+      if (isCustom) {
+        this.emit("response.output_item.added", {
+          output_index: idx,
+          item: {
+            id: entry.id,
+            type: "custom_tool_call",
+            call_id: entry.call_id,
+            name: entry.name,
+            ...(entry.namespace ? { namespace: entry.namespace } : {}),
+            input: "",
+            status: "in_progress",
+          },
+        });
+      } else {
+        this.emit("response.output_item.added", {
+          output_index: idx,
+          item: {
+            id: entry.id,
+            type: "function_call",
+            call_id: entry.call_id,
+            name: entry.name,
+            ...(entry.namespace ? { namespace: entry.namespace } : {}),
+            arguments: "",
+            status: "in_progress",
+          },
+        });
+      }
     } else {
       if (callId && !entry.call_id) entry.call_id = callId;
-      if (name && !entry.name) entry.name = name;
+      if (name && !entry.wireName) {
+        entry.wireName = name;
+        const route = this.toolCatalog?.wireToRoute.get(name);
+        entry.name = route ? route.name : name;
+        entry.namespace = route?.namespace || null;
+      }
     }
     if (argsDelta) {
       entry.arguments += argsDelta;
-      this.emit("response.function_call_arguments.delta", {
-        item_id: entry.id,
-        output_index: entry.outputIndex,
-        delta: argsDelta,
-      });
+      if (entry.type === "function_call") {
+        this.emit("response.function_call_arguments.delta", {
+          item_id: entry.id,
+          output_index: entry.outputIndex,
+          delta: argsDelta,
+        });
+      }
     }
   }
 
@@ -476,18 +1073,75 @@ export class ResponsesSseEmitter {
     this.usage.total_tokens = this.usage.input_tokens + this.usage.output_tokens;
   }
 
+  addUsage(inputTokens, outputTokens) {
+    if (typeof inputTokens === "number" && inputTokens >= 0) this.usage.input_tokens += inputTokens;
+    if (typeof outputTokens === "number" && outputTokens >= 0) this.usage.output_tokens += outputTokens;
+    this.usage.total_tokens = this.usage.input_tokens + this.usage.output_tokens;
+  }
+
+  fail(message) {
+    if (this.finished) return;
+    this.start();
+    this.emit("response.failed", {
+      response: {
+        id: this.responseId,
+        object: "response",
+        status: "failed",
+        model: this.model,
+        error: { code: "upstream_stream_error", message: String(message || "Upstream stream interrupted") },
+      },
+    });
+    this.finished = true;
+    this.res.end();
+  }
+
+  _cacheReasoningForCall(callId) {
+    if (!this.reasoningCache || !callId) return;
+    const allReasoning = this.outputItems
+      .filter((i) => i.type === "reasoning" && i.text)
+      .map((i) => i.text)
+      .join("\n");
+    if (allReasoning || this.signature || this.thoughtSignature) {
+      this.reasoningCache.set(callId, {
+        text: allReasoning,
+        signature: this.signature,
+        thoughtSignature: this.thoughtSignature,
+      });
+    }
+  }
+
+  _unwrapCustomInput(rawArgs) {
+    try {
+      const parsed = JSON.parse(rawArgs || "{}");
+      if (typeof parsed?.input === "string") return parsed.input;
+    } catch {
+      // pass raw text directly
+    }
+    return rawArgs || "";
+  }
+
   finish() {
     if (this.finished) return;
     this.start();
     const finalOutput = [];
 
     for (const item of this.outputItems) {
+      if (item.doneItem) {
+        finalOutput.push(item.doneItem);
+        continue;
+      }
       if (item.type === "reasoning") {
+        const encrypted = encodeReasoningEnvelope({
+          text: item.text,
+          signature: this.signature,
+          thoughtSignature: this.thoughtSignature,
+        });
         const doneItem = {
           id: item.id,
           type: "reasoning",
           status: "completed",
           summary: item.text ? [{ type: "summary_text", text: item.text }] : [],
+          ...(encrypted ? { encrypted_content: encrypted } : {}),
         };
         this.emit("response.output_item.done", { output_index: item.outputIndex, item: doneItem });
         finalOutput.push(doneItem);
@@ -514,19 +1168,51 @@ export class ResponsesSseEmitter {
         };
         this.emit("response.output_item.done", { output_index: item.outputIndex, item: doneItem });
         finalOutput.push(doneItem);
+      } else if (item.type === "custom_tool_call") {
+        this._cacheReasoningForCall(item.call_id);
+        const rawInput = this._unwrapCustomInput(item.arguments);
+        this.emit("response.custom_tool_call_input.done", {
+          item_id: item.id,
+          call_id: item.call_id,
+          output_index: item.outputIndex,
+          input: rawInput,
+        });
+        const doneItem = {
+          id: item.id,
+          type: "custom_tool_call",
+          call_id: item.call_id,
+          name: item.name,
+          ...(item.namespace ? { namespace: item.namespace } : {}),
+          input: rawInput,
+          status: "completed",
+        };
+        this.emit("response.output_item.done", { output_index: item.outputIndex, item: doneItem });
+        finalOutput.push(doneItem);
       } else if (item.type === "function_call") {
+        this._cacheReasoningForCall(item.call_id);
+        const args = item.arguments || "{}";
         this.emit("response.function_call_arguments.done", {
           item_id: item.id,
           output_index: item.outputIndex,
-          arguments: item.arguments,
+          arguments: args,
         });
         const doneItem = {
           id: item.id,
           type: "function_call",
           call_id: item.call_id,
           name: item.name,
-          arguments: item.arguments,
+          ...(item.namespace ? { namespace: item.namespace } : {}),
+          arguments: args,
           status: "completed",
+        };
+        this.emit("response.output_item.done", { output_index: item.outputIndex, item: doneItem });
+        finalOutput.push(doneItem);
+      } else if (item.type === "web_search_call") {
+        const doneItem = {
+          id: item.id,
+          type: "web_search_call",
+          status: "completed",
+          action: item.action,
         };
         this.emit("response.output_item.done", { output_index: item.outputIndex, item: doneItem });
         finalOutput.push(doneItem);
@@ -549,12 +1235,19 @@ export class ResponsesSseEmitter {
 
   buildFinalResponseObject() {
     const finalOutput = this.outputItems.map((item) => {
+      if (item.doneItem) return item.doneItem;
       if (item.type === "reasoning") {
+        const encrypted = encodeReasoningEnvelope({
+          text: item.text,
+          signature: this.signature,
+          thoughtSignature: this.thoughtSignature,
+        });
         return {
           id: item.id,
           type: "reasoning",
           status: "completed",
           summary: item.text ? [{ type: "summary_text", text: item.text }] : [],
+          ...(encrypted ? { encrypted_content: encrypted } : {}),
         };
       }
       if (item.type === "message") {
@@ -566,12 +1259,34 @@ export class ResponsesSseEmitter {
           content: [{ type: "output_text", text: item.text, annotations: [] }],
         };
       }
+      if (item.type === "custom_tool_call") {
+        this._cacheReasoningForCall(item.call_id);
+        return {
+          id: item.id,
+          type: "custom_tool_call",
+          call_id: item.call_id,
+          name: item.name,
+          ...(item.namespace ? { namespace: item.namespace } : {}),
+          input: this._unwrapCustomInput(item.arguments),
+          status: "completed",
+        };
+      }
+      if (item.type === "web_search_call") {
+        return {
+          id: item.id,
+          type: "web_search_call",
+          status: "completed",
+          action: item.action,
+        };
+      }
+      this._cacheReasoningForCall(item.call_id);
       return {
         id: item.id,
         type: "function_call",
         call_id: item.call_id,
         name: item.name,
-        arguments: item.arguments,
+        ...(item.namespace ? { namespace: item.namespace } : {}),
+        arguments: item.arguments || "{}",
         status: "completed",
       };
     });
@@ -614,6 +1329,8 @@ export async function consumeSseStream(readableStream, onEvent) {
       buffer = buffer.slice(nl + 1);
       if (line === "") {
         flush();
+      } else if (line.startsWith(":")) {
+        // SSE comment / keepalive
       } else if (line.startsWith("event:")) {
         currentEvent = line.slice(6).trim();
       } else if (line.startsWith("data:")) {

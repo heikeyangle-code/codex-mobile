@@ -18,6 +18,8 @@
 import http from "node:http";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { PiRuntime } from "./pi-runtime.mjs";
 import {
   GATEWAY_WEB_OPEN_TOOL,
   GATEWAY_WEB_SEARCH_TOOL,
@@ -1036,14 +1038,24 @@ export function createGatewayServer({
   port = 0,
   host = DEFAULT_HOST,
   configPath = process.env.CODEX_GATEWAY_CONFIG || "",
+  dataDir = process.env.CODEX_GATEWAY_DATA_DIR || (configPath ? dirname(configPath) : ""),
   providers = null,
   bearerToken = process.env.CODEX_GATEWAY_TOKEN || "",
   webSearchExecutor = defaultExecuteWebSearch,
   webOpenExecutor = defaultExecuteWebOpen,
 } = {}) {
-  const resolveProviders = () => (providers ? providers : loadProvidersFile(configPath));
+  const piRuntime = new PiRuntime({
+    dataDir: dataDir || null,
+    inlineProviders: providers || null,
+  });
+  const resolveLegacyProviders = () => (providers ? providers : loadProvidersFile(configPath));
   const reasoningCache = new BoundedLruCache(256);
   const ctx = { reasoningCache, webSearchExecutor, webOpenExecutor };
+
+  const parseJsonBody = async (req) => {
+    const raw = await readBody(req);
+    return raw ? JSON.parse(raw) : {};
+  };
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || "/", `http://${host}`);
@@ -1053,6 +1065,10 @@ export function createGatewayServer({
         ok: true,
         service: "codex-channel-b-responses-gateway",
         wireApi: "responses",
+        piAiEngine: true,
+        piAiVersion: "1.10.0",
+        providerCount: piRuntime.models.getProviders().length,
+        modelCount: piRuntime.models.getModels().length,
         streaming: true,
         multimodal: true,
         webSearch: true,
@@ -1070,6 +1086,137 @@ export function createGatewayServer({
       }
     }
 
+    // ========================================================================
+    // Pi-AI Channel B Management Endpoints (`/_gw/*`)
+    // ========================================================================
+    if (url.pathname.startsWith("/_gw/")) {
+      try {
+        if (req.method === "GET" && url.pathname === "/_gw/catalog") {
+          const providerFilter = url.searchParams.get("provider") || null;
+          const onlyAvailable = url.searchParams.get("onlyAvailable") === "true";
+          const snap = await piRuntime.getCatalogSnapshot({ providerFilter, onlyAvailable });
+          sendJson(res, 200, snap);
+          return;
+        }
+
+        if (req.method === "GET" && url.pathname === "/_gw/models-config") {
+          sendJson(res, 200, piRuntime.getModelsConfig());
+          return;
+        }
+
+        if (req.method === "PUT" && url.pathname === "/_gw/models-config") {
+          const body = await parseJsonBody(req);
+          const payload = typeof body.rawText === "string" ? body.rawText : (body.config || body);
+          const out = piRuntime.setModelsConfig(payload);
+          sendJson(res, 200, out);
+          return;
+        }
+
+        const provCfgMatch = /^\/_gw\/models-config\/provider\/([^/]+)$/.exec(url.pathname);
+        if (provCfgMatch) {
+          const provId = decodeURIComponent(provCfgMatch[1]);
+          if (req.method === "PUT") {
+            const body = await parseJsonBody(req);
+            const out = piRuntime.setProviderConfig(provId, body.entry || body);
+            sendJson(res, 200, out);
+            return;
+          }
+          if (req.method === "DELETE") {
+            const out = piRuntime.removeProviderConfig(provId);
+            sendJson(res, 200, out);
+            return;
+          }
+        }
+
+        if (req.method === "POST" && url.pathname === "/_gw/auth/api-key") {
+          const body = await parseJsonBody(req);
+          const out = await piRuntime.setApiKey(body.providerId, body.apiKey);
+          sendJson(res, 200, out);
+          return;
+        }
+
+        const authDeleteMatch = /^\/_gw\/auth\/([^/]+)$/.exec(url.pathname);
+        if (req.method === "DELETE" && authDeleteMatch) {
+          const provId = decodeURIComponent(authDeleteMatch[1]);
+          const out = await piRuntime.logout(provId);
+          sendJson(res, 200, out);
+          return;
+        }
+
+        if (req.method === "POST" && url.pathname === "/_gw/auth/oauth/start") {
+          const body = await parseJsonBody(req);
+          const out = piRuntime.startOAuthLogin(body.providerId);
+          sendJson(res, 200, out);
+          return;
+        }
+
+        const oauthStatusMatch = /^\/_gw\/auth\/oauth\/status\/([^/]+)$/.exec(url.pathname);
+        if (req.method === "GET" && oauthStatusMatch) {
+          const status = piRuntime.getOAuthStatus(decodeURIComponent(oauthStatusMatch[1]));
+          if (!status) {
+            sendJson(res, 404, { error: { message: "OAuth session not found" } });
+            return;
+          }
+          sendJson(res, 200, status);
+          return;
+        }
+
+        const oauthPromptMatch = /^\/_gw\/auth\/oauth\/prompt\/([^/]+)$/.exec(url.pathname);
+        if (req.method === "POST" && oauthPromptMatch) {
+          const body = await parseJsonBody(req);
+          const out = piRuntime.submitOAuthPrompt(decodeURIComponent(oauthPromptMatch[1]), body.value ?? "");
+          sendJson(res, 200, out);
+          return;
+        }
+
+        const oauthCancelMatch = /^\/_gw\/auth\/oauth\/cancel\/([^/]+)$/.exec(url.pathname);
+        if (req.method === "POST" && oauthCancelMatch) {
+          const out = piRuntime.cancelOAuth(decodeURIComponent(oauthCancelMatch[1]));
+          sendJson(res, 200, out);
+          return;
+        }
+
+        if (req.method === "POST" && url.pathname === "/_gw/probe") {
+          const body = await parseJsonBody(req);
+          const out = await piRuntime.probeProvider(body);
+          sendJson(res, 200, out);
+          return;
+        }
+
+        if (req.method === "POST" && url.pathname === "/_gw/match-catalog") {
+          const body = await parseJsonBody(req);
+          const out = piRuntime.matchCatalog(body);
+          sendJson(res, 200, out);
+          return;
+        }
+
+        if (req.method === "GET" && url.pathname === "/_gw/prefs") {
+          sendJson(res, 200, piRuntime.getPrefs());
+          return;
+        }
+
+        if (req.method === "PUT" && url.pathname === "/_gw/prefs") {
+          const body = await parseJsonBody(req);
+          sendJson(res, 200, piRuntime.updatePrefs(body));
+          return;
+        }
+
+        if (req.method === "POST" && url.pathname === "/_gw/reload") {
+          piRuntime.reload();
+          sendJson(res, 200, { ok: true, error: piRuntime._configError });
+          return;
+        }
+
+        sendJson(res, 404, { error: { message: `Unknown gateway route: ${url.pathname}` } });
+      } catch (err) {
+        sendJson(res, 400, { error: { message: err?.message || String(err) } });
+      }
+      return;
+    }
+
+    // ========================================================================
+    // Codex Responses API Loopback Bridge (`/p/<providerId>/v1/responses`)
+    // ========================================================================
     const providerRoute = /^\/p\/([^/]+)\/v1\/(responses|models)$/.exec(url.pathname);
     const rootRoute = /^\/v1\/(responses|models)$/.exec(url.pathname);
     const route = providerRoute
@@ -1083,11 +1230,12 @@ export function createGatewayServer({
       return;
     }
 
-    const allProviders = resolveProviders();
     if (req.method === "GET" && route.endpoint === "models") {
-      const selected = route.providerId ? [allProviders[route.providerId]].filter(Boolean) : Object.values(allProviders);
-      const list = selected.flatMap((p) => (p.models || []).map((m) => ({ id: m.id, object: "model" })));
-      sendJson(res, 200, { object: "list", data: list });
+      const piList = route.providerId
+        ? piRuntime.models.getModels(route.providerId)
+        : piRuntime.models.getModels();
+      const data = piList.map((m) => ({ id: m.id, object: "model", owned_by: m.provider }));
+      sendJson(res, 200, { object: "list", data });
       return;
     }
 
@@ -1100,19 +1248,67 @@ export function createGatewayServer({
         return;
       }
 
-      const providerId = route.providerId || body.provider || Object.keys(allProviders)[0];
-      const provider = providerId ? allProviders[providerId] : null;
-      if (!provider || !provider.baseUrl) {
+      const legacyProviders = resolveLegacyProviders();
+      const providerId = route.providerId || body.provider || Object.keys(legacyProviders)[0];
+      const piProvider = providerId ? piRuntime.models.getProvider(providerId) : null;
+      const legacyProvider = providerId ? legacyProviders[providerId] : null;
+
+      if (!piProvider && (!legacyProvider || !legacyProvider.baseUrl)) {
         sendJson(res, 400, {
           error: {
             message: providerId
-              ? `Channel B provider "${providerId}" not configured or missing baseUrl`
+              ? `Channel B provider "${providerId}" not configured`
               : "No Channel B provider configured",
           },
         });
         return;
       }
 
+      const stream = body.stream !== false;
+
+      // Primary path: Real `@earendil-works/pi-ai@1.10.0` runtime (ALL 44 built-in + custom + OAuth providers).
+      // Legacy direct translator is used only when inline test providers explicitly bypass PiRuntime.
+      const usePiAiEngine = Boolean(piProvider) && !providers;
+
+      if (usePiAiEngine) {
+        const abortController = new AbortController();
+        req.on("close", () => {
+          if (!res.writableEnded) abortController.abort();
+        });
+        const responseId = `resp_${randomUUID().replace(/-/g, "").slice(0, 20)}`;
+        const toolCatalog = buildToolCatalog(body);
+        const emitter = new ResponsesSseEmitter(res, {
+          responseId,
+          model: body.model,
+          toolCatalog,
+          reasoningCache,
+        });
+        try {
+          await piRuntime.executeResponsesRequest({
+            providerId,
+            body,
+            emitter,
+            stream,
+            res,
+            signal: abortController.signal,
+            reasoningCache,
+            webSearchExecutor,
+            webOpenExecutor,
+            maxWebHops: MAX_WEB_HOPS,
+          });
+        } catch (err) {
+          console.error(`[gateway] Pi-AI stream error (${providerId}/${body.model}):`, err);
+          if (!res.headersSent) {
+            sendJson(res, 502, { error: { message: err?.message || "Pi-AI upstream error" } });
+          } else {
+            emitter.fail(err?.message || "Pi-AI upstream error");
+          }
+        }
+        return;
+      }
+
+      // Direct translator path (preserves full compatibility with unit tests & custom overrides)
+      const provider = legacyProvider;
       const modelOverride = (provider.models || []).find((m) => m.id === body.model);
       const effectiveProvider = {
         ...provider,
@@ -1122,7 +1318,6 @@ export function createGatewayServer({
         compat: { ...(provider.compat || {}), ...(modelOverride?.compat || {}) },
       };
 
-      const stream = body.stream !== false;
       try {
         switch (effectiveProvider.api) {
           case "openai-responses":
@@ -1179,6 +1374,7 @@ export function createGatewayServer({
 
   return {
     server,
+    piRuntime,
     start() {
       return new Promise((resolve, reject) => {
         server.once("error", reject);
@@ -1198,6 +1394,6 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const port = Number(process.env.CODEX_GATEWAY_PORT || 0);
   const gw = createGatewayServer({ port });
   gw.start().then(({ host, port: bound }) => {
-    console.log(JSON.stringify({ ready: true, host, port: bound }));
+    console.log(JSON.stringify({ ready: true, host, port: bound, piAiVersion: "1.10.0" }));
   });
 }

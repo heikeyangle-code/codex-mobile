@@ -37,11 +37,17 @@ object CodexConfigBootstrapper {
     fun bootstrapContent(existing: String): String {
         var content = existing.replace("\r\n", "\n")
 
-        // Migrate retired approval_policy = "untrusted" -> "on-request" in root table.
+        // Migrate retired approval_policy values ("untrusted", "on-failure") -> "on-request" in root table.
         content = replaceRootStringIfMatching(
             content = content,
             key = "approval_policy",
             oldValue = "untrusted",
+            newValue = "on-request",
+        )
+        content = replaceRootStringIfMatching(
+            content = content,
+            key = "approval_policy",
+            oldValue = "on-failure",
             newValue = "on-request",
         )
 
@@ -51,6 +57,11 @@ object CodexConfigBootstrapper {
         if (!hasRootKey(content, "approval_policy")) {
             content = upsertRootKey(content, "approval_policy", "\"on-request\"")
         }
+        // Rootless Android containers (TAWCROOT/PRoot/Termux) do not support Linux user-namespace
+        // bwrap/landlock sandboxing; default to danger-full-access unless explicitly overridden.
+        if (!hasRootKey(content, "sandbox_mode")) {
+            content = upsertRootKey(content, "sandbox_mode", "\"danger-full-access\"")
+        }
         // Upstream codex rust-v0.177.4 enables features.code_mode_host by default, which
         // emits a noisy warning when codex-code-mode-host is not shipped alongside codex.
         if (!hasTableKey(content, "features", "code_mode_host")) {
@@ -58,6 +69,9 @@ object CodexConfigBootstrapper {
         }
         if (!hasTableKey(content, "features", "code_mode")) {
             content = upsertTableKey(content, "features", "code_mode", "false")
+        }
+        if (!hasTableKey(content, "features", "use_linux_sandbox_bwrap")) {
+            content = upsertTableKey(content, "features", "use_linux_sandbox_bwrap", "false")
         }
         return if (content.endsWith("\n")) content else "$content\n"
     }

@@ -7,6 +7,7 @@ import androidx.browser.customtabs.CustomTabsIntent
 import app.codex.core.i18n.tr
 import app.codex.models.ChannelBCatalog
 import app.codex.models.ChannelBEndpointProber
+import app.codex.models.ChannelBGatewayClient
 import app.codex.models.ChannelBProviderForm
 import app.codex.models.ChannelBRepository
 import app.codex.protocol.Account
@@ -24,6 +25,7 @@ import app.codex.protocol.WorkspaceMessage
 import app.codex.runtime.CodexAppServerHost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -38,9 +40,10 @@ import kotlinx.serialization.json.JsonPrimitive
  *  - Channel A (Codex Native, zero Node.js): official account/OAuth/DeviceCode/APIKey,
  *    multi-session/workspace switching, rate limits & reset credits, lifetime token usage,
  *    security/workspace notices, native model/list & modelProvider/..., and config/value/write.
- *  - Channel B (Extended Providers, lazy on-demand): lossless provider form, live /models
- *    endpoint probe, 4-tier silent catalog auto-enrichment, isolated storage, and
- *    automatic ~/.codex/config.toml + loopback SSE gateway hot-sync.
+ *  - Channel B (`@earendil-works/pi-ai@1.10.0`, lazy on-demand): all 44 built-in providers &
+ *    1,689 models, OAuth subscriptions & web logins, API keys, custom `models.json` forms,
+ *    live `/models` probe, scoped models, per-model thinking levels, cache retention, and
+ *    automatic `~/.codex/config.toml` + loopback `/v1/responses` gateway hot-sync.
  */
 class CodexModelsController {
 
@@ -72,6 +75,11 @@ class CodexModelsController {
         val activeProviderId: String = "openai",
         val deviceCode: DeviceCodePrompt? = null,
         val channelBProviders: List<ChannelBProviderForm> = emptyList(),
+        val piCatalog: ChannelBGatewayClient.PiCatalogSnapshot? = null,
+        val piCatalogLoading: Boolean = false,
+        val piCatalogError: String? = null,
+        val piOAuthSession: ChannelBGatewayClient.PiOAuthSession? = null,
+        val piPrefs: ChannelBGatewayClient.PiPrefsSnapshot = ChannelBGatewayClient.PiPrefsSnapshot(),
         val probing: Boolean = false,
         val probeResults: List<ChannelBCatalog.ProbedModel>? = null,
         val probeEndpoint: String? = null,
@@ -79,17 +87,22 @@ class CodexModelsController {
         val errorMessage: String? = null,
     )
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    internal var oauthPollJob: Job? = null
 
-    private val _state = MutableStateFlow(ModelsUiState())
+    internal val _state = MutableStateFlow(ModelsUiState())
     val state: StateFlow<ModelsUiState> = _state.asStateFlow()
+
+    internal inline fun updateState(transform: (ModelsUiState) -> ModelsUiState) {
+        _state.value = transform(_state.value)
+    }
 
     fun selectTab(tab: ChannelTab) {
         _state.value = _state.value.copy(selectedTab = tab, errorMessage = null)
     }
 
     fun clearBanner() {
-        _state.value = _state.value.copy(statusBanner = null, errorMessage = null)
+        _state.value = _state.value.copy(statusBanner = null, errorMessage = null, piCatalogError = null)
     }
 
     fun clearProbeResults() {
@@ -101,11 +114,14 @@ class CodexModelsController {
         _state.value = _state.value.copy(loading = true, errorMessage = null)
         scope.launch {
             val cbList = runCatching { ChannelBRepository.load(app) }.getOrDefault(emptyList())
+            val livePiCatalog = ChannelBRepository.refreshCatalogIfRunning(app)
             val client = CodexAppServerHost.shared.client
             if (client == null) {
                 _state.value = _state.value.copy(
                     loading = false,
                     channelBProviders = cbList,
+                    piCatalog = livePiCatalog ?: _state.value.piCatalog,
+                    piPrefs = livePiCatalog?.prefs ?: _state.value.piPrefs,
                 )
                 return@launch
             }
@@ -157,6 +173,8 @@ class CodexModelsController {
                     activeModelId = cfgModel,
                     activeProviderId = cfgProvider,
                     channelBProviders = cbList,
+                    piCatalog = livePiCatalog ?: _state.value.piCatalog,
+                    piPrefs = livePiCatalog?.prefs ?: _state.value.piPrefs,
                 )
             }
         }
@@ -363,11 +381,14 @@ class CodexModelsController {
         scope.launch {
             ChannelBRepository.saveProvider(app, form, originalId).onSuccess { saved ->
                 val list = ChannelBRepository.providers.value
+                val snap = ChannelBRepository.catalog.value
                 _state.value = _state.value.copy(
                     channelBProviders = list,
+                    piCatalog = snap ?: _state.value.piCatalog,
+                    piPrefs = snap?.prefs ?: _state.value.piPrefs,
                     statusBanner = tr(
-                        "供应商「${saved.name.ifBlank { saved.id }}」已保存并同步至 config.toml。",
-                        "Provider \"${saved.name.ifBlank { saved.id }}\" saved and synced to config.toml.",
+                        "供应商「${saved.name.ifBlank { saved.id }}」已保存并同步至 models.json。",
+                        "Provider \"${saved.name.ifBlank { saved.id }}\" saved and synced to models.json.",
                     ),
                     errorMessage = null,
                 )
@@ -382,8 +403,11 @@ class CodexModelsController {
         val app = context.applicationContext
         scope.launch {
             ChannelBRepository.deleteProvider(app, providerId)
+            val snap = ChannelBRepository.catalog.value
             _state.value = _state.value.copy(
                 channelBProviders = ChannelBRepository.providers.value,
+                piCatalog = snap ?: _state.value.piCatalog,
+                piPrefs = snap?.prefs ?: _state.value.piPrefs,
                 statusBanner = tr("已删除扩展供应商 $providerId。", "Removed extended provider $providerId."),
             )
         }

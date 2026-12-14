@@ -108,6 +108,8 @@ fun CodexModelsScreen(
     var showAllProviders by remember { mutableStateOf(false) }
 
     var showUnifiedPicker by remember { mutableStateOf(false) }
+    var showScopedSheet by remember { mutableStateOf(false) }
+    var showThinkingSheet by remember { mutableStateOf(false) }
     var openProviderId by remember { mutableStateOf<String?>(null) }
     var formRequest by remember { mutableStateOf<ProviderFormRequest?>(null) }
     var showJsonSheet by remember { mutableStateOf(false) }
@@ -117,12 +119,26 @@ fun CodexModelsScreen(
         controller.refresh(context)
     }
 
-    val allProviderFacts = remember(ui.channelBProviders, ui.activeProviderId) {
+    // Lazily boot the Pi-AI gateway ONLY when the user navigates to Channel B (keeps Channel A zero Node.js at boot!)
+    LaunchedEffect(ui.selectedTab) {
+        if (ui.selectedTab == CodexModelsController.ChannelTab.ExtendedB && ui.piCatalog == null && !ui.piCatalogLoading) {
+            controller.loadPiCatalog(context, forceStartGateway = true)
+        }
+    }
+
+    val allProviderFacts = remember(ui.channelBProviders, ui.piCatalog, ui.activeProviderId) {
         buildProviderFactsList(
             configuredForms = ui.channelBProviders,
             activeCodexProviderId = ui.activeProviderId,
             codexIdFor = ChannelBRepository::codexProviderIdFor,
+            piProviders = ui.piCatalog?.providers.orEmpty(),
         )
+    }
+    val providerNameMap = remember(allProviderFacts) {
+        allProviderFacts.associate { it.id.lowercase() to it.title }
+    }
+    val providerFormMap = remember(ui.channelBProviders) {
+        ui.channelBProviders.associateBy { it.id.lowercase() }
     }
     val unifiedProviders = remember(allProviderFacts, providerQuery, providerFilter, showAllProviders) {
         buildUnifiedProviders(
@@ -132,24 +148,43 @@ fun CodexModelsScreen(
             expanded = showAllProviders,
         )
     }
-    val allSelectableModels = remember(ui.nativeModels, ui.channelBProviders) {
+    val allSelectableModels = remember(ui.nativeModels, ui.channelBProviders, ui.piCatalog, providerNameMap, providerFormMap) {
+        val seen = HashSet<String>()
         buildList {
             ui.nativeModels.forEach { m ->
-                add(
-                    ModelFacts(
-                        providerId = "openai",
-                        providerName = tr("OpenAI · Codex 原生", "OpenAI · Codex Native"),
-                        id = m.model,
-                        name = m.displayName.ifBlank { m.model },
-                        reasoning = m.supportedReasoningEfforts.isNotEmpty(),
-                        images = m.inputModalities.any { it.equals("image", ignoreCase = true) },
-                        contextWindow = null,
-                        isNativeChannelA = true,
-                    ),
-                )
+                val key = "openai/${m.model}".lowercase()
+                if (seen.add(key)) {
+                    add(
+                        ModelFacts(
+                            providerId = "openai",
+                            providerName = tr("OpenAI · Codex 原生", "OpenAI · Codex Native"),
+                            id = m.model,
+                            name = m.displayName.ifBlank { m.model },
+                            reasoning = m.supportedReasoningEfforts.isNotEmpty(),
+                            images = m.inputModalities.any { it.equals("image", ignoreCase = true) },
+                            contextWindow = null,
+                            isNativeChannelA = true,
+                            supportedThinkingLevels = m.supportedReasoningEfforts.map { it.reasoningEffort.name.lowercase() },
+                        ),
+                    )
+                }
+            }
+            ui.piCatalog?.models?.filter { it.available }?.forEach { pm ->
+                val key = "${pm.provider}/${pm.id}".lowercase()
+                if (seen.add(key)) {
+                    add(
+                        pm.toModelFacts(
+                            providerDisplayName = providerNameMap[pm.provider.lowercase()] ?: pm.provider,
+                            form = providerFormMap[pm.provider.lowercase()],
+                        ),
+                    )
+                }
             }
             ui.channelBProviders.forEach { prov ->
-                prov.models.forEach { m -> add(m.toModelFacts(prov)) }
+                prov.models.forEach { m ->
+                    val key = "${prov.id}/${m.id}".lowercase()
+                    if (seen.add(key)) add(m.toModelFacts(prov))
+                }
             }
         }
     }
@@ -160,17 +195,33 @@ fun CodexModelsScreen(
                 else ChannelBRepository.codexProviderIdFor(m.providerId).equals(ui.activeProviderId, ignoreCase = true))
         } ?: allSelectableModels.firstOrNull { it.id == ui.activeModelId }
     }
-    val activeSupportedEfforts = remember(ui.nativeModels, ui.activeModelId) {
+    val activeSupportedEfforts = remember(ui.nativeModels, activeModelFact, ui.activeModelId) {
         val native = ui.nativeModels.firstOrNull { it.model == ui.activeModelId }
-        val list = native?.supportedReasoningEfforts?.map { it.reasoningEffort }.orEmpty()
-        list.ifEmpty {
-            listOf(
-                ReasoningEffort.None,
-                ReasoningEffort.Low,
-                ReasoningEffort.Medium,
-                ReasoningEffort.High,
-                ReasoningEffort.XHigh,
-            )
+        val nativeList = native?.supportedReasoningEfforts?.map { it.reasoningEffort }.orEmpty()
+        if (nativeList.isNotEmpty()) {
+            nativeList
+        } else {
+            val piLevels = activeModelFact?.supportedThinkingLevels.orEmpty().mapNotNull { lvl ->
+                when (lvl.lowercase()) {
+                    "off", "none" -> ReasoningEffort.None
+                    "minimal" -> ReasoningEffort.Minimal
+                    "low" -> ReasoningEffort.Low
+                    "medium" -> ReasoningEffort.Medium
+                    "high" -> ReasoningEffort.High
+                    "xhigh" -> ReasoningEffort.XHigh
+                    "max" -> ReasoningEffort.Max
+                    else -> null
+                }
+            }.distinct()
+            piLevels.ifEmpty {
+                listOf(
+                    ReasoningEffort.None,
+                    ReasoningEffort.Low,
+                    ReasoningEffort.Medium,
+                    ReasoningEffort.High,
+                    ReasoningEffort.XHigh,
+                )
+            }
         }
     }
 
@@ -179,7 +230,7 @@ fun CodexModelsScreen(
             .fillMaxSize()
             .background(p.bg),
     ) {
-        // Clean segmented Native / Custom Providers bar + refresh button
+        // Clean segmented Native / Pi-AI Providers bar + refresh button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -190,7 +241,7 @@ fun CodexModelsScreen(
             CodexSegmentedTrack(
                 options = listOf(
                     tr("Codex 原生", "Codex Native"),
-                    tr("扩展供应商", "Custom Providers"),
+                    tr("Pi-AI 供应商", "Pi-AI Providers"),
                 ),
                 selectedIndex = if (ui.selectedTab == CodexModelsController.ChannelTab.NativeA) 0 else 1,
                 onSelect = { idx ->
@@ -207,14 +258,19 @@ fun CodexModelsScreen(
                     .clip(RoundedCornerShape(10.dp))
                     .background(p.surfaceWell)
                     .border(0.5.dp, p.border, RoundedCornerShape(10.dp))
-                    .clickable { controller.refresh(context) },
+                    .clickable {
+                        controller.refresh(context)
+                        if (ui.selectedTab == CodexModelsController.ChannelTab.ExtendedB) {
+                            controller.loadPiCatalog(context, forceStartGateway = true)
+                        }
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(Lucide.RefreshCw, tr("刷新", "Refresh"), tint = p.inkSecondary, modifier = Modifier.size(16.dp))
             }
         }
 
-        if (ui.loading) {
+        if (ui.loading || ui.piCatalogLoading) {
             LinearProgressIndicator(
                 modifier = Modifier.fillMaxWidth().height(2.dp),
                 color = p.accent,
@@ -234,6 +290,18 @@ fun CodexModelsScreen(
                         text = err,
                         tone = p.danger,
                         icon = Lucide.X,
+                        onDismiss = { controller.clearBanner() },
+                        modifier = Modifier.padding(horizontal = ModelsPageHorizontal),
+                    )
+                }
+            }
+            ui.piCatalogError?.let { err ->
+                item(key = "pi_err") {
+                    FormBanner(
+                        text = err,
+                        tone = p.warning,
+                        icon = Lucide.ShieldAlert,
+                        title = tr("Pi-AI 网关目录提示", "Pi-AI Catalog Notice"),
                         onDismiss = { controller.clearBanner() },
                         modifier = Modifier.padding(horizontal = ModelsPageHorizontal),
                     )
@@ -406,20 +474,32 @@ fun CodexModelsScreen(
                     }
                 }
             } else {
-                // ---- CHANNEL B: FULL ROUTE B UNIFIED PROVIDERS EXPERIENCE ----
+                // ---- CHANNEL B: FULL @earendil-works/pi-ai@1.10.0 UNIFIED PROVIDERS ----
                 item(key = "ch_b_header") {
                     Column(
                         modifier = Modifier.padding(top = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        val totalPiModels = ui.piCatalog?.models?.size ?: 0
                         ModelsSectionLabel(
                             text = if (unifiedProviders.counts.connected > 0) {
                                 tr(
-                                    "扩展供应商（已配置 ${unifiedProviders.counts.connected} / ${unifiedProviders.counts.all}）",
-                                    "Extended Providers (${unifiedProviders.counts.connected}/${unifiedProviders.counts.all} configured)",
+                                    "Pi-AI 供应商（已连接 ${unifiedProviders.counts.connected} / ${unifiedProviders.counts.all}）",
+                                    "Pi-AI Providers (${unifiedProviders.counts.connected}/${unifiedProviders.counts.all} connected)",
                                 )
                             } else {
-                                tr("扩展供应商（${unifiedProviders.counts.all}）", "Extended Providers (${unifiedProviders.counts.all})")
+                                tr("Pi-AI 供应商（${unifiedProviders.counts.all}）", "Pi-AI Providers (${unifiedProviders.counts.all})")
+                            },
+                            subtitle = if (totalPiModels > 0) {
+                                tr(
+                                    "Pi-AI v${ui.piCatalog?.piAiVersion ?: "1.10.0"} · 共内置 $totalPiModels 个模型，全部完整兼容 Codex 工具链",
+                                    "Pi-AI v${ui.piCatalog?.piAiVersion ?: "1.10.0"} · $totalPiModels models with full Codex tool support",
+                                )
+                            } else {
+                                tr(
+                                    "正在按需启动本地 Pi-AI 网关加载全部 44 家官方供应商…",
+                                    "Starting loopback Pi-AI gateway to load all 44 built-in providers…",
+                                )
                             },
                             trailing = {
                                 FormActionChip(
@@ -439,7 +519,7 @@ fun CodexModelsScreen(
                         CodexSearchField(
                             value = providerQuery,
                             onValueChange = { providerQuery = it },
-                            placeholder = tr("搜索供应商（Anthropic、DeepSeek、OpenRouter、Gemini…）", "Search providers (Anthropic, DeepSeek, OpenRouter, Gemini…)"),
+                            placeholder = tr("搜索 44 家供应商（Anthropic、Copilot、OpenRouter、Gemini…）", "Search 44 providers (Anthropic, Copilot, OpenRouter, Gemini…)"),
                             modifier = Modifier.padding(horizontal = ModelsPageHorizontal),
                         )
                         Row(
@@ -502,9 +582,9 @@ fun CodexModelsScreen(
                                 ) {
                                     Text(
                                         text = if (showAllProviders) {
-                                            tr("收起更多预设供应商", "Show fewer presets")
+                                            tr("收起更多供应商", "Show fewer providers")
                                         } else {
-                                            tr("展开其余 ${unifiedProviders.hiddenCount} 个供应商", "Show ${unifiedProviders.hiddenCount} more providers")
+                                            tr("展开其余 ${unifiedProviders.hiddenCount} 家供应商", "Show ${unifiedProviders.hiddenCount} more providers")
                                         },
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                                         color = p.accent,
@@ -515,7 +595,7 @@ fun CodexModelsScreen(
                             ModelsDivider()
                             ActionRow(
                                 title = tr("添加自定义供应商 / 代理端点", "Add Custom Provider / Proxy"),
-                                detail = tr("接入任意 OpenAI / Anthropic / Gemini / Responses 兼容接口，支持完整 compat 与 /models 探测", "Connect any OpenAI/Anthropic/Gemini/Responses endpoint with full compat & /models probe"),
+                                detail = tr("接入任意 OpenAI / Anthropic / Gemini / Bedrock / Responses 兼容接口，支持完整 compat 与 /models 探测", "Connect any OpenAI/Anthropic/Gemini/Bedrock/Responses endpoint with full compat & /models probe"),
                                 icon = Lucide.Plus,
                                 onClick = {
                                     formRequest = ProviderFormRequest(
@@ -532,6 +612,83 @@ fun CodexModelsScreen(
                                 icon = Lucide.FileCode2,
                                 onClick = { showJsonSheet = true },
                             )
+                        }
+                    }
+                }
+
+                // Advanced Model Behavior Card (1:1 from pi-android: Scoped Models, Per-Model Thinking Levels, Cache Retention)
+                item(key = "ch_b_behavior_hdr") {
+                    ModelsSectionLabel(
+                        text = tr("模型行为与缓存策略", "Model Behavior & Prompt Cache"),
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+                item(key = "ch_b_behavior_card") {
+                    ModelsCard {
+                        Column {
+                            val scopedCount = ui.piPrefs.scopedModels.size
+                            ActionRow(
+                                title = tr("作用域与常用循环模型", "Scoped & Cycling Models"),
+                                detail = if (scopedCount == 0) {
+                                    tr("当前循环全部可用模型；点击挑选常用模型置顶", "Cycling all available models; tap to pin favorites")
+                                } else {
+                                    tr("已选 $scopedCount 个常用模型（将在对话控制台置顶）", "$scopedCount models pinned in chat model console")
+                                },
+                                icon = Lucide.Sparkles,
+                                onClick = { showScopedSheet = true },
+                            )
+                            ModelsDivider(startIndent = 64.dp)
+                            val overrideCount = ui.piPrefs.modelThinkingLevels.size
+                            ActionRow(
+                                title = tr("逐模型默认思考等级", "Per-Model Thinking Levels"),
+                                detail = if (overrideCount == 0) {
+                                    tr("所有模型跟随全局思考等级；点击为单个模型单独设定", "All models follow global effort; tap to override per model")
+                                } else {
+                                    tr("已为 $overrideCount 个推理模型配置专属思考等级", "$overrideCount reasoning model(s) configured with custom effort")
+                                },
+                                icon = Lucide.Zap,
+                                onClick = { showThinkingSheet = true },
+                            )
+                            ModelsDivider(startIndent = ModelsCardPadding)
+                            Column(
+                                modifier = Modifier.padding(ModelsCardPadding),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = tr("提示词缓存保留时长（Prompt Cache Retention）", "Prompt Cache Retention"),
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = p.ink,
+                                )
+                                Text(
+                                    text = tr(
+                                        "用于 Anthropic / OpenAI / Gemini 提示词缓存，降低长上下文重复计费与首字延迟",
+                                        "Controls prompt caching on Anthropic / OpenAI / Gemini to cut cost & TTFT",
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = p.inkMuted,
+                                )
+                                val retIdx = when (ui.piPrefs.cacheRetention.lowercase()) {
+                                    "none", "off" -> 0
+                                    "long" -> 2
+                                    else -> 1
+                                }
+                                CodexSegmentedTrack(
+                                    options = listOf(
+                                        tr("关闭", "Off"),
+                                        tr("短时 5m", "Short 5m"),
+                                        tr("长时 1h", "Long 1h"),
+                                    ),
+                                    selectedIndex = retIdx,
+                                    onSelect = { idx ->
+                                        val next = when (idx) {
+                                            0 -> "none"
+                                            2 -> "long"
+                                            else -> "short"
+                                        }
+                                        controller.setCacheRetention(context, next)
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -555,9 +712,12 @@ fun CodexModelsScreen(
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
                                     text = if (gwState.running) {
-                                        tr("本地 /v1/responses 网关运行中 · 127.0.0.1:${gwState.port}", "Loopback /v1/responses gateway active · 127.0.0.1:${gwState.port}")
+                                        tr(
+                                            "Pi-AI /v1/responses 网关运行中 · 127.0.0.1:${gwState.port}",
+                                            "Pi-AI /v1/responses gateway active · 127.0.0.1:${gwState.port}",
+                                        )
                                     } else {
-                                        tr("本地 /v1/responses 网关按需待命（零常驻占用）", "Loopback /v1/responses gateway on standby (zero idle RAM)")
+                                        tr("Pi-AI /v1/responses 网关按需待命（零常驻占用）", "Pi-AI /v1/responses gateway on standby (zero idle RAM)")
                                     },
                                     style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
                                     color = p.ink,
@@ -566,6 +726,13 @@ fun CodexModelsScreen(
                                     Text(gwErr, style = MaterialTheme.typography.bodySmall, color = p.danger)
                                 }
                             }
+                            if (!gwState.running && !ui.piCatalogLoading) {
+                                FormActionChip(
+                                    label = tr("启动", "Start"),
+                                    accent = true,
+                                    onClick = { controller.loadPiCatalog(context, forceStartGateway = true) },
+                                )
+                            }
                         }
                     }
                 }
@@ -573,7 +740,7 @@ fun CodexModelsScreen(
         }
     }
 
-    // Unified cross-channel model picker
+    // Unified cross-channel model picker (Channel A + ALL available connected Channel B Pi-AI models!)
     if (showUnifiedPicker) {
         CodexUnifiedModelPickerSheet(
             models = allSelectableModels,
@@ -585,32 +752,65 @@ fun CodexModelsScreen(
                 if (picked.isNativeChannelA) {
                     controller.selectNativeModel(context, picked.id, "openai")
                 } else {
-                    picked.channelBProvider?.let { prov ->
-                        controller.activateChannelBModel(context, prov, picked.id)
-                    }
+                    controller.activatePiModel(context, picked.providerId, picked.providerName, picked.id)
                 }
             },
         )
     }
 
-    // Provider Connect & Detail Sheet
+    // Scoped & Cycling Models Sheet
+    if (showScopedSheet) {
+        CodexScopedModelsSheet(
+            models = allSelectableModels,
+            initialScoped = ui.piPrefs.scopedModels,
+            onDismiss = { showScopedSheet = false },
+            onSave = { keys -> controller.updateScopedModels(context, keys) },
+        )
+    }
+
+    // Per-Model Thinking Levels Sheet
+    if (showThinkingSheet) {
+        CodexModelThinkingLevelsSheet(
+            models = allSelectableModels,
+            overrides = ui.piPrefs.modelThinkingLevels,
+            defaultLevel = chatUi.effort.name.lowercase(),
+            onDismiss = { showThinkingSheet = false },
+            onSetLevel = { key, level -> controller.setModelThinkingLevel(context, key, level) },
+        )
+    }
+
+    // Provider Connect & Detail Sheet (full Pi-AI OAuth + API key + custom endpoint + models catalog)
     openProviderId?.let { pid ->
         val facts = allProviderFacts.firstOrNull { it.id == pid }
         if (facts != null) {
+            val providerPiModels = remember(ui.piCatalog, pid) {
+                ui.piCatalog?.models?.filter { it.provider.equals(pid, ignoreCase = true) }.orEmpty()
+            }
             CodexProviderDetailSheet(
                 facts = facts,
+                piModelsForProvider = providerPiModels,
+                oauthSession = ui.piOAuthSession,
                 activeCodexProviderId = ui.activeProviderId,
                 activeModelId = ui.activeModelId,
                 codexIdFor = ChannelBRepository::codexProviderIdFor,
                 onDismiss = { openProviderId = null },
+                onStartOAuth = { id -> controller.startPiOAuth(context, id) },
+                onSubmitOAuthPrompt = { value -> controller.submitPiOAuthPrompt(value) },
+                onCancelOAuth = { controller.cancelPiOAuth() },
+                onOpenUrl = { url -> controller.openUrlInCustomTab(context, url) },
+                onSavePiApiKey = { id, key, cb -> controller.savePiApiKey(context, id, key, cb) },
+                onLogoutPiProvider = { id, cb -> controller.logoutPiProvider(context, id, cb) },
                 onSaveForm = { form, origId ->
                     controller.saveChannelBProvider(context, form, origId)
                 },
                 onDeleteProvider = { id ->
                     controller.deleteChannelBProvider(context, id)
                 },
-                onActivateModel = { prov, modelId ->
-                    controller.activateChannelBModel(context, prov, modelId)
+                onActivatePiModel = { provId, provName, modelId ->
+                    controller.activatePiModel(context, provId, provName, modelId)
+                },
+                onSaveAndActivateFormModel = { form, origId, modelId ->
+                    controller.saveAndActivateChannelBModel(context, form, origId, modelId)
                 },
                 onEditFullForm = { form, isNew ->
                     openProviderId = null
@@ -650,7 +850,10 @@ fun CodexModelsScreen(
     if (showJsonSheet) {
         CodexModelsJsonSheet(
             onDismiss = { showJsonSheet = false },
-            onImported = { controller.refresh(context) },
+            onImported = {
+                controller.refresh(context)
+                if (gwState.running) controller.loadPiCatalog(context, forceStartGateway = false)
+            },
         )
     }
 

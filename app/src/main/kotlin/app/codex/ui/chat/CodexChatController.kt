@@ -254,6 +254,14 @@ class CodexChatController {
         }
     }
 
+    private fun isRemoteHost(): Boolean =
+        (CodexAppServerHost.shared.status.value as? CodexAppServerHost.HostStatus.Connected)?.isRemote == true
+
+    private fun effectiveEffortForProvider(cfg: ChatUiState, providerId: String?): ReasoningEffort {
+        val isChannelB = providerId?.startsWith("cb_", ignoreCase = true) == true
+        return if (isChannelB && cfg.persistentMode) cfg.effort else cfg.effectiveEffort
+    }
+
     fun startNewThread(
         context: Context,
         cwdOverride: String? = null,
@@ -267,6 +275,7 @@ class CodexChatController {
             }
             val cfg = _ui.value
             val cur = session.value
+            val remote = isRemoteHost()
             runCatching {
                 client.threads.start(
                     ThreadStartParams(
@@ -276,6 +285,7 @@ class CodexChatController {
                         projectId = projectIdOverride,
                         approvalPolicy = cfg.approvalPolicy,
                         approvalsReviewer = cfg.approvalsReviewer,
+                        sandbox = if (remote) null else "danger-full-access",
                         serviceTier = cfg.serviceTier,
                     ),
                 )
@@ -368,6 +378,7 @@ class CodexChatController {
                 _ui.update { it.copy(errorMessage = err.message) }
                 return@launch
             }
+            val remote = isRemoteHost()
             val currentSession = session.value
             val threadId = currentSession.activeThreadId ?: run {
                 val started = runCatching {
@@ -378,6 +389,7 @@ class CodexChatController {
                             cwd = defaultGuestWorkspace(context),
                             approvalPolicy = cfg.approvalPolicy,
                             approvalsReviewer = cfg.approvalsReviewer,
+                            sandbox = if (remote) null else "danger-full-access",
                             serviceTier = cfg.serviceTier,
                         ),
                     )
@@ -449,12 +461,14 @@ class CodexChatController {
                 if (accepted) clearComposerAttachments()
             } else {
                 val activeModel = session.value.activeModel
+                val activeProvider = session.value.activeModelProvider
+                val turnEffort = effectiveEffortForProvider(cfg, activeProvider)
                 val collabMode = if (cfg.planMode && !activeModel.isNullOrBlank()) {
                     CollaborationMode(
                         mode = CollaborationModeKind.Plan,
                         settings = CollaborationModeSettings(
                             model = activeModel,
-                            reasoningEffort = cfg.effectiveEffort,
+                            reasoningEffort = turnEffort,
                         ),
                     )
                 } else {
@@ -468,9 +482,9 @@ class CodexChatController {
                             cwd = session.value.activeCwd ?: defaultGuestWorkspace(context),
                             approvalPolicy = cfg.approvalPolicy,
                             approvalsReviewer = cfg.approvalsReviewer,
-                            sandboxPolicy = SandboxPolicy.ExternalSandbox(NetworkAccess.Enabled),
+                            sandboxPolicy = if (remote) null else SandboxPolicy.ExternalSandbox(NetworkAccess.Enabled),
                             model = activeModel,
-                            effort = cfg.effectiveEffort,
+                            effort = turnEffort,
                             serviceTier = cfg.serviceTier,
                             collaborationMode = collabMode,
                         ),

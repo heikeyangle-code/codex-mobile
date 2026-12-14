@@ -41,22 +41,34 @@ import java.security.SecureRandom
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * Isolated storage, lazy loopback `/v1/responses` SSE gateway lifecycle, and automatic
- * `~/.codex/config.toml` + live `config/batchWrite` hot-synchronizer for Channel B
- * extended providers.
+ * Isolated Channel B (`@earendil-works/pi-ai@1.10.0`) storage, lazy loopback `/v1/responses`
+ * SSE gateway lifecycle, OAuth / API-key credential management, and automatic
+ * `~/.codex/config.toml` + `config/batchWrite` synchronizer.
  *
- * Isolation guarantees:
- *  - Channel B credentials live strictly in `<codexHome>/channel-b/providers.json` (0600)
- *    and NEVER touch Channel A's `auth.json`.
- *  - Zero Node.js process is ever started unless a Channel B non-Responses provider is
- *    actively synced/used.
+ * Isolation & Routing Contracts:
+ *  - ZERO Node.js is ever spawned at boot when Channel A (official Codex native) is active.
+ *  - Channel B credentials & configs live strictly inside `<codexHome>/channel-b/{auth.json,models.json,prefs.json}`
+ *    and NEVER touch Channel A's `<codexHome>/auth.json`.
+ *  - ALL Channel B providers (all 44 built-in Pi-AI providers + OAuth subscriptions + custom `models.json`
+ *    providers) route exclusively through the authenticated loopback Pi-AI gateway
+ *    (`http://127.0.0.1:<port>/p/<providerId>/v1`) so raw third-party API keys are NEVER written
+ *    into `~/.codex/config.toml` and EVERY Codex tool (`function`, `custom`/`apply_patch`, `namespace`,
+ *    `web_search`, reasoning round-trip, multimodal) works uniformly across every provider.
  */
 object ChannelBRepository {
 
     private const val TAG = "ChannelBRepository"
     private const val DIR_NAME = "channel-b"
-    private const val PROVIDERS_FILE = "providers.json"
+    private const val MODELS_FILE = "models.json"
+    private const val LEGACY_PROVIDERS_FILE = "providers.json"
     private const val MANAGED_PREFIX = "cb_"
+    private val GATEWAY_ASSETS = listOf(
+        "package.json",
+        "translator.mjs",
+        "pi-runtime.mjs",
+        "pi-ai.bundle.mjs",
+        "server.mjs",
+    )
 
     data class GatewayState(
         val running: Boolean = false,
@@ -79,8 +91,15 @@ object ChannelBRepository {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
+
     private val _providers = MutableStateFlow<List<ChannelBProviderForm>>(emptyList())
     val providers: StateFlow<List<ChannelBProviderForm>> = _providers.asStateFlow()
+
+    private val _catalog = MutableStateFlow<ChannelBGatewayClient.PiCatalogSnapshot?>(null)
+    val catalog: StateFlow<ChannelBGatewayClient.PiCatalogSnapshot?> = _catalog.asStateFlow()
+
+    private val _prefs = MutableStateFlow(ChannelBGatewayClient.PiPrefsSnapshot())
+    val prefs: StateFlow<ChannelBGatewayClient.PiPrefsSnapshot> = _prefs.asStateFlow()
 
     private val _gatewayState = MutableStateFlow(GatewayState())
     val gatewayState: StateFlow<GatewayState> = _gatewayState.asStateFlow()
@@ -90,28 +109,135 @@ object ChannelBRepository {
     private var gatewayDrainJob: Job? = null
     private val gatewayLogs = CopyOnWriteArrayList<String>()
 
+    fun channelBDir(context: Context): File =
+        File(runtimePaths(context).layout().hostCodexHome, DIR_NAME)
+
     fun configFile(context: Context): File {
-        val paths = runtimePaths(context)
-        val codexHome = paths.layout().hostCodexHome
-        return File(File(codexHome, DIR_NAME), PROVIDERS_FILE)
+        val dir = channelBDir(context)
+        val modern = File(dir, MODELS_FILE)
+        val legacy = File(dir, LEGACY_PROVIDERS_FILE)
+        return if (modern.isFile || !legacy.isFile) modern else legacy
     }
 
     suspend fun load(context: Context): List<ChannelBProviderForm> = withContext(Dispatchers.IO) {
-        val file = configFile(context)
-        if (!file.isFile) {
-            _providers.value = emptyList()
-            return@withContext emptyList()
-        }
-        val list = runCatching {
-            val root = json.parseToJsonElement(file.readText()).jsonObject
-            val provs = root["providers"] as? JsonObject ?: JsonObject(emptyMap())
-            provs.entries.mapNotNull { (id, v) ->
-                val obj = v as? JsonObject ?: return@mapNotNull null
-                ChannelBProviderForm.fromJson(id, obj)
-            }.sortedBy { it.id.lowercase() }
-        }.getOrDefault(emptyList())
+        val list = readRawMap(context).entries.map { (id, obj) ->
+            ChannelBProviderForm.fromJson(id, obj)
+        }.sortedBy { it.id.lowercase() }
         _providers.value = list
         list
+    }
+
+    /**
+     * Lazily boots the local `@earendil-works/pi-ai@1.10.0` gateway (if not already running)
+     * and fetches the live 44-provider / 1,689-model catalog + `auth.json` status + `prefs.json`.
+     */
+    suspend fun ensureGatewayAndCatalog(context: Context): Result<ChannelBGatewayClient.PiCatalogSnapshot> =
+        mutex.withLock {
+            runCatching {
+                val gw = ensureGatewayRunningLocked(context)
+                val port = gw.port ?: error("Gateway port unavailable")
+                val token = gw.token.orEmpty()
+                val snap = ChannelBGatewayClient.fetchCatalog(port, token)
+                _catalog.value = snap
+                _prefs.value = snap.prefs
+                val forms = runCatching {
+                    ChannelBGatewayClient.fetchModelsConfig(port, token).entries.map { (id, obj) ->
+                        ChannelBProviderForm.fromJson(id, obj)
+                    }.sortedBy { it.id.lowercase() }
+                }.getOrElse {
+                    readRawMap(context).entries.map { (id, obj) -> ChannelBProviderForm.fromJson(id, obj) }
+                        .sortedBy { it.id.lowercase() }
+                }
+                _providers.value = forms
+                snap
+            }
+        }
+
+    suspend fun refreshCatalogIfRunning(context: Context): ChannelBGatewayClient.PiCatalogSnapshot? {
+        val gw = _gatewayState.value
+        if (!gw.running || gw.port == null || gatewayProcess?.isAlive != true) return _catalog.value
+        return runCatching {
+            val snap = ChannelBGatewayClient.fetchCatalog(gw.port, gw.token.orEmpty())
+            _catalog.value = snap
+            _prefs.value = snap.prefs
+            snap
+        }.getOrNull()
+    }
+
+    suspend fun saveApiKey(context: Context, providerId: String, apiKey: String): Result<ChannelBGatewayClient.PiCatalogSnapshot> =
+        mutex.withLock {
+            runCatching {
+                val gw = ensureGatewayRunningLocked(context)
+                val port = gw.port ?: error("Gateway port unavailable")
+                val token = gw.token.orEmpty()
+                ChannelBGatewayClient.setApiKey(port, token, providerId.trim(), apiKey.trim())
+                val snap = ChannelBGatewayClient.fetchCatalog(port, token)
+                _catalog.value = snap
+                _prefs.value = snap.prefs
+                snap
+            }
+        }
+
+    suspend fun logoutProvider(context: Context, providerId: String): Result<ChannelBGatewayClient.PiCatalogSnapshot> =
+        mutex.withLock {
+            runCatching {
+                val gw = ensureGatewayRunningLocked(context)
+                val port = gw.port ?: error("Gateway port unavailable")
+                val token = gw.token.orEmpty()
+                ChannelBGatewayClient.logout(port, token, providerId.trim())
+                val snap = ChannelBGatewayClient.fetchCatalog(port, token)
+                _catalog.value = snap
+                _prefs.value = snap.prefs
+                snap
+            }
+        }
+
+    suspend fun startOAuth(context: Context, providerId: String): Result<ChannelBGatewayClient.PiOAuthSession> =
+        mutex.withLock {
+            runCatching {
+                val gw = ensureGatewayRunningLocked(context)
+                ChannelBGatewayClient.startOAuth(gw.port ?: error("Gateway unavailable"), gw.token.orEmpty(), providerId)
+            }
+        }
+
+    suspend fun pollOAuth(loginId: String): Result<ChannelBGatewayClient.PiOAuthSession> = runCatching {
+        val gw = _gatewayState.value
+        val port = gw.port ?: error("Gateway unavailable")
+        ChannelBGatewayClient.getOAuthStatus(port, gw.token.orEmpty(), loginId)
+    }
+
+    suspend fun submitOAuthPrompt(loginId: String, value: String): Result<ChannelBGatewayClient.PiOAuthSession> =
+        runCatching {
+            val gw = _gatewayState.value
+            val port = gw.port ?: error("Gateway unavailable")
+            ChannelBGatewayClient.submitOAuthPrompt(port, gw.token.orEmpty(), loginId, value)
+        }
+
+    suspend fun cancelOAuth(loginId: String): Result<ChannelBGatewayClient.PiOAuthSession> = runCatching {
+        val gw = _gatewayState.value
+        val port = gw.port ?: error("Gateway unavailable")
+        ChannelBGatewayClient.cancelOAuth(port, gw.token.orEmpty(), loginId)
+    }
+
+    suspend fun updatePrefs(
+        context: Context,
+        scopedModels: List<String>? = null,
+        modelThinkingLevels: Map<String, String>? = null,
+        cacheRetention: String? = null,
+    ): Result<ChannelBGatewayClient.PiPrefsSnapshot> = mutex.withLock {
+        runCatching {
+            val gw = ensureGatewayRunningLocked(context)
+            val updated = ChannelBGatewayClient.updatePrefs(
+                port = gw.port ?: error("Gateway unavailable"),
+                token = gw.token.orEmpty(),
+                scopedModels = scopedModels,
+                modelThinkingLevels = modelThinkingLevels,
+                cacheRetention = cacheRetention,
+            )
+            _prefs.value = updated
+            _catalog.value = _catalog.value?.copy(prefs = updated)
+            updated
+        }
     }
 
     suspend fun saveProvider(
@@ -125,94 +251,113 @@ object ChannelBRepository {
         }
         val payloadObj = (serialized as ChannelBProviderForm.SaveResult.Ok).json
         val cleanId = form.id.trim()
-        val updated = withContext(Dispatchers.IO) {
-            val current = readRawMap(context).toMutableMap()
-            if (!originalId.isNullOrBlank() && originalId != cleanId) {
-                current.remove(originalId)
-                removeFromCodexConfig(context, originalId)
+        runCatching {
+            val gw = _gatewayState.value
+            if (gw.running && gw.port != null && gatewayProcess?.isAlive == true) {
+                if (!originalId.isNullOrBlank() && originalId != cleanId) {
+                    runCatching { ChannelBGatewayClient.removeProviderConfig(gw.port, gw.token.orEmpty(), originalId) }
+                    withContext(Dispatchers.IO) { removeFromCodexConfig(context, originalId) }
+                }
+                ChannelBGatewayClient.setProviderConfig(gw.port, gw.token.orEmpty(), cleanId, payloadObj)
+                val snap = ChannelBGatewayClient.fetchCatalog(gw.port, gw.token.orEmpty())
+                _catalog.value = snap
+                _prefs.value = snap.prefs
+                val updated = ChannelBGatewayClient.fetchModelsConfig(gw.port, gw.token.orEmpty()).entries.map { (id, obj) ->
+                    ChannelBProviderForm.fromJson(id, obj)
+                }.sortedBy { it.id.lowercase() }
+                _providers.value = updated
+            } else {
+                val updated = withContext(Dispatchers.IO) {
+                    val current = readRawMap(context).toMutableMap()
+                    if (!originalId.isNullOrBlank() && originalId != cleanId) {
+                        current.remove(originalId)
+                        removeFromCodexConfig(context, originalId)
+                    }
+                    current[cleanId] = payloadObj
+                    writeRawMap(context, current)
+                    current.entries.map { (id, obj) -> ChannelBProviderForm.fromJson(id, obj) }
+                        .sortedBy { it.id.lowercase() }
+                }
+                _providers.value = updated
             }
-            current[cleanId] = payloadObj
-            writeRawMap(context, current)
-            syncProviderToCodexConfig(context, cleanId, form)
-            current.entries.map { (id, obj) ->
-                ChannelBProviderForm.fromJson(id, obj)
-            }.sortedBy { it.id.lowercase() }
+            form.copy(id = cleanId)
         }
-        _providers.value = updated
-        Result.success(form.copy(id = cleanId))
     }
 
     suspend fun deleteProvider(context: Context, providerId: String) = mutex.withLock {
+        val gw = _gatewayState.value
+        if (gw.running && gw.port != null && gatewayProcess?.isAlive == true) {
+            runCatching { ChannelBGatewayClient.removeProviderConfig(gw.port, gw.token.orEmpty(), providerId) }
+            runCatching {
+                val snap = ChannelBGatewayClient.fetchCatalog(gw.port, gw.token.orEmpty())
+                _catalog.value = snap
+                _prefs.value = snap.prefs
+            }
+        }
         val updated = withContext(Dispatchers.IO) {
             val current = readRawMap(context).toMutableMap()
             current.remove(providerId)
             writeRawMap(context, current)
             removeFromCodexConfig(context, providerId)
-            current.entries.map { (id, obj) ->
-                ChannelBProviderForm.fromJson(id, obj)
-            }.sortedBy { it.id.lowercase() }
+            current.entries.map { (id, obj) -> ChannelBProviderForm.fromJson(id, obj) }
+                .sortedBy { it.id.lowercase() }
         }
         _providers.value = updated
-        if (updated.none { ChannelBApiProtocol.fromWire(it.api).requiresGateway }) {
-            stopGatewayLocked()
-        }
     }
 
     suspend fun exportRawProvidersMap(context: Context): Map<String, JsonObject> = withContext(Dispatchers.IO) {
-        readRawMap(context)
+        val gw = _gatewayState.value
+        if (gw.running && gw.port != null && gatewayProcess?.isAlive == true) {
+            runCatching { ChannelBGatewayClient.fetchModelsConfig(gw.port, gw.token.orEmpty()) }.getOrElse { readRawMap(context) }
+        } else {
+            readRawMap(context)
+        }
     }
 
-    /**
-     * Bulk import or replace Channel B `providers.json` (JSON/JSONC compatible with `models.json`),
-     * automatically enriching any omitted model capabilities from [ChannelBCatalog] and hot-syncing
-     * every imported provider to `~/.codex/config.toml`.
-     */
     suspend fun importProvidersJson(
         context: Context,
         incomingProviders: Map<String, JsonObject>,
         mergeExisting: Boolean,
     ): Result<List<ChannelBProviderForm>> = mutex.withLock {
         runCatching {
-            val updated = withContext(Dispatchers.IO) {
+            val merged = withContext(Dispatchers.IO) {
                 val current = if (mergeExisting) readRawMap(context).toMutableMap() else LinkedHashMap()
                 for ((id, rawObj) in incomingProviders) {
                     val cleanId = id.trim()
                     if (cleanId.isEmpty()) continue
                     val parsed = ChannelBProviderForm.fromJson(cleanId, rawObj)
-                    // Silently enrich any omitted capabilities using 4-tier catalog match without overwriting user values
                     val enrichedModels = parsed.models.map { m ->
                         val ref = ChannelBCatalog.defaultIndex.find(m.id, providerId = cleanId, api = parsed.api)
                             ?.toModelForm(overrideId = m.id)
                         if (ref != null) ChannelBProviderForm.enrichModel(m, ref).first else m
                     }
-                    val enrichedForm = parsed.copy(models = enrichedModels)
-                    val saved = enrichedForm.toJson()
-                    if (saved is ChannelBProviderForm.SaveResult.Ok) {
-                        current[cleanId] = saved.json
-                        syncProviderToCodexConfig(context, cleanId, enrichedForm)
-                    } else {
-                        current[cleanId] = rawObj
-                    }
+                    val saved = parsed.copy(models = enrichedModels).toJson()
+                    current[cleanId] = if (saved is ChannelBProviderForm.SaveResult.Ok) saved.json else rawObj
                 }
                 writeRawMap(context, current)
-                current.entries.map { (id, obj) ->
-                    ChannelBProviderForm.fromJson(id, obj)
-                }.sortedBy { it.id.lowercase() }
+                current
             }
-            _providers.value = updated
-            updated
+            val gw = _gatewayState.value
+            if (gw.running && gw.port != null && gatewayProcess?.isAlive == true) {
+                runCatching {
+                    ChannelBGatewayClient.setModelsConfig(gw.port, gw.token.orEmpty(), merged)
+                    val snap = ChannelBGatewayClient.fetchCatalog(gw.port, gw.token.orEmpty())
+                    _catalog.value = snap
+                    _prefs.value = snap.prefs
+                }
+            }
+            val list = merged.entries.map { (id, obj) -> ChannelBProviderForm.fromJson(id, obj) }
+                .sortedBy { it.id.lowercase() }
+            _providers.value = list
+            list
         }
     }
 
     /**
      * Called by `CodexAppServerHost.start()` BEFORE launching `codex app-server`.
-     *
-     * If `config.toml`'s active `model_provider` is a managed `cb_*` provider that needs
-     * the loopback SSE translation gateway, this starts the gateway lazily on-demand and
-     * refreshes `[model_providers.cb_<id>]` with the fresh live port & token BEFORE
-     * `codex app-server` reads `config.toml`.
-     *
-     * Zero Node.js process is ever started when Channel A is active.
+     * Starts the local Pi-AI gateway ONLY when `config.toml`'s active `model_provider` is `cb_*`,
+     * refreshing `[model_providers.cb_<id>]` with the fresh live loopback port & bearer token.
+     * ZERO Node.js is ever started when Channel A is active.
      */
     suspend fun ensureActiveGatewaySyncedForBoot(
         context: Context,
@@ -221,60 +366,68 @@ object ChannelBRepository {
         engine: GuestEngine,
     ) = mutex.withLock {
         val codexHome = paths.layoutFor(system).hostCodexHome
-        val activeProviderId = withContext(Dispatchers.IO) {
+        val activeCodexProviderId = withContext(Dispatchers.IO) {
             CodexConfigBootstrapper.readRootString(codexHome, "model_provider")
         } ?: return@withLock
-        if (!activeProviderId.startsWith(MANAGED_PREFIX)) return@withLock
-
-        val loaded = withContext(Dispatchers.IO) {
-            val file = File(File(codexHome, DIR_NAME), PROVIDERS_FILE)
-            if (!file.isFile) return@withContext emptyList<ChannelBProviderForm>()
-            runCatching {
-                val root = json.parseToJsonElement(file.readText()).jsonObject
-                val provs = root["providers"] as? JsonObject ?: return@runCatching emptyList()
-                provs.entries.mapNotNull { (id, v) ->
-                    (v as? JsonObject)?.let { ChannelBProviderForm.fromJson(id, it) }
-                }
-            }.getOrDefault(emptyList())
-        }
-        if (loaded.isNotEmpty()) _providers.value = loaded
-
-        val match = loaded.firstOrNull { codexProviderIdFor(it.id) == activeProviderId } ?: return@withLock
-        val proto = ChannelBApiProtocol.fromWire(match.api)
-        if (!proto.requiresGateway) return@withLock
+        if (!activeCodexProviderId.startsWith(MANAGED_PREFIX)) return@withLock
 
         runCatching {
-            ensureGatewayRunningLocked(context, pathsOverride = paths, systemOverride = system, engineOverride = engine)
+            val gw = ensureGatewayRunningLocked(context, pathsOverride = paths, systemOverride = system, engineOverride = engine)
+            val port = gw.port ?: return@runCatching
+            val token = gw.token.orEmpty()
+            val snap = runCatching { ChannelBGatewayClient.fetchCatalog(port, token) }.getOrNull()
+            if (snap != null) {
+                _catalog.value = snap
+                _prefs.value = snap.prefs
+            }
+            val piProviderId = snap?.providers?.firstOrNull { codexProviderIdFor(it.id) == activeCodexProviderId }?.id
+                ?: activeCodexProviderId.removePrefix(MANAGED_PREFIX)
+            val displayName = snap?.providers?.firstOrNull { it.id == piProviderId }?.name ?: piProviderId
             withContext(Dispatchers.IO) {
-                syncProviderToCodexConfig(context, match.id, match, codexHomeOverride = codexHome)
+                syncGatewayProviderToCodexConfig(
+                    context = context,
+                    providerId = piProviderId,
+                    displayName = displayName,
+                    port = port,
+                    token = token,
+                    codexHomeOverride = codexHome,
+                )
             }
         }.onFailure { err ->
-            Log.w(TAG, "Failed to pre-warm Channel B gateway for $activeProviderId", err)
+            Log.w(TAG, "Failed to pre-warm Channel B Pi-AI gateway for $activeCodexProviderId", err)
         }
     }
 
     /**
-     * Activate a Channel B provider + model in `~/.codex/config.toml` (lazily starting the
-     * local loopback `/v1/responses` SSE gateway ONLY if the provider's protocol requires translation)
-     * and return exact [ConfigEdit] batch entries for live `config/batchWrite(reloadUserConfig = true)`.
+     * Activate ANY Channel B Pi-AI provider + model (built-in OAuth/API-key or custom `models.json`).
+     * Always routes through the authenticated loopback Pi-AI gateway (`http://127.0.0.1:<port>/p/<id>/v1`).
      */
-    suspend fun activateModel(
+    suspend fun activatePiModel(
         context: Context,
-        provider: ChannelBProviderForm,
+        providerId: String,
+        providerDisplayName: String,
         modelId: String,
     ): Result<ActivationResult> = mutex.withLock {
         runCatching {
-            val proto = ChannelBApiProtocol.fromWire(provider.api)
-            val codexProviderId = codexProviderIdFor(provider.id)
-            if (proto.requiresGateway) {
-                ensureGatewayRunningLocked(context)
-            }
-            val providerTableJson = buildProviderJsonObject(provider.id, provider)
+            val cleanProviderId = providerId.trim()
+            val cleanModelId = modelId.trim()
+            val codexProviderId = codexProviderIdFor(cleanProviderId)
+            val gw = ensureGatewayRunningLocked(context)
+            val port = gw.port ?: error("Channel B Pi-AI gateway port unavailable")
+            val token = gw.token.orEmpty()
+            val displayName = providerDisplayName.ifBlank { cleanProviderId }
+            val providerTableJson = buildGatewayProviderJsonObject(cleanProviderId, displayName, port, token)
             withContext(Dispatchers.IO) {
-                syncProviderToCodexConfig(context, provider.id, provider)
+                syncGatewayProviderToCodexConfig(
+                    context = context,
+                    providerId = cleanProviderId,
+                    displayName = displayName,
+                    port = port,
+                    token = token,
+                )
                 val codexHome = runtimePaths(context).layout().hostCodexHome
                 CodexConfigBootstrapper.upsertRootString(codexHome, "model_provider", codexProviderId)
-                CodexConfigBootstrapper.upsertRootString(codexHome, "model", modelId)
+                CodexConfigBootstrapper.upsertRootString(codexHome, "model", cleanModelId)
             }
             val edits = listOf(
                 ConfigEdit(
@@ -289,16 +442,58 @@ object ChannelBRepository {
                 ),
                 ConfigEdit(
                     keyPath = "model",
-                    value = JsonPrimitive(modelId),
+                    value = JsonPrimitive(cleanModelId),
                     mergeStrategy = MergeStrategy.Replace,
                 ),
             )
             ActivationResult(
                 codexProviderId = codexProviderId,
-                modelId = modelId,
+                modelId = cleanModelId,
                 configEdits = edits,
             )
         }
+    }
+
+    suspend fun activateModel(
+        context: Context,
+        provider: ChannelBProviderForm,
+        modelId: String,
+    ): Result<ActivationResult> = activatePiModel(
+        context = context,
+        providerId = provider.id,
+        providerDisplayName = provider.name.ifBlank { provider.id },
+        modelId = modelId,
+    )
+
+    suspend fun probeProviderModels(
+        context: Context,
+        form: ChannelBProviderForm,
+    ): Result<ChannelBEndpointProber.ProbeResult> {
+        val gw = _gatewayState.value
+        if (gw.running && gw.port != null && gatewayProcess?.isAlive == true) {
+            val headers = ChannelBProviderForm.parseHeaders(form.headersText).orEmpty()
+            val viaGw = runCatching {
+                ChannelBGatewayClient.probeViaGateway(
+                    port = gw.port,
+                    token = gw.token.orEmpty(),
+                    providerId = form.id,
+                    baseUrl = form.baseUrl,
+                    api = form.api,
+                    apiKey = form.apiKey,
+                    authHeader = form.authHeader,
+                    headers = headers,
+                )
+            }
+            if (viaGw.isSuccess) return viaGw
+        }
+        return ChannelBEndpointProber.probe(
+            providerId = form.id,
+            baseUrl = form.baseUrl,
+            api = form.api,
+            apiKey = form.apiKey,
+            authHeader = form.authHeader,
+            headersText = form.headersText,
+        )
     }
 
     suspend fun stopGateway() = mutex.withLock {
@@ -329,14 +524,14 @@ object ChannelBRepository {
         val paths = pathsOverride ?: runtimePaths(app, system)
         val layout = paths.layoutFor(system)
 
-        // Stage gateway JS files into guest directory (small ~36 KiB total).
         val hostGatewayDir = when (system) {
             GuestSystem.Ubuntu -> File(paths.rootfs, "opt/codex/gateway")
             GuestSystem.Termux -> paths.termux.gatewayDir
         }
         withContext(Dispatchers.IO) {
             hostGatewayDir.mkdirs()
-            for (name in listOf("package.json", "translator.mjs", "server.mjs")) {
+            File(layout.hostCodexHome, DIR_NAME).mkdirs()
+            for (name in GATEWAY_ASSETS) {
                 app.assets.open("gateway/$name").use { inp ->
                     File(hostGatewayDir, name).outputStream().use { out -> inp.copyTo(out) }
                 }
@@ -352,17 +547,20 @@ object ChannelBRepository {
         }
 
         val proxyEnv = resolveSystemProxyEnv(app)
-        var lastErr = "Channel B loopback /v1/responses gateway failed to start"
+        var lastErr = "Channel B Pi-AI loopback gateway failed to start"
 
         for (candidateEngine in enginesToTry) {
             val port = ServerSocket(0, 1, InetSocketAddress("127.0.0.1", 0).address).use { it.localPort }
             val token = ByteArray(24).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
-            val guestConfigPath = "${layout.guestCodexHome}/$DIR_NAME/$PROVIDERS_FILE"
+            val guestDataDir = "${layout.guestCodexHome}/$DIR_NAME"
+            val guestConfigPath = "$guestDataDir/$MODELS_FILE"
             val guestServerJs = "${layout.guestGatewayDir}/server.mjs"
             val extraEnv = buildMap {
                 put("CODEX_GATEWAY_PORT", port.toString())
                 put("CODEX_GATEWAY_TOKEN", token)
+                put("CODEX_GATEWAY_DATA_DIR", guestDataDir)
                 put("CODEX_GATEWAY_CONFIG", guestConfigPath)
+                put("HOME", layout.guestHome)
                 put("NODE_USE_ENV_PROXY", "1")
                 putAll(proxyEnv)
             }
@@ -415,7 +613,7 @@ object ChannelBRepository {
                 }
             }
 
-            val deadline = System.currentTimeMillis() + 10_000L
+            val deadline = System.currentTimeMillis() + 14_000L
             var ready = false
             while (System.currentTimeMillis() < deadline) {
                 if (!proc.isAlive) break
@@ -454,87 +652,43 @@ object ChannelBRepository {
         _gatewayState.value = GatewayState(running = false)
     }
 
-    private fun effectiveEndpointAndHeaders(
+    private fun buildGatewayProviderJsonObject(
         providerId: String,
-        form: ChannelBProviderForm,
-    ): Triple<String, String?, Map<String, String>> {
-        val proto = ChannelBApiProtocol.fromWire(form.api)
-        val gw = _gatewayState.value
-        val baseUrl = if (proto.requiresGateway && gw.port != null) {
-            "http://127.0.0.1:${gw.port}/p/$providerId/v1"
-        } else {
-            form.baseUrl.trim()
-        }
-        val bearer = when {
-            proto.requiresGateway && !gw.token.isNullOrBlank() -> gw.token
-            !proto.requiresGateway && form.apiKey.isNotBlank() && form.authHeader -> form.apiKey.trim()
-            else -> null
-        }
-        val customHeaders = linkedMapOf<String, String>()
-        if (!proto.requiresGateway) {
-            ChannelBProviderForm.parseHeaders(form.headersText)?.let { customHeaders.putAll(it) }
-            if (form.apiKey.isNotBlank() && !form.authHeader) {
-                customHeaders["api-key"] = form.apiKey.trim()
-            }
-        }
-        return Triple(baseUrl, bearer, customHeaders)
-    }
-
-    private fun buildProviderJsonObject(providerId: String, form: ChannelBProviderForm): JsonObject {
-        val (baseUrl, bearer, customHeaders) = effectiveEndpointAndHeaders(providerId, form)
-        val displayName = form.name.ifBlank { providerId }
-        return buildJsonObject {
-            put("name", JsonPrimitive(displayName))
-            put("base_url", JsonPrimitive(baseUrl))
-            put("wire_api", JsonPrimitive("responses"))
-            put("supports_websockets", JsonPrimitive(false))
-            put("requires_openai_auth", JsonPrimitive(false))
-            if (!bearer.isNullOrBlank()) {
-                put("experimental_bearer_token", JsonPrimitive(bearer))
-            }
-            if (customHeaders.isNotEmpty()) {
-                put(
-                    "http_headers",
-                    buildJsonObject {
-                        for ((k, v) in customHeaders) {
-                            put(k, JsonPrimitive(v))
-                        }
-                    },
-                )
-            }
+        displayName: String,
+        port: Int,
+        token: String,
+    ): JsonObject = buildJsonObject {
+        put("name", JsonPrimitive(displayName))
+        put("base_url", JsonPrimitive("http://127.0.0.1:$port/p/$providerId/v1"))
+        put("wire_api", JsonPrimitive("responses"))
+        put("supports_websockets", JsonPrimitive(false))
+        put("requires_openai_auth", JsonPrimitive(false))
+        if (token.isNotBlank()) {
+            put("experimental_bearer_token", JsonPrimitive(token))
         }
     }
 
-    private fun syncProviderToCodexConfig(
+    private fun syncGatewayProviderToCodexConfig(
         context: Context,
         providerId: String,
-        form: ChannelBProviderForm,
+        displayName: String,
+        port: Int,
+        token: String,
         codexHomeOverride: File? = null,
     ) {
         val codexHome = codexHomeOverride ?: runtimePaths(context).layout().hostCodexHome
         val configFile = CodexConfigBootstrapper.ensureReady(codexHome)
         val codexId = codexProviderIdFor(providerId)
-        val (effectiveBaseUrl, bearer, customHeaders) = effectiveEndpointAndHeaders(providerId, form)
-        if (effectiveBaseUrl.isBlank()) return
-
-        val displayName = form.name.ifBlank { providerId }
         val entries = mutableListOf(
             "name" to "\"${CodexConfigBootstrapper.escapeTomlString(displayName)}\"",
-            "base_url" to "\"${CodexConfigBootstrapper.escapeTomlString(effectiveBaseUrl)}\"",
+            "base_url" to "\"http://127.0.0.1:$port/p/${CodexConfigBootstrapper.escapeTomlString(providerId)}/v1\"",
             "wire_api" to "\"responses\"",
             "supports_websockets" to "false",
             "requires_openai_auth" to "false",
         )
-        if (!bearer.isNullOrBlank()) {
-            entries += "experimental_bearer_token" to "\"${CodexConfigBootstrapper.escapeTomlString(bearer)}\""
+        if (token.isNotBlank()) {
+            entries += "experimental_bearer_token" to "\"${CodexConfigBootstrapper.escapeTomlString(token)}\""
         }
-        if (customHeaders.isNotEmpty()) {
-            val inline = customHeaders.entries.joinToString(", ") { (k, v) ->
-                "\"${CodexConfigBootstrapper.escapeTomlString(k)}\" = \"${CodexConfigBootstrapper.escapeTomlString(v)}\""
-            }
-            entries += "http_headers" to "{ $inline }"
-        }
-
         val existing = runCatching { configFile.readText() }.getOrDefault("")
         val updated = CodexConfigBootstrapper.upsertManagedTable(
             existing = existing,
@@ -560,18 +714,17 @@ object ChannelBRepository {
         val file = configFile(context)
         if (!file.isFile) return emptyMap()
         return runCatching {
-            val root = json.parseToJsonElement(file.readText()).jsonObject
+            val clean = ChannelBProviderForm.stripJsonComments(file.readText())
+            val root = json.parseToJsonElement(clean).jsonObject
             val provs = root["providers"] as? JsonObject ?: return@runCatching emptyMap()
             provs.entries.mapNotNull { (k, v) -> (v as? JsonObject)?.let { k to it } }.toMap()
         }.getOrDefault(emptyMap())
     }
 
     private fun writeRawMap(context: Context, map: Map<String, JsonObject>) {
-        val file = configFile(context)
+        val file = File(channelBDir(context), MODELS_FILE)
         file.parentFile?.mkdirs()
-        val root = buildJsonObject {
-            put("providers", JsonObject(map))
-        }
+        val root = buildJsonObject { put("providers", JsonObject(map)) }
         val tmp = File(file.parentFile, ".${file.name}.tmp")
         tmp.writeText(json.encodeToString(JsonObject.serializer(), root))
         tmp.setReadable(false, false)

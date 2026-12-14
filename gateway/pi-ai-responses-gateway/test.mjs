@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createGatewayServer } from "./server.mjs";
 import { buildAnthropicRequest, buildGeminiRequest, buildOpenAIChatRequest } from "./translator.mjs";
 
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const ASSETS_GATEWAY_DIR = resolve(__dirname, "../../app/src/main/assets/gateway");
+
 function startMockUpstream(handler) {
-  return new Promise((resolve) => {
+  return new Promise((resolvePromise) => {
     const srv = http.createServer(async (req, res) => {
       const chunks = [];
       for await (const c of req) chunks.push(c);
@@ -13,12 +20,19 @@ function startMockUpstream(handler) {
     });
     srv.listen(0, "127.0.0.1", () => {
       const { port } = srv.address();
-      resolve({ url: `http://127.0.0.1:${port}`, close: () => new Promise((r) => srv.close(r)) });
+      resolvePromise({ url: `http://127.0.0.1:${port}`, close: () => new Promise((r) => srv.close(r)) });
     });
   });
 }
 
 async function runTests() {
+  // 0. Guard against stale Android asset copies
+  for (const file of ["server.mjs", "translator.mjs", "pi-runtime.mjs", "pi-ai.bundle.mjs", "package.json"]) {
+    const src = readFileSync(join(__dirname, file));
+    const dst = readFileSync(join(ASSETS_GATEWAY_DIR, file));
+    assert.ok(src.equals(dst), `Asset out of sync: app/src/main/assets/gateway/${file}`);
+  }
+
   // 1. Verify multimodal + tool call translation across all 3 protocols
   const sampleReq = {
     model: "test-model",
@@ -40,6 +54,16 @@ async function runTests() {
         description: "Read a file",
         parameters: { type: "object", properties: { path: { type: "string" } } },
       },
+      {
+        type: "custom",
+        name: "apply_patch",
+        description: "Apply a unified patch",
+      },
+      {
+        type: "namespace",
+        name: "mcp_git",
+        tools: [{ type: "function", name: "status", description: "Git status" }],
+      },
     ],
   };
 
@@ -47,6 +71,8 @@ async function runTests() {
   assert.equal(openaiChat.messages[0].role, "developer");
   assert.equal(openaiChat.messages[1].content[1].type, "image_url");
   assert.equal(openaiChat.tools[0].function.name, "read_file");
+  assert.equal(openaiChat.tools[1].function.name, "apply_patch");
+  assert.equal(openaiChat.tools[2].function.name, "mcp_git__status");
 
   const anthropic = buildAnthropicRequest(sampleReq);
   assert.equal(anthropic.system, "You are Codex.");
@@ -60,32 +86,49 @@ async function runTests() {
 
   // 2. End-to-end true SSE streaming test: OpenAI Chat Completions (reasoning + text + tool call)
   const mockOpenAI = await startMockUpstream((req, res) => {
+    if (req.method === "GET" && req.url === "/v1/models") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: [{ id: "deepseek-reasoner" }, { id: "claude-sonnet-4-6" }] }));
+      return;
+    }
     assert.equal(req.url, "/v1/chat/completions");
     assert.equal(req.headers.authorization, "Bearer sk-deepseek-test");
     res.writeHead(200, { "content-type": "text/event-stream" });
     const frames = [
-      { choices: [{ delta: { reasoning_content: "Checking repo..." } }] },
-      { choices: [{ delta: { content: "Hello " } }] },
-      { choices: [{ delta: { content: "Codex!" } }] },
+      { id: "chatcmpl-1", object: "chat.completion.chunk", created: 1, model: "deepseek-reasoner", choices: [{ index: 0, delta: { reasoning_content: "Checking repo..." }, finish_reason: null }] },
+      { id: "chatcmpl-1", object: "chat.completion.chunk", created: 1, model: "deepseek-reasoner", choices: [{ index: 0, delta: { content: "Hello " }, finish_reason: null }] },
+      { id: "chatcmpl-1", object: "chat.completion.chunk", created: 1, model: "deepseek-reasoner", choices: [{ index: 0, delta: { content: "Codex!" }, finish_reason: null }] },
       {
+        id: "chatcmpl-1",
+        object: "chat.completion.chunk",
+        created: 1,
+        model: "deepseek-reasoner",
         choices: [
           {
+            index: 0,
             delta: {
-              tool_calls: [{ index: 0, id: "call_1", function: { name: "read_file", arguments: "{\"path\":" } }],
+              tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "read_file", arguments: "{\"path\":" } }],
             },
+            finish_reason: null,
           },
         ],
       },
       {
+        id: "chatcmpl-1",
+        object: "chat.completion.chunk",
+        created: 1,
+        model: "deepseek-reasoner",
         choices: [
           {
+            index: 0,
             delta: {
               tool_calls: [{ index: 0, function: { arguments: "\"README.md\"}" } }],
             },
+            finish_reason: "tool_calls",
           },
         ],
       },
-      { choices: [], usage: { prompt_tokens: 120, completion_tokens: 45 } },
+      { id: "chatcmpl-1", object: "chat.completion.chunk", created: 1, model: "deepseek-reasoner", choices: [], usage: { prompt_tokens: 120, completion_tokens: 45, total_tokens: 165 } },
     ];
     for (const f of frames) res.write(`data: ${JSON.stringify(f)}\n\n`);
     res.write("data: [DONE]\n\n");
@@ -123,6 +166,7 @@ async function runTests() {
     res.end();
   });
 
+  // Part A: Direct translator legacy contract tests
   const gw = createGatewayServer({
     port: 0,
     bearerToken: "gw-secret-token",
@@ -148,14 +192,27 @@ async function runTests() {
     },
   });
 
+  // Part B: Real `@earendil-works/pi-ai@1.10.0` persistent runtime tests
+  const tempDataDir = mkdtempSync(join(tmpdir(), "codex-piai-gw-"));
+  const piGw = createGatewayServer({
+    port: 0,
+    dataDir: tempDataDir,
+    bearerToken: "pi-gw-token",
+  });
+
   const { host, port } = await gw.start();
   const base = `http://${host}:${port}`;
+  const piAddr = await piGw.start();
+  const piBase = `http://${piAddr.host}:${piAddr.port}`;
 
   try {
     // Health endpoint
     const health = await (await fetch(`${base}/healthz`)).json();
     assert.equal(health.ok, true);
     assert.equal(health.wireApi, "responses");
+    assert.equal(health.piAiEngine, true);
+    assert.ok(health.providerCount >= 40, `Expected >=40 built-in Pi-AI providers, got ${health.providerCount}`);
+    assert.ok(health.modelCount >= 1000, `Expected >=1000 built-in Pi-AI models, got ${health.modelCount}`);
 
     // Auth enforcement
     const unauth = await fetch(`${base}/p/deepseek/v1/responses`, { method: "POST", body: "{}" });
@@ -207,12 +264,123 @@ async function runTests() {
     assert.ok(gemSse.includes("Gemini OK"));
     assert.ok(gemSse.includes("event: response.completed"));
 
-    console.log("gateway/pi-ai-responses-gateway: OK (OpenAI-Chat, Anthropic, Gemini true-streaming + multimodal + tools verified)");
+    // Real Pi-AI Runtime Management APIs (`/_gw/*`) + real `streamSimple` execution
+    const piHeaders = {
+      "content-type": "application/json",
+      authorization: "Bearer pi-gw-token",
+    };
+
+    const catalog = await (await fetch(`${piBase}/_gw/catalog`, { headers: piHeaders })).json();
+    assert.ok(catalog.providers.length >= 43, "All 43+ official Pi-AI providers present");
+    assert.ok(catalog.models.length >= 1600, "All 1,600+ official Pi-AI models present");
+    const anthropicProv = catalog.providers.find((p) => p.id === "anthropic");
+    assert.ok(anthropicProv?.offersSubscription, "Anthropic exposes OAuth subscription");
+    const copilotProv = catalog.providers.find((p) => p.id === "github-copilot");
+    assert.ok(copilotProv?.offersSubscription, "GitHub Copilot exposes OAuth subscription");
+    const openrouterProv = catalog.providers.find((p) => p.id === "openrouter");
+    assert.ok(openrouterProv?.offersWebLogin, "OpenRouter exposes OAuth web login");
+
+    // Save API key into auth.json & verify configured state
+    const setKeyRes = await fetch(`${piBase}/_gw/auth/api-key`, {
+      method: "POST",
+      headers: piHeaders,
+      body: JSON.stringify({ providerId: "deepseek", apiKey: "sk-deepseek-test" }),
+    });
+    assert.equal(setKeyRes.status, 200);
+
+    // Override deepseek baseUrl to mockOpenAI via transactional models.json PUT
+    const putProvRes = await fetch(`${piBase}/_gw/models-config/provider/deepseek`, {
+      method: "PUT",
+      headers: piHeaders,
+      body: JSON.stringify({
+        entry: {
+          baseUrl: `${mockOpenAI.url}/v1`,
+          api: "openai-completions",
+          models: [{ id: "deepseek-reasoner", name: "DeepSeek Reasoner", reasoning: true }],
+        },
+      }),
+    });
+    assert.equal(putProvRes.status, 200);
+
+    // Execute REAL `@earendil-works/pi-ai` `streamSimple` through `/p/deepseek/v1/responses`!
+    const piStreamResp = await fetch(`${piBase}/p/deepseek/v1/responses`, {
+      method: "POST",
+      headers: piHeaders,
+      body: JSON.stringify({
+        model: "deepseek-reasoner",
+        stream: true,
+        reasoning: { effort: "high" },
+        input: "Check README",
+        tools: [
+          {
+            type: "function",
+            name: "read_file",
+            description: "Read a file",
+            parameters: { type: "object", properties: { path: { type: "string" } } },
+          },
+        ],
+      }),
+    });
+    assert.equal(piStreamResp.status, 200);
+    const piStreamSse = await piStreamResp.text();
+    assert.ok(piStreamSse.includes("Checking repo..."), "Real Pi-AI streamed reasoning delta");
+    assert.ok(piStreamSse.includes("Hello "), "Real Pi-AI streamed text delta");
+    assert.ok(piStreamSse.includes("README.md"), "Real Pi-AI streamed tool call");
+    assert.ok(piStreamSse.includes("event: response.completed"), "Real Pi-AI completed cleanly");
+
+    // Probe & matchCatalog tests
+    const probeResp = await (
+      await fetch(`${piBase}/_gw/probe`, {
+        method: "POST",
+        headers: piHeaders,
+        body: JSON.stringify({
+          providerId: "deepseek",
+          baseUrl: `${mockOpenAI.url}/v1`,
+          api: "openai-completions",
+        }),
+      })
+    ).json();
+    assert.equal(probeResp.models.length, 2);
+    assert.equal(probeResp.models[1].matchedCatalog, true, "Probed claude-sonnet-4-6 enriched from Pi-AI catalog");
+
+    const matchResp = await (
+      await fetch(`${piBase}/_gw/match-catalog`, {
+        method: "POST",
+        headers: piHeaders,
+        body: JSON.stringify({ providerId: "anthropic", modelIds: ["claude-sonnet-4-6"] }),
+      })
+    ).json();
+    assert.equal(matchResp.matched["claude-sonnet-4-6"].reasoning, true);
+
+    // Prefs persistence (scopedModels, modelThinkingLevels, cacheRetention)
+    const prefsOut = await (
+      await fetch(`${piBase}/_gw/prefs`, {
+        method: "PUT",
+        headers: piHeaders,
+        body: JSON.stringify({
+          scopedModels: ["anthropic/claude-sonnet-4-6", "deepseek/deepseek-reasoner"],
+          modelThinkingLevels: { "deepseek/deepseek-reasoner": "high" },
+          cacheRetention: "long",
+        }),
+      })
+    ).json();
+    assert.deepEqual(prefsOut.scopedModels, ["anthropic/claude-sonnet-4-6", "deepseek/deepseek-reasoner"]);
+    assert.equal(prefsOut.cacheRetention, "long");
+
+    // Logout removes auth.json credential
+    const logoutRes = await fetch(`${piBase}/_gw/auth/deepseek`, { method: "DELETE", headers: piHeaders });
+    assert.equal(logoutRes.status, 200);
+
+    console.log(
+      `gateway/pi-ai-responses-gateway: OK (Pi-AI v1.10.0: ${catalog.providers.length} providers, ${catalog.models.length} models, real streamSimple + OAuth + probe + catalog + assets synced)`,
+    );
   } finally {
     await gw.stop();
+    await piGw.stop();
     await mockOpenAI.close();
     await mockAnthropic.close();
     await mockGemini.close();
+    rmSync(tempDataDir, { recursive: true, force: true });
   }
 }
 

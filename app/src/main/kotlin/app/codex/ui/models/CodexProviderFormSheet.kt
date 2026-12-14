@@ -42,8 +42,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.codex.core.i18n.tr
 import app.codex.models.ChannelBCatalog
-import app.codex.models.ChannelBEndpointProber
 import app.codex.models.ChannelBProviderForm
+import app.codex.models.ChannelBRepository
 import app.codex.ui.effects.codexSquircle
 import app.codex.ui.theme.CodexRadii
 import app.codex.ui.theme.LocalCodexPalette
@@ -342,13 +342,9 @@ internal fun CodexProviderFormSheet(
                                     }
                                     probing = true
                                     scope.launch {
-                                        ChannelBEndpointProber.probe(
-                                            providerId = activeId,
-                                            baseUrl = url,
-                                            api = f.api,
-                                            apiKey = f.apiKey,
-                                            authHeader = f.authHeader,
-                                            headersText = f.headersText,
+                                        ChannelBRepository.probeProviderModels(
+                                            context = context,
+                                            form = f.copy(id = activeId, baseUrl = url),
                                         ).onSuccess { result ->
                                             probing = false
                                             if (result.models.isEmpty()) {

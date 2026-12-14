@@ -395,12 +395,14 @@ class CodexAppServerHost {
     fun applyActiveModelSelection(modelId: String, providerId: String) {
         var prevThreadId: String? = null
         var providerChanged = false
+        val normalizedNextProvider = providerId.trim().ifBlank { "openai" }
         _session.update { prev ->
             prevThreadId = prev.activeThreadId
-            providerChanged = !prev.activeModelProvider.isNullOrBlank() && prev.activeModelProvider != providerId
+            val effectivePrevProvider = prev.activeModelProvider?.trim()?.takeIf { it.isNotEmpty() } ?: "openai"
+            providerChanged = !effectivePrevProvider.equals(normalizedNextProvider, ignoreCase = true)
             prev.copy(
                 activeModel = modelId,
-                activeModelProvider = providerId,
+                activeModelProvider = normalizedNextProvider,
                 activeThreadId = if (providerChanged) null else prev.activeThreadId,
                 activeTurnId = if (providerChanged) null else prev.activeTurnId,
                 lastErrorMessage = null,
@@ -420,6 +422,11 @@ class CodexAppServerHost {
                 }
             }
         }
+    }
+
+    fun refreshAccountAndConfig(forceConfigModel: Boolean = false) {
+        val c = client ?: return
+        scope.launch { hydrateAccountAndConfig(c, forceConfigModel = forceConfigModel) }
     }
 
     private fun resolveAndroidSystemProxy(context: Context, wsUrl: String): Proxy? {
@@ -699,7 +706,10 @@ class CodexAppServerHost {
         return codexClient
     }
 
-    private suspend fun hydrateAccountAndConfig(codexClient: CodexClient) {
+    private suspend fun hydrateAccountAndConfig(
+        codexClient: CodexClient,
+        forceConfigModel: Boolean = false,
+    ) {
         val acctResp = runCatching { codexClient.account.read(refreshToken = false) }.getOrNull()
         val limitsResp = runCatching { codexClient.account.rateLimitsRead() }.getOrNull()
         val cfgResp = runCatching { codexClient.config.read() }.getOrNull()
@@ -717,8 +727,8 @@ class CodexAppServerHost {
                 rateLimits = limitsResp?.rateLimits ?: cur.rateLimits,
                 remoteControlStatus = rcStatus ?: cur.remoteControlStatus,
                 threadStatusByThread = mergedStatuses,
-                activeModel = cur.activeModel ?: cfgModel,
-                activeModelProvider = cur.activeModelProvider ?: cfgProvider,
+                activeModel = if (forceConfigModel && !cfgModel.isNullOrBlank()) cfgModel else (cur.activeModel ?: cfgModel),
+                activeModelProvider = if (forceConfigModel && !cfgProvider.isNullOrBlank()) cfgProvider else (cur.activeModelProvider ?: cfgProvider),
             )
         }
     }

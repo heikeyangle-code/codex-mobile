@@ -19,6 +19,8 @@ class CodexConfigBootstrapperTest {
         val text = config.readText()
         assertTrue(text.contains("""cli_auth_credentials_store = "file""""))
         assertTrue(text.contains("""approval_policy = "on-request""""))
+        assertTrue(text.contains("""sandbox_mode = "danger-full-access""""))
+        assertTrue(text.contains("""use_linux_sandbox_bwrap = false"""))
     }
 
     @Test
@@ -26,6 +28,7 @@ class CodexConfigBootstrapperTest {
         val original = """
             model = "gpt-5.4"
             approval_policy = "untrusted"
+            sandbox_mode = "workspace-write"
 
             [tui]
             theme = "davinci"
@@ -35,9 +38,20 @@ class CodexConfigBootstrapperTest {
         assertTrue(result.contains("""model = "gpt-5.4""""))
         assertTrue(result.contains("""approval_policy = "on-request""""))
         assertFalse(result.contains("""approval_policy = "untrusted""""))
+        assertTrue(result.contains("""sandbox_mode = "workspace-write""""))
         assertTrue(result.contains("""cli_auth_credentials_store = "file""""))
         assertTrue(result.contains("""[tui]"""))
         assertTrue(result.contains("""theme = "davinci""""))
+    }
+
+    @Test
+    fun migratesRetiredOnFailureApprovalToOnRequest() {
+        val original = """
+            approval_policy = "on-failure"
+        """.trimIndent()
+        val result = CodexConfigBootstrapper.bootstrapContent(original)
+        assertTrue(result.contains("""approval_policy = "on-request""""))
+        assertFalse(result.contains("""approval_policy = "on-failure""""))
     }
 
     @Test
