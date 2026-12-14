@@ -795,7 +795,7 @@ class TermuxProvisioner(
     private fun installCodeModeHostAssetIfPresent() {
         val assetPath = "runtime/codex-code-mode-host.tgz"
         val hasAsset = runCatching {
-            context.assets.open(assetPath).close()
+            appContext.assets.open(assetPath).close()
             true
         }.getOrDefault(false)
         if (!hasAsset) return
@@ -803,7 +803,7 @@ class TermuxProvisioner(
         try {
             if (hostStage.exists()) hostStage.deleteRecursively()
             hostStage.mkdirs()
-            context.assets.open(assetPath).use { raw ->
+            appContext.assets.open(assetPath).use { raw ->
                 BufferedInputStream(raw, 64 * 1024).use { stream ->
                     TarExtractor(hostStage).extractGzip(stream)
                 }

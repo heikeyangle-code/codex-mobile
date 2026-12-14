@@ -1,11 +1,13 @@
 package app.codex.ui.chat
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -50,8 +53,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,6 +90,8 @@ import com.composables.icons.lucide.ChevronUp
 import com.composables.icons.lucide.CornerDownRight
 import com.composables.icons.lucide.Cpu
 import com.composables.icons.lucide.FileCode2
+import com.composables.icons.lucide.FolderGit2
+import com.composables.icons.lucide.Image as LucideImage
 import com.composables.icons.lucide.ImagePlus
 import com.composables.icons.lucide.Infinity
 import com.composables.icons.lucide.ListChecks
@@ -101,6 +109,8 @@ import com.composables.icons.lucide.Square
 import com.composables.icons.lucide.X
 import com.composables.icons.lucide.Zap
 import dev.chrisbanes.haze.HazeState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 private const val LONG_PASTE_THRESHOLD_CHARS = 1500
@@ -132,6 +142,7 @@ fun CodexThumbCommandDock(
     onSend: () -> Unit,
     onInterrupt: () -> Unit,
     onOpenModelsScreen: () -> Unit,
+    onOpenExecutionSheet: () -> Unit = {},
     onOpenRealtimeVoice: () -> Unit = {},
     controller: CodexChatController,
     modifier: Modifier = Modifier,
@@ -526,6 +537,15 @@ fun CodexThumbCommandDock(
                     onClick = { showModelConsole = true },
                 )
 
+                val cwdBadge = session.activeCwd?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                    ?: tr("工作区", "Local")
+                DockPill(
+                    icon = Lucide.FolderGit2,
+                    label = cwdBadge,
+                    highlighted = false,
+                    onClick = onOpenExecutionSheet,
+                )
+
                 val (approvalIcon, approvalLabel, approvalAccent) = when {
                     ui.approvalPolicy == AskForApproval.Never ->
                         Triple(Lucide.Zap, tr("全自动", "Full Auto"), true)
@@ -586,8 +606,8 @@ fun CodexThumbCommandDock(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     ui.attachedImagePaths.forEach { path ->
-                        AttachmentChip(
-                            label = File(path).name,
+                        ImageAttachmentThumbnail(
+                            path = path,
                             onRemove = { controller.removeAttachedImage(path) },
                         )
                     }
@@ -1262,4 +1282,63 @@ private fun writePastedTextToCodexAttachment(context: Context, content: String):
         target.writeText(content, Charsets.UTF_8)
         layout.hostToGuest(target)
     }.getOrNull()
+}
+
+@Composable
+private fun ImageAttachmentThumbnail(
+    path: String,
+    onRemove: () -> Unit,
+) {
+    val p = LocalCodexPalette.current
+    var bitmap by remember(path) { mutableStateOf<ImageBitmap?>(null) }
+
+    LaunchedEffect(path) {
+        bitmap = withContext(Dispatchers.IO) {
+            runCatching {
+                val f = File(path)
+                if (!f.isFile || !f.canRead()) return@runCatching null
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(f.absolutePath, bounds)
+                val maxDim = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+                val sample = (maxDim / 192).coerceAtLeast(1)
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                BitmapFactory.decodeFile(f.absolutePath, opts)?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+
+    val shape = codexSquircle(10.dp)
+    Box(
+        modifier = Modifier
+            .size(50.dp)
+            .clip(shape)
+            .background(p.surfaceWell)
+            .border(0.75.dp, p.borderStrong, shape),
+    ) {
+        val img = bitmap
+        if (img != null) {
+            Image(
+                bitmap = img,
+                contentDescription = File(path).name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Icon(LucideImage, null, tint = p.inkMuted, modifier = Modifier.size(18.dp))
+            }
+        }
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(3.dp)
+                .size(16.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.72f))
+                .clickable(onClick = onRemove),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Lucide.X, tr("移除图片", "Remove image"), tint = Color.White, modifier = Modifier.size(10.dp))
+        }
+    }
 }

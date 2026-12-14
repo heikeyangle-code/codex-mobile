@@ -137,12 +137,11 @@ internal fun DiffReviewPane(
     var showRevertAllConfirm by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Scope & Review Toolbar
+        // Tier 1: Clean Segmented Scope Track + Sync Button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 7.dp),
+                .padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -150,29 +149,58 @@ internal fun DiffReviewPane(
                 CodexWorkspaceController.DiffScope.Unstaged to tr("未暂存", "Unstaged"),
                 CodexWorkspaceController.DiffScope.Staged to tr("已暂存", "Staged"),
                 CodexWorkspaceController.DiffScope.LastTurn to tr("本轮", "Last Turn"),
-                CodexWorkspaceController.DiffScope.Remote to tr("远程分支", "Remote"),
+                CodexWorkspaceController.DiffScope.Remote to tr("远程", "Remote"),
             )
-            scopes.forEach { (sc, label) ->
-                val active = state.diffScope == sc
-                Box(
-                    modifier = Modifier
-                        .clip(codexSquircle(CodexRadii.Pill))
-                        .background(if (active) p.accentSoft else p.surface)
-                        .border(0.5.dp, if (active) p.accent else p.border, codexSquircle(CodexRadii.Pill))
-                        .clickable { onScopeChange(sc) }
-                        .padding(horizontal = 9.dp, vertical = 5.dp),
-                ) {
-                    Text(label, style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp), color = if (active) p.accent else p.inkSecondary)
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(codexSquircle(10.dp))
+                    .background(p.surfaceWell)
+                    .border(0.5.dp, p.border, codexSquircle(10.dp))
+                    .padding(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                scopes.forEach { (sc, label) ->
+                    val active = state.diffScope == sc
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(codexSquircle(8.dp))
+                            .background(if (active) p.surfaceRaised else Color.Transparent)
+                            .clickable { onScopeChange(sc) }
+                            .padding(vertical = 5.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (active) p.ink else p.inkSecondary,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
+            SmallToolbarToggle(icon = Lucide.RefreshCw, label = tr("刷新", "Sync"), active = false, onClick = onRefresh)
+        }
 
+        // Tier 2: View Options & Batch Git Actions
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(start = 10.dp, end = 10.dp, bottom = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             SmallToolbarToggle(icon = Lucide.Columns2, label = if (state.splitDiffMode) tr("分栏", "Split") else tr("统一", "Unified"), active = state.splitDiffMode, onClick = onToggleSplit)
             SmallToolbarToggle(icon = Lucide.WrapText, label = tr("换行", "Wrap"), active = state.wrapDiffLines, onClick = onToggleWrap)
             SmallToolbarToggle(icon = Lucide.Archive, label = tr("折测试", "Tests"), active = state.collapseTestFiles, onClick = onToggleCollapseTests)
             SmallToolbarToggle(icon = Lucide.Check, label = tr("全暂存", "Stage All"), active = false, onClick = onStageAll)
             SmallToolbarToggle(icon = Lucide.RotateCcw, label = tr("全回滚", "Revert"), active = false, onClick = { showRevertAllConfirm = true })
             SmallToolbarToggle(icon = Lucide.GitCommitHorizontal, label = tr("提交", "Commit"), active = showCommitBar, onClick = { showCommitBar = !showCommitBar })
-            SmallToolbarToggle(icon = Lucide.RefreshCw, label = tr("刷新", "Sync"), active = false, onClick = onRefresh)
         }
 
         // Optional Git Branch + Commit Bar

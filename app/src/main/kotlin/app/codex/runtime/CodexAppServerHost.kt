@@ -732,8 +732,7 @@ class CodexAppServerHost {
                     }
                     _status.value = HostStatus.Failed(
                         message = tr("Codex 连接已断开", "Codex connection lost"),
-                        stderrTail = stderrTail.takeLast(12).joinToString("
-"),
+                        stderrTail = stderrTail.takeLast(12).joinToString("\n"),
                     )
                 }
             }

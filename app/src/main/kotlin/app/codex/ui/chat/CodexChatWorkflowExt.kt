@@ -243,7 +243,10 @@ fun CodexChatController.steerQueuedItem(item: QueuedSubmission) {
             client.turns.steer(TurnSteerParams(threadId = tid, expectedTurnId = turnId, input = item.input))
             client.workflow.queueDelete(tid, item.id)
             refreshQueue(tid)
-        }.onFailure { setError(it.message) }
+        }.onFailure { err ->
+            refreshQueue(tid)
+            setError(err.message ?: tr("插队发送失败，消息已保留在队列中", "Steer failed; message kept in queue"))
+        }
     }
 }
 

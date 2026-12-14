@@ -3,6 +3,7 @@ package app.codex.ui.workspace
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -77,6 +78,7 @@ import com.composables.icons.lucide.ArrowLeft
 import com.composables.icons.lucide.AtSign
 import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.Copy
+import com.composables.icons.lucide.ExternalLink
 import com.composables.icons.lucide.Eye
 import com.composables.icons.lucide.FileCode2
 import com.composables.icons.lucide.FilePlus
@@ -126,12 +128,20 @@ internal fun FilesAndPreviewPane(
     val p = LocalCodexPalette.current
     val ctx = LocalContext.current
     val renderStyle = LocalRenderStyle.current
+    var preferredRichPreview by remember { mutableStateOf(true) }
 
     if (state.selectedFile != null) {
         val file = state.selectedFile
-        val isMarkdown = file.name.endsWith(".md", ignoreCase = true) || file.name.endsWith(".markdown", ignoreCase = true)
+        val extLower = file.name.substringAfterLast('.', "").lowercase()
+        val isMarkdown = extLower == "md" || extLower == "markdown"
+        val richFenceLang = when (extLower) {
+            "csv", "tsv", "json", "jsonc" -> extLower
+            "mmd", "mermaid" -> "mermaid"
+            else -> null
+        }
+        val supportsRichPreview = isMarkdown || richFenceLang != null
         var editing by remember(file.guestPath) { mutableStateOf(false) }
-        var previewMarkdown by remember(file.guestPath) { mutableStateOf(isMarkdown) }
+        var previewMarkdown by remember(file.guestPath) { mutableStateOf(supportsRichPreview && preferredRichPreview) }
         var draft by remember(file.guestPath, state.selectedFileContent) { mutableStateOf(state.selectedFileContent) }
         val ext = file.name.substringAfterLast('.', "")
         val highlighted = remember(state.selectedFileContent, ext, renderStyle) {
@@ -155,14 +165,37 @@ internal fun FilesAndPreviewPane(
                     Text(file.name, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = p.ink, maxLines = 1)
                     Text(file.guestPath, style = CodexTabularMonoStyle.copy(fontSize = 10.sp), color = p.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                if (isMarkdown && !editing) {
-                    IconButton(onClick = { previewMarkdown = !previewMarkdown }, modifier = Modifier.size(30.dp)) {
+                if (supportsRichPreview && !editing) {
+                    IconButton(
+                        onClick = {
+                            val next = !previewMarkdown
+                            previewMarkdown = next
+                            preferredRichPreview = next
+                        },
+                        modifier = Modifier.size(30.dp),
+                    ) {
                         Icon(
                             imageVector = if (previewMarkdown) Lucide.FileCode2 else Lucide.Eye,
                             contentDescription = null,
                             tint = p.accent,
                             modifier = Modifier.size(15.dp),
                         )
+                    }
+                }
+                if (!state.selectedFileIsImage && state.zipEntries.isEmpty() && state.selectedFileContent.isNotEmpty()) {
+                    IconButton(
+                        onClick = {
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, file.name)
+                                putExtra(Intent.EXTRA_TEXT, state.selectedFileContent.take(200_000))
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            runCatching { ctx.startActivity(Intent.createChooser(shareIntent, tr("分享文件", "Share file"))) }
+                        },
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(Lucide.ExternalLink, tr("分享文件", "Share file"), tint = p.inkSecondary, modifier = Modifier.size(15.dp))
                     }
                 }
                 IconButton(onClick = { onAttachToChat(file.name, file.guestPath) }, modifier = Modifier.size(30.dp)) {
@@ -226,7 +259,13 @@ internal fun FilesAndPreviewPane(
                         )
                     }
                 }
-                isMarkdown && previewMarkdown -> {
+                supportsRichPreview && previewMarkdown -> {
+                    val renderedMarkdown = remember(state.selectedFileContent, isMarkdown, richFenceLang) {
+                        if (isMarkdown) state.selectedFileContent
+                        else "```${richFenceLang.orEmpty()}
+${state.selectedFileContent}
+```"
+                    }
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -235,7 +274,7 @@ internal fun FilesAndPreviewPane(
                             .padding(14.dp),
                     ) {
                         CodexMarkdownText(
-                            markdown = state.selectedFileContent,
+                            markdown = renderedMarkdown,
                             streaming = false,
                             modifier = Modifier.fillMaxWidth(),
                         )

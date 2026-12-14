@@ -130,7 +130,7 @@ fun CodexSettingsScreen(
     capabilities: CodexVisualCapabilities,
     onOpenModels: () -> Unit,
     onBack: () -> Unit,
-    initialPage: CodexSettingsPage = CodexCodexSettingsPage.Home,
+    initialPage: CodexSettingsPage = CodexSettingsPage.Home,
 ) {
     val p = LocalCodexPalette.current
     val ctx = LocalContext.current
@@ -147,8 +147,8 @@ fun CodexSettingsScreen(
     var currentPage by remember(initialPage) { mutableStateOf(initialPage) }
     var searchQuery by remember { mutableStateOf("") }
 
-    BackHandler(enabled = currentPage != CodexCodexSettingsPage.Home && initialPage == CodexCodexSettingsPage.Home) {
-        currentPage = CodexCodexSettingsPage.Home
+    BackHandler(enabled = currentPage != CodexSettingsPage.Home && initialPage == CodexSettingsPage.Home) {
+        currentPage = CodexSettingsPage.Home
     }
 
     LaunchedEffect(session.ecosystemRefreshEpoch) {
@@ -156,14 +156,14 @@ fun CodexSettingsScreen(
     }
 
     val pageTitle = when (currentPage) {
-        CodexCodexSettingsPage.Home -> tr("设置", "Settings")
-        CodexCodexSettingsPage.ToolsSecurity -> tr("工具、沙箱与安全", "Tools, Sandbox & Security")
-        CodexCodexSettingsPage.ContextMemory -> tr("上下文、推理与记忆", "Context, Reasoning & Memory")
-        CodexCodexSettingsPage.ResourcesStorage -> tr("资源、存储与隐私", "Resources, Storage & Privacy")
-        CodexCodexSettingsPage.Appearance -> tr("外观与主题", "Appearance & Themes")
-        CodexCodexSettingsPage.LanguageVoice -> tr("语言与实时语音", "Language & Voice")
-        CodexCodexSettingsPage.Ecosystem -> tr("扩展、MCP 与生态", "Ecosystem & Extensions")
-        CodexCodexSettingsPage.System -> tr("引擎、远程与系统", "Engine, Remote & System")
+        CodexSettingsPage.Home -> tr("设置", "Settings")
+        CodexSettingsPage.ToolsSecurity -> tr("工具、沙箱与安全", "Tools, Sandbox & Security")
+        CodexSettingsPage.ContextMemory -> tr("上下文、推理与记忆", "Context, Reasoning & Memory")
+        CodexSettingsPage.ResourcesStorage -> tr("资源、存储与隐私", "Resources, Storage & Privacy")
+        CodexSettingsPage.Appearance -> tr("外观与主题", "Appearance & Themes")
+        CodexSettingsPage.LanguageVoice -> tr("语言与实时语音", "Language & Voice")
+        CodexSettingsPage.Ecosystem -> tr("扩展、MCP 与生态", "Ecosystem & Extensions")
+        CodexSettingsPage.System -> tr("引擎、远程与系统", "Engine, Remote & System")
     }
 
     Column(
@@ -183,8 +183,8 @@ fun CodexSettingsScreen(
         ) {
             IconButton(
                 onClick = {
-                    if (currentPage != CodexCodexSettingsPage.Home && initialPage == CodexCodexSettingsPage.Home) {
-                        currentPage = CodexCodexSettingsPage.Home
+                    if (currentPage != CodexSettingsPage.Home && initialPage == CodexSettingsPage.Home) {
+                        currentPage = CodexSettingsPage.Home
                     } else {
                         onBack()
                     }
@@ -202,7 +202,7 @@ fun CodexSettingsScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (currentPage == CodexCodexSettingsPage.Home) {
+                if (currentPage == CodexSettingsPage.Home) {
                     Text(
                         text = "Codex ${BuildConfig.VERSION_NAME} · ${BuildConfig.UPSTREAM_CODEX_TAG} · ${capabilities.tier.name}",
                         style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp),
@@ -236,7 +236,7 @@ fun CodexSettingsScreen(
         }
 
         when (currentPage) {
-            CodexCodexSettingsPage.Home -> SettingsHomeView(
+            CodexSettingsPage.Home -> SettingsHomeView(
                 query = searchQuery,
                 onQueryChange = { searchQuery = it },
                 account = session.account ?: modelsUi.account,
@@ -251,42 +251,42 @@ fun CodexSettingsScreen(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
 
-            CodexCodexSettingsPage.ToolsSecurity -> ToolsSecuritySettingsPage(
+            CodexSettingsPage.ToolsSecurity -> ToolsSecuritySettingsPage(
                 eco = eco,
                 ecoController = ecoController,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
 
-            CodexCodexSettingsPage.ContextMemory -> ContextMemorySettingsPage(
+            CodexSettingsPage.ContextMemory -> ContextMemorySettingsPage(
                 eco = eco,
                 ecoController = ecoController,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
 
-            CodexCodexSettingsPage.ResourcesStorage -> ResourcesStorageSettingsPage(
+            CodexSettingsPage.ResourcesStorage -> ResourcesStorageSettingsPage(
                 eco = eco,
                 ecoController = ecoController,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
 
-            CodexCodexSettingsPage.Appearance -> AppearanceSettingsPage(
+            CodexSettingsPage.Appearance -> AppearanceSettingsPage(
                 ecoController = ecoController,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
 
-            CodexCodexSettingsPage.LanguageVoice -> LanguageVoiceSettingsPage(
+            CodexSettingsPage.LanguageVoice -> LanguageVoiceSettingsPage(
                 eco = eco,
                 ecoController = ecoController,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
 
-            CodexCodexSettingsPage.Ecosystem -> CodexSettingsEcosystemTab(
+            CodexSettingsPage.Ecosystem -> CodexSettingsEcosystemTab(
                 eco = eco,
                 ecoController = ecoController,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
 
-            CodexCodexSettingsPage.System -> CodexSettingsSystemTab(
+            CodexSettingsPage.System -> CodexSettingsSystemTab(
                 eco = eco,
                 ecoController = ecoController,
                 rt = rt,

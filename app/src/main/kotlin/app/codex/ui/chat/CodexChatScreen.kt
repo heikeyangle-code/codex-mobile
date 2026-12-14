@@ -36,6 +36,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -43,6 +45,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,7 +55,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,8 +70,13 @@ import app.codex.core.render.rememberCodexTailFollow
 import app.codex.protocol.CodexSessionState
 import app.codex.protocol.PermissionGrantScope
 import app.codex.runtime.CodexAppServerHost
+import app.codex.protocol.ThreadItemType
+import app.codex.ui.cards.ChangedFilesSummaryCard
+import app.codex.ui.cards.ChatFeedEntry
 import app.codex.ui.cards.CodexApprovalCalloutCard
 import app.codex.ui.cards.CodexTranscriptCard
+import app.codex.ui.cards.TurnActivityAccordionCard
+import app.codex.ui.cards.buildCodexChatFeed
 import app.codex.ui.effects.CodexFeedEdgeFade
 import app.codex.ui.effects.CodexLogoMark
 import app.codex.ui.effects.CodexMorphStatusOrb
@@ -153,6 +163,9 @@ fun CodexDeck1Canvas(
     var showExecutionSheet by remember { mutableStateOf(false) }
     var showSideChatSheet by remember { mutableStateOf(false) }
     var showRealtimeVoiceSheet by remember { mutableStateOf(false) }
+    var showTurnJumperSheet by remember { mutableStateOf(false) }
+    var bottomDockHeightPx by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
 
     // Accurate elapsed timer anchored to session.turnStartedAtMs (survives navigation & recomposition)
     var turnElapsedSeconds by remember { mutableLongStateOf(0L) }
@@ -184,8 +197,19 @@ fun CodexDeck1Canvas(
             (if (session.turnInFlight) 1L else 0L)
     }
 
+    val feedEntries = remember(session.items, session.turnInFlight) {
+        buildCodexChatFeed(session.items, session.turnInFlight)
+    }
+    val userTurnAnchors = remember(feedEntries) {
+        feedEntries.mapIndexedNotNull { idx, entry ->
+            val single = entry as? ChatFeedEntry.SingleItem
+            if (single?.item?.type == ThreadItemType.UserMessage) {
+                idx to single.item.text.trim().ifBlank { tr("(图片/附件消息)", "(Media prompt)") }
+            } else null
+        }
+    }
     val hasLoadEarlier = !session.turnsBackwardsCursor.isNullOrBlank()
-    val totalFeedRows = session.items.size +
+    val totalFeedRows = feedEntries.size +
         (if (hasLoadEarlier) 1 else 0) +
         (if (session.turnInFlight || session.activeHooks.isNotEmpty()) 1 else 0)
 
@@ -308,7 +332,7 @@ fun CodexDeck1Canvas(
                             start = 14.dp,
                             end = 14.dp,
                             top = if (hasBanner) 146.dp else 92.dp,
-                            bottom = 228.dp,
+                            bottom = with(density) { bottomDockHeightPx.toDp() }.coerceAtLeast(148.dp) + 14.dp,
                         ),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier.fillMaxSize(),
@@ -357,39 +381,82 @@ fun CodexDeck1Canvas(
                         }
 
                         items(
-                            items = session.items,
-                            key = { it.id },
-                        ) { item ->
-                            CodexTranscriptCard(
-                                item = item,
-                                autoReview = session.autoReviews[item.id],
-                                capabilities = capabilities,
-                                speakingItemId = voiceState.speakingItemId,
-                                threadId = session.activeThreadId,
-                                onOpenDiffWorkbench = onOpenDiffWorkbench,
-                                onOpenTerminalWorkbench = onOpenTerminalWorkbench,
-                                onReuseInComposer = { txt -> textFieldState.setTextAndPlaceCursorAtEnd(txt) },
-                                onEditAndRevert = { turnId, txt -> controller.revertAndEditTurn(turnId, txt) },
-                                onOpenFileAtLine = onOpenFileAtLine,
-                                onForkThread = {
-                                    session.activeThreadId?.let { controller.forkThread(it) }
-                                },
-                                onToggleReadAloud = { id, txt ->
-                                    CodexVoiceHelper.shared.toggleReadAloud(ctx, id, txt)
-                                },
-                                onApprovePlan = { planMd ->
-                                    controller.approvePlanAndImplement(ctx, planMd)
-                                },
-                                onApproveGuardianDenied = { review ->
-                                    controller.approveGuardianDeniedAction(review)
-                                },
-                                onOpenSubAgentThread = { subTid ->
-                                    controller.openThread(subTid)
-                                },
-                                onQuickReply = { reply ->
-                                    controller.sendOrQueuePrompt(ctx, reply)
-                                },
-                            )
+                            items = feedEntries,
+                            key = { it.stableKey },
+                        ) { entry ->
+                            when (entry) {
+                                is ChatFeedEntry.SingleItem -> {
+                                    CodexTranscriptCard(
+                                        item = entry.item,
+                                        autoReview = session.autoReviews[entry.item.id],
+                                        capabilities = capabilities,
+                                        speakingItemId = voiceState.speakingItemId,
+                                        threadId = session.activeThreadId,
+                                        onOpenDiffWorkbench = onOpenDiffWorkbench,
+                                        onOpenTerminalWorkbench = onOpenTerminalWorkbench,
+                                        onReuseInComposer = { txt -> textFieldState.setTextAndPlaceCursorAtEnd(txt) },
+                                        onEditAndRevert = { turnId, txt -> controller.revertAndEditTurn(turnId, txt) },
+                                        onOpenFileAtLine = onOpenFileAtLine,
+                                        onForkThread = {
+                                            session.activeThreadId?.let { controller.forkThread(it) }
+                                        },
+                                        onToggleReadAloud = { id, txt ->
+                                            CodexVoiceHelper.shared.toggleReadAloud(ctx, id, txt)
+                                        },
+                                        onApprovePlan = { planMd ->
+                                            controller.approvePlanAndImplement(ctx, planMd)
+                                        },
+                                        onApproveGuardianDenied = { review ->
+                                            controller.approveGuardianDeniedAction(review)
+                                        },
+                                        onOpenSubAgentThread = { subTid ->
+                                            controller.openThread(subTid)
+                                        },
+                                        onQuickReply = { reply ->
+                                            controller.sendOrQueuePrompt(ctx, reply)
+                                        },
+                                    )
+                                }
+                                is ChatFeedEntry.ActivityGroup -> {
+                                    TurnActivityAccordionCard(
+                                        group = entry,
+                                        autoReviews = session.autoReviews,
+                                        capabilities = capabilities,
+                                        speakingItemId = voiceState.speakingItemId,
+                                        threadId = session.activeThreadId,
+                                        onOpenDiffWorkbench = onOpenDiffWorkbench,
+                                        onOpenTerminalWorkbench = onOpenTerminalWorkbench,
+                                        onReuseInComposer = { txt -> textFieldState.setTextAndPlaceCursorAtEnd(txt) },
+                                        onEditAndRevert = { turnId, txt -> controller.revertAndEditTurn(turnId, txt) },
+                                        onOpenFileAtLine = onOpenFileAtLine,
+                                        onForkThread = {
+                                            session.activeThreadId?.let { controller.forkThread(it) }
+                                        },
+                                        onToggleReadAloud = { id, txt ->
+                                            CodexVoiceHelper.shared.toggleReadAloud(ctx, id, txt)
+                                        },
+                                        onApprovePlan = { planMd ->
+                                            controller.approvePlanAndImplement(ctx, planMd)
+                                        },
+                                        onApproveGuardianDenied = { review ->
+                                            controller.approveGuardianDeniedAction(review)
+                                        },
+                                        onOpenSubAgentThread = { subTid ->
+                                            controller.openThread(subTid)
+                                        },
+                                        onQuickReply = { reply ->
+                                            controller.sendOrQueuePrompt(ctx, reply)
+                                        },
+                                    )
+                                }
+                                is ChatFeedEntry.ChangedFilesSummary -> {
+                                    ChangedFilesSummaryCard(
+                                        summary = entry,
+                                        onOpenDiffWorkbench = onOpenDiffWorkbench,
+                                        onOpenFileAtLine = onOpenFileAtLine,
+                                    )
+                                }
+                            }
                         }
 
                         if (session.turnInFlight || session.activeHooks.isNotEmpty()) {
@@ -644,7 +711,8 @@ fun CodexDeck1Canvas(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .align(Alignment.BottomCenter),
+                .align(Alignment.BottomCenter)
+                .onSizeChanged { bottomDockHeightPx = it.height },
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (session.items.isNotEmpty()) {
@@ -653,6 +721,25 @@ fun CodexDeck1Canvas(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (userTurnAnchors.size >= 2) {
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(p.surfaceElevated.copy(alpha = 0.94f))
+                                .border(0.5.dp, p.borderStrong, CircleShape)
+                                .clickable { showTurnJumperSheet = true }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(Lucide.History, tr("轮次导航", "Jump to turn"), tint = p.inkSecondary, modifier = Modifier.size(13.dp))
+                            Text(
+                                text = tr("${userTurnAnchors.size} 轮", "${userTurnAnchors.size} turns"),
+                                style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp),
+                                color = p.inkSecondary,
+                            )
+                        }
+                    }
                     AnimatedVisibility(visible = tailFollow.showJumpToTop, enter = fadeIn(), exit = fadeOut()) {
                         Box(
                             modifier = Modifier
@@ -736,9 +823,76 @@ fun CodexDeck1Canvas(
                 },
                 onInterrupt = { controller.interruptActiveTurn() },
                 onOpenModelsScreen = onOpenModelsScreen,
+                onOpenExecutionSheet = { showExecutionSheet = true },
                 onOpenRealtimeVoice = { showRealtimeVoiceSheet = true },
                 controller = controller,
             )
+        }
+    }
+
+    // --- Multi-Turn Quick-Jump Navigator Sheet ---
+    if (showTurnJumperSheet && userTurnAnchors.isNotEmpty()) {
+        val jumpSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showTurnJumperSheet = false },
+            sheetState = jumpSheetState,
+            containerColor = p.bg,
+            contentColor = p.ink,
+            shape = codexSquircle(CodexRadii.Sheet),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = tr("对话轮次导航（${userTurnAnchors.size} 轮）", "Jump to Turn (${userTurnAnchors.size})"),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = p.ink,
+                )
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(userTurnAnchors.size, key = { userTurnAnchors[it].first }) { idx ->
+                        val (feedIndex, previewText) = userTurnAnchors[idx]
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(codexSquircle(CodexRadii.Card))
+                                .background(p.surface)
+                                .border(0.5.dp, p.border, codexSquircle(CodexRadii.Card))
+                                .clickable {
+                                    showTurnJumperSheet = false
+                                    scope.launch {
+                                        val targetIdx = feedIndex + (if (hasLoadEarlier) 1 else 0)
+                                        listState.animateScrollToItem(targetIdx.coerceAtLeast(0))
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "#${idx + 1}",
+                                style = CodexTabularMonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                                color = p.accent,
+                            )
+                            Text(
+                                text = previewText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = p.ink,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Icon(Lucide.ChevronRight, null, tint = p.inkMuted, modifier = Modifier.size(14.dp))
+                        }
+                    }
+                }
+            }
         }
     }
 
