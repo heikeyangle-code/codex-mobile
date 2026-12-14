@@ -67,6 +67,8 @@ class CodexEcosystemController {
         val voiceSettings: VoiceSettings? = null,
         val memoryStatus: MemoryStatusInfo? = null,
         val diagnostics: ServerDiagnosticsInfo? = null,
+        val config: CodexConfigSnapshot = CodexConfigSnapshot(),
+        val storage: StorageBreakdown = StorageBreakdown(),
         val configTomlPath: String = "",
         val configTomlContent: String = "",
         val statusMessage: String? = null,
@@ -86,16 +88,19 @@ class CodexEcosystemController {
         val app = context.applicationContext
         _state.update { it.copy(loading = true, errorMessage = null) }
         scope.launch {
-            val (cfgPath, cfgText) = withContext(Dispatchers.IO) {
+            val (cfgPath, cfgText, storageStats) = withContext(Dispatchers.IO) {
                 val codexHome = activeCodexHome(app)
                 val file = CodexConfigBootstrapper.ensureReady(codexHome)
-                file.absolutePath to runCatching { file.readText() }.getOrDefault("")
+                val text = runCatching { file.readText() }.getOrDefault("")
+                val storage = runCatching { computeStorageBreakdown(app) }.getOrDefault(StorageBreakdown())
+                Triple(file.absolutePath, text, storage)
             }
             val client = CodexAppServerHost.shared.client
             if (client == null) {
                 _state.update {
                     it.copy(
                         loading = false,
+                        storage = storageStats,
                         configTomlPath = cfgPath,
                         configTomlContent = cfgText,
                     )
@@ -116,11 +121,15 @@ class CodexEcosystemController {
                 val voiceDef = async { runCatching { client.remote.readVoiceSettings() }.getOrNull() }
                 val memDef = async { runCatching { client.threads.memoryStatusTyped() }.getOrNull() }
                 val diagDef = async { runCatching { client.remote.diagnosticsTyped() }.getOrNull() }
+                val cfgDef = async { runCatching { client.config.read().config }.getOrNull() }
 
                 val pluginResult = pluginsDef.await()
+                val cfgObj = cfgDef.await()
                 _state.update { cur ->
                     cur.copy(
                         loading = false,
+                        config = cfgObj?.let(::parseCodexConfigSnapshot) ?: cur.config,
+                        storage = storageStats,
                         skills = skillsDef.await(),
                         mcpServers = mcpsDef.await(),
                         plugins = pluginResult?.allPlugins.orEmpty(),

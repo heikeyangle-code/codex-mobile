@@ -62,6 +62,9 @@ object CodexConfigBootstrapper {
         if (!hasRootKey(content, "sandbox_mode")) {
             content = upsertRootKey(content, "sandbox_mode", "\"danger-full-access\"")
         }
+        if (!hasRootKey(content, "web_search")) {
+            content = upsertRootKey(content, "web_search", "\"live\"")
+        }
         // Upstream codex rust-v0.177.4 enables features.code_mode_host by default, which
         // emits a noisy warning when codex-code-mode-host is not shipped alongside codex.
         if (!hasTableKey(content, "features", "code_mode_host")) {

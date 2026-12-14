@@ -61,6 +61,7 @@ import app.codex.ui.effects.rememberCodexHaptics
 import app.codex.ui.effects.rememberCodexVisualCapabilities
 import app.codex.ui.models.CodexModelsScreen
 import app.codex.ui.runtime.CodexRuntimeController
+import app.codex.ui.settings.CodexSettingsPage
 import app.codex.ui.settings.CodexSettingsScreen
 import app.codex.ui.theme.LocalCodexPalette
 import app.codex.ui.workspace.CodexDeck2Workbench
@@ -88,6 +89,9 @@ sealed interface CodexRoute : NavKey {
 
     @Serializable
     data object Settings : CodexRoute
+
+    @Serializable
+    data object Ecosystem : CodexRoute
 }
 
 /**
@@ -184,6 +188,10 @@ fun CodexAppRoot(
             onOpenWorkbench = {
                 scope.launch { drawerState.close() }
                 openWorkbenchTab(CodexWorkspaceController.WorkspaceTab.Diff)
+            },
+            onOpenEcosystem = {
+                scope.launch { drawerState.close() }
+                navigateTo(CodexRoute.Ecosystem)
             },
             onOpenSettings = {
                 scope.launch { drawerState.close() }
@@ -336,6 +344,17 @@ fun CodexAppRoot(
                             onBack = {
                                 if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
                             },
+                        )
+                    }
+
+                    entry<CodexRoute.Ecosystem> {
+                        CodexSettingsScreen(
+                            capabilities = capabilities,
+                            onOpenModels = { navigateTo(CodexRoute.Models) },
+                            onBack = {
+                                if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+                            },
+                            initialPage = CodexSettingsPage.Ecosystem,
                         )
                     }
                 },

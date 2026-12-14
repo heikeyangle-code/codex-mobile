@@ -130,9 +130,12 @@ internal fun CodexSettingsEcosystemTab(
         }
         item(key = "eco_mcp_card") {
             ModelsCard {
+                val installedNames = eco.mcpServers.map { it.name }.toSet() + eco.config.configuredMcpNames
+                val availablePresets = CURATED_MCP_PRESETS.filterNot { it.id in installedNames }
+                Column {
                 if (eco.mcpServers.isEmpty()) {
                     Text(
-                        text = tr("尚未配置 MCP 服务器，可在 config.toml 中添加 [mcp_servers]。", "No MCP servers configured. Add [mcp_servers] in config.toml."),
+                        text = tr("尚未接入 MCP 服务器，点击下方推荐预设即可一键安装并热重载。", "No MCP servers connected yet — tap a preset below for one-tap install & reload."),
                         style = MaterialTheme.typography.bodySmall,
                         color = p.inkMuted,
                         modifier = Modifier.padding(ModelsCardPadding),
@@ -233,10 +236,47 @@ internal fun CodexSettingsEcosystemTab(
                                             }
                                         }
                                     }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        FormActionChip(
+                                            label = tr("停用", "Disable"),
+                                            onClick = { ecoController.toggleMcpServerEnabled(ctx, srv.name, false) },
+                                        )
+                                        FormActionChip(
+                                            label = tr("移除", "Remove"),
+                                            icon = Lucide.Trash2,
+                                            onClick = { ecoController.removeMcpServer(ctx, srv.name) },
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
+                }
+                if (availablePresets.isNotEmpty()) {
+                    ModelsDivider(startIndent = ModelsCardPadding)
+                    Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = tr("一键接入官方/热门 MCP 预设（免手写配置）", "One-Tap Curated MCP Presets (Zero-Form)"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = p.inkMuted,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            availablePresets.forEach { preset ->
+                                FormActionChip(
+                                    label = "+ ${tr(preset.titleZh, preset.titleEn)}",
+                                    accent = true,
+                                    onClick = { ecoController.installMcpPreset(ctx, preset) },
+                                )
+                            }
+                        }
+                    }
+                }
                 }
             }
         }

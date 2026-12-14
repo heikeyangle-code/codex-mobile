@@ -708,6 +708,7 @@ object ChannelBRepository {
     ): JsonObject = buildJsonObject {
         put("name", JsonPrimitive(displayName))
         put("base_url", JsonPrimitive("http://127.0.0.1:$port/p/$providerId/v1"))
+        put("model_catalog_url", JsonPrimitive("http://127.0.0.1:$port/p/$providerId/v1/models"))
         put("wire_api", JsonPrimitive("responses"))
         put("supports_websockets", JsonPrimitive(false))
         put("requires_openai_auth", JsonPrimitive(false))
@@ -730,6 +731,7 @@ object ChannelBRepository {
         val entries = mutableListOf(
             "name" to "\"${CodexConfigBootstrapper.escapeTomlString(displayName)}\"",
             "base_url" to "\"http://127.0.0.1:$port/p/${CodexConfigBootstrapper.escapeTomlString(providerId)}/v1\"",
+            "model_catalog_url" to "\"http://127.0.0.1:$port/p/${CodexConfigBootstrapper.escapeTomlString(providerId)}/v1/models\"",
             "wire_api" to "\"responses\"",
             "supports_websockets" to "false",
             "requires_openai_auth" to "false",

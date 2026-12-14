@@ -4,7 +4,7 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createGatewayServer } from "./server.mjs";
+import { createGatewayServer, buildCodexCatalogModelInfo } from "./server.mjs";
 import { buildAnthropicRequest, buildGeminiRequest, buildOpenAIChatRequest } from "./translator.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -410,7 +410,31 @@ async function runTests() {
     const logoutRes = await fetch(`${piBase}/_gw/auth/deepseek`, { method: "DELETE", headers: piHeaders });
     assert.equal(logoutRes.status, 200);
 
-    console.log(
+    
+  // Verify full Codex ModelInfo catalog unlock for third-party Channel B models
+  const codexInfo = buildCodexCatalogModelInfo({
+    id: "deepseek-reasoner",
+    name: "DeepSeek Reasoner",
+    provider: "deepseek",
+    reasoning: true,
+    input: ["text", "image"],
+    contextWindow: 128000,
+  }, 1);
+  assert.equal(codexInfo.slug, "deepseek-reasoner");
+  assert.equal(codexInfo.shell_type, "unified_exec");
+  assert.equal(codexInfo.apply_patch_tool_type, "freeform");
+  assert.equal(codexInfo.web_search_tool_type, "text");
+  assert.equal(codexInfo.multi_agent_version, "v2");
+  assert.equal(codexInfo.tool_mode, "direct");
+  assert.equal(codexInfo.include_skills_usage_instructions, true);
+  assert.equal(codexInfo.include_plugin_usage_instructions, true);
+  assert.equal(codexInfo.include_apps_usage_instructions, true);
+  assert.equal(codexInfo.support_verbosity, true);
+  assert.equal(codexInfo.context_window, 128000);
+  assert.deepEqual(codexInfo.input_modalities, ["text", "image"]);
+  assert.equal(codexInfo.supported_reasoning_levels.length, 6);
+
+  console.log(
       `gateway/pi-ai-responses-gateway: OK (Pi-AI v1.10.0: ${catalog.providers.length} providers, ${catalog.models.length} models, real streamSimple + OAuth + probe + catalog + assets synced)`,
     );
   } finally {
@@ -427,3 +451,4 @@ runTests().catch((err) => {
   console.error(err);
   process.exit(1);
 });
+

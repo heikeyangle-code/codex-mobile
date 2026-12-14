@@ -73,6 +73,7 @@ import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.MessageSquarePlus
 import com.composables.icons.lucide.Pencil
 import com.composables.icons.lucide.Pin
+import com.composables.icons.lucide.Plug
 import com.composables.icons.lucide.Plus
 import com.composables.icons.lucide.Search
 import com.composables.icons.lucide.Settings
@@ -103,6 +104,7 @@ fun CodexDeck0Sidebar(
     onToggleArchivedFilter: (Boolean) -> Unit,
     onOpenCommandPalette: () -> Unit,
     onOpenWorkbench: () -> Unit,
+    onOpenEcosystem: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -629,6 +631,11 @@ fun CodexDeck0Sidebar(
             icon = Lucide.Layers,
             label = tr("工作台", "Workbench"),
             onClick = onOpenWorkbench,
+        )
+        SidebarFooterItem(
+            icon = Lucide.Plug,
+            label = tr("生态中心 · MCP / 技能 / 插件", "Ecosystem · MCP / Skills / Plugins"),
+            onClick = onOpenEcosystem,
         )
         Spacer(Modifier.height(4.dp))
 

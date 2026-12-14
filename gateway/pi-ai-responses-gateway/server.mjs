@@ -249,14 +249,14 @@ async function searchDuckDuckGoHtml(query, maxResults) {
   return results;
 }
 
-async function searchBingRss(query, maxResults) {
-  const url = `https://www.bing.com/search?format=rss&q=${encodeURIComponent(query)}`;
+async function searchBingRssHost(host, query, maxResults) {
+  const url = `https://${host}/search?format=rss&q=${encodeURIComponent(query)}`;
   const resp = await fetch(url, {
     headers: {
       "user-agent": "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
       accept: "application/rss+xml, application/xml, text/xml",
     },
-    signal: AbortSignal.timeout(WEB_FETCH_TIMEOUT_MS),
+    signal: AbortSignal.timeout(6_000),
   });
   if (!resp.ok) return [];
   const xml = await resp.text();
@@ -292,20 +292,41 @@ async function searchWikipedia(query, maxResults) {
   }));
 }
 
+async function searchBingRss(query, maxResults) {
+  return searchBingRssHost("www.bing.com", query, maxResults);
+}
+
+async function searchBingCnRss(query, maxResults) {
+  return searchBingRssHost("cn.bing.com", query, maxResults);
+}
+
 export async function defaultExecuteWebSearch(query, maxResults = 6) {
   const cleanQuery = String(query || "").trim();
   const limit = Math.max(1, Math.min(10, Number(maxResults) || 6));
   if (!cleanQuery) return { query: cleanQuery, results: [], error: "Empty query" };
 
-  for (const fn of [searchDuckDuckGoHtml, searchBingRss, searchWikipedia]) {
-    try {
-      const results = await fn(cleanQuery, limit);
-      if (results.length > 0) {
-        return { query: cleanQuery, results };
-      }
-    } catch {
-      // try next search provider
+  // Race fast global & CN-reachable search engines in parallel so blocked hosts never stall 15s
+  const primaryEngines = [searchBingRss, searchBingCnRss, searchDuckDuckGoHtml];
+  try {
+    const firstHit = await Promise.any(
+      primaryEngines.map(async (fn) => {
+        const res = await fn(cleanQuery, limit);
+        if (!Array.isArray(res) || res.length === 0) throw new Error("empty");
+        return res;
+      }),
+    );
+    if (firstHit && firstHit.length > 0) {
+      return { query: cleanQuery, results: firstHit };
     }
+  } catch {
+    // Fall through to Wikipedia fallback
+  }
+
+  try {
+    const wiki = await searchWikipedia(cleanQuery, limit);
+    if (wiki.length > 0) return { query: cleanQuery, results: wiki };
+  } catch {
+    // ignore
   }
   return { query: cleanQuery, results: [], note: "No web search results returned from upstream engines." };
 }
@@ -1034,6 +1055,69 @@ async function handleUpstreamGemini(body, provider, res, stream, ctx) {
 // HTTP Loopback Server
 // ============================================================================
 
+const DEFAULT_CODEX_REASONING_LEVELS = [
+  { effort: "none", description: "Fast direct response without extra reasoning" },
+  { effort: "minimal", description: "Minimal reasoning for quick tasks" },
+  { effort: "low", description: "Light reasoning with fast turnaround" },
+  { effort: "medium", description: "Balanced reasoning depth and speed" },
+  { effort: "high", description: "Deep reasoning for complex coding & debugging" },
+  { effort: "xhigh", description: "Maximum reasoning depth for hard problems" },
+];
+
+/**
+ * Builds a spec-compliant upstream Codex `ModelInfo` entry for any Channel B model.
+ * Exposed via `GET /p/<providerId>/v1/models` (`model_catalog_url`) so upstream `codex-cli`
+ * unlocks full native Codex capabilities (`apply_patch`, `unified_exec`, `web_search`,
+ * `multi_agent` v2, skills/plugins/apps instructions, verbosity, reasoning levels)
+ * for every third-party model without modifying upstream `codex-cli`!
+ */
+export function buildCodexCatalogModelInfo(m, priority = 10) {
+  const slug = String(m.id || "").trim();
+  const displayName = String(m.name || slug).trim() || slug;
+  const ctxWindow = Number(m.contextWindow || m.context_window || 200_000);
+  const supportsReasoning = m.reasoning !== false;
+  const rawInput = Array.isArray(m.input) ? m.input : ["text", "image"];
+  const modalities = ["text"];
+  if (rawInput.includes("image")) modalities.push("image");
+  return {
+    slug,
+    display_name: displayName,
+    description: `${m.provider ? `[${m.provider}] ` : ""}${displayName} via Pi-AI Gateway`,
+    default_reasoning_level: supportsReasoning ? "medium" : null,
+    supported_reasoning_levels: supportsReasoning ? DEFAULT_CODEX_REASONING_LEVELS : [],
+    shell_type: "unified_exec",
+    visibility: "list",
+    supported_in_api: true,
+    priority,
+    additional_speed_tiers: [],
+    service_tiers: [],
+    default_service_tier: null,
+    availability_nux: null,
+    upgrade: null,
+    include_skills_usage_instructions: true,
+    include_plugin_usage_instructions: true,
+    include_apps_usage_instructions: true,
+    supports_reasoning_summary_parameter: true,
+    default_reasoning_summary: "auto",
+    support_verbosity: true,
+    default_verbosity: "medium",
+    apply_patch_tool_type: "freeform",
+    web_search_tool_type: "text",
+    truncation_policy: { mode: "tokens", limit: 10_000 },
+    supports_image_detail_original: modalities.includes("image"),
+    context_window: ctxWindow,
+    max_context_window: ctxWindow,
+    auto_compact_token_limit: null,
+    effective_context_window_percent: 95,
+    experimental_supported_tools: ["clock"],
+    input_modalities: modalities,
+    supports_search_tool: false,
+    use_responses_lite: false,
+    tool_mode: "direct",
+    multi_agent_version: "v2",
+  };
+}
+
 export function createGatewayServer({
   port = 0,
   host = DEFAULT_HOST,
@@ -1231,11 +1315,48 @@ export function createGatewayServer({
     }
 
     if (req.method === "GET" && route.endpoint === "models") {
-      const piList = route.providerId
-        ? piRuntime.models.getModels(route.providerId)
+      const legacyProviders = resolveLegacyProviders();
+      const pid = route.providerId;
+      const piList = pid
+        ? piRuntime.models.getModels(pid)
         : piRuntime.models.getModels();
-      const data = piList.map((m) => ({ id: m.id, object: "model", owned_by: m.provider }));
-      sendJson(res, 200, { object: "list", data });
+      const seen = new Map();
+      const addModel = (entry) => {
+        if (!entry || !entry.id) return;
+        const id = String(entry.id).trim();
+        if (!id || seen.has(id)) return;
+        seen.set(id, entry);
+      };
+      for (const m of piList) addModel(m);
+      if (pid && legacyProviders[pid]?.models) {
+        for (const m of legacyProviders[pid].models) {
+          addModel({
+            id: typeof m === "string" ? m : m.id,
+            name: typeof m === "string" ? m : (m.name || m.id),
+            provider: pid,
+            reasoning: typeof m === "object" ? m.reasoning !== false : true,
+            input: typeof m === "object" && Array.isArray(m.input) ? m.input : ["text", "image"],
+            contextWindow: typeof m === "object" ? (m.contextWindow || 200_000) : 200_000,
+          });
+        }
+      } else if (!pid) {
+        for (const [lpid, lp] of Object.entries(legacyProviders)) {
+          for (const m of (lp.models || [])) {
+            addModel({
+              id: typeof m === "string" ? m : m.id,
+              name: typeof m === "string" ? m : (m.name || m.id),
+              provider: lpid,
+              reasoning: typeof m === "object" ? m.reasoning !== false : true,
+              input: typeof m === "object" && Array.isArray(m.input) ? m.input : ["text", "image"],
+              contextWindow: typeof m === "object" ? (m.contextWindow || 200_000) : 200_000,
+            });
+          }
+        }
+      }
+      const catalogList = Array.from(seen.values());
+      const data = catalogList.map((m) => ({ id: m.id, object: "model", owned_by: m.provider || pid || "channel-b" }));
+      const models = catalogList.map((m, idx) => buildCodexCatalogModelInfo(m, idx + 1));
+      sendJson(res, 200, { object: "list", data, models });
       return;
     }
 

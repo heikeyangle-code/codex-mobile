@@ -90,13 +90,18 @@ import com.composables.icons.lucide.Palette
 import com.composables.icons.lucide.Plug
 import com.composables.icons.lucide.RefreshCw
 import com.composables.icons.lucide.Server
+import com.composables.icons.lucide.ShieldCheck
+import com.composables.icons.lucide.SlidersHorizontal
 import com.composables.icons.lucide.Sparkles
 import com.composables.icons.lucide.Volume2
 import com.composables.icons.lucide.Wrench
 import com.composables.icons.lucide.X
 
-private enum class SettingsPage {
+enum class CodexSettingsPage {
     Home,
+    ToolsSecurity,
+    ContextMemory,
+    ResourcesStorage,
     Appearance,
     LanguageVoice,
     Ecosystem,
@@ -107,7 +112,7 @@ private data class SettingsSearchHit(
     val title: String,
     val subtitle: String,
     val keywords: String,
-    val targetPage: SettingsPage?, // null => open Models Hub
+    val targetPage: CodexSettingsPage?, // null => open Models Hub
 )
 
 /**
@@ -125,6 +130,7 @@ fun CodexSettingsScreen(
     capabilities: CodexVisualCapabilities,
     onOpenModels: () -> Unit,
     onBack: () -> Unit,
+    initialPage: CodexSettingsPage = CodexCodexSettingsPage.Home,
 ) {
     val p = LocalCodexPalette.current
     val ctx = LocalContext.current
@@ -138,11 +144,11 @@ fun CodexSettingsScreen(
     val customProviders by ChannelBRepository.providers.collectAsStateWithLifecycle()
     val piCatalog by ChannelBRepository.catalog.collectAsStateWithLifecycle()
 
-    var currentPage by remember { mutableStateOf(SettingsPage.Home) }
+    var currentPage by remember(initialPage) { mutableStateOf(initialPage) }
     var searchQuery by remember { mutableStateOf("") }
 
-    BackHandler(enabled = currentPage != SettingsPage.Home) {
-        currentPage = SettingsPage.Home
+    BackHandler(enabled = currentPage != CodexCodexSettingsPage.Home && initialPage == CodexCodexSettingsPage.Home) {
+        currentPage = CodexCodexSettingsPage.Home
     }
 
     LaunchedEffect(session.ecosystemRefreshEpoch) {
@@ -150,11 +156,14 @@ fun CodexSettingsScreen(
     }
 
     val pageTitle = when (currentPage) {
-        SettingsPage.Home -> tr("设置", "Settings")
-        SettingsPage.Appearance -> tr("外观与主题", "Appearance & Themes")
-        SettingsPage.LanguageVoice -> tr("语言与实时语音", "Language & Voice")
-        SettingsPage.Ecosystem -> tr("扩展、MCP 与生态", "Ecosystem & Extensions")
-        SettingsPage.System -> tr("引擎、远程与系统", "Engine, Remote & System")
+        CodexCodexSettingsPage.Home -> tr("设置", "Settings")
+        CodexCodexSettingsPage.ToolsSecurity -> tr("工具、沙箱与安全", "Tools, Sandbox & Security")
+        CodexCodexSettingsPage.ContextMemory -> tr("上下文、推理与记忆", "Context, Reasoning & Memory")
+        CodexCodexSettingsPage.ResourcesStorage -> tr("资源、存储与隐私", "Resources, Storage & Privacy")
+        CodexCodexSettingsPage.Appearance -> tr("外观与主题", "Appearance & Themes")
+        CodexCodexSettingsPage.LanguageVoice -> tr("语言与实时语音", "Language & Voice")
+        CodexCodexSettingsPage.Ecosystem -> tr("扩展、MCP 与生态", "Ecosystem & Extensions")
+        CodexCodexSettingsPage.System -> tr("引擎、远程与系统", "Engine, Remote & System")
     }
 
     Column(
@@ -174,8 +183,8 @@ fun CodexSettingsScreen(
         ) {
             IconButton(
                 onClick = {
-                    if (currentPage != SettingsPage.Home) {
-                        currentPage = SettingsPage.Home
+                    if (currentPage != CodexCodexSettingsPage.Home && initialPage == CodexCodexSettingsPage.Home) {
+                        currentPage = CodexCodexSettingsPage.Home
                     } else {
                         onBack()
                     }
@@ -193,7 +202,7 @@ fun CodexSettingsScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (currentPage == SettingsPage.Home) {
+                if (currentPage == CodexCodexSettingsPage.Home) {
                     Text(
                         text = "Codex ${BuildConfig.VERSION_NAME} · ${BuildConfig.UPSTREAM_CODEX_TAG} · ${capabilities.tier.name}",
                         style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp),
@@ -227,7 +236,7 @@ fun CodexSettingsScreen(
         }
 
         when (currentPage) {
-            SettingsPage.Home -> SettingsHomeView(
+            CodexCodexSettingsPage.Home -> SettingsHomeView(
                 query = searchQuery,
                 onQueryChange = { searchQuery = it },
                 account = session.account ?: modelsUi.account,
@@ -242,24 +251,42 @@ fun CodexSettingsScreen(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
 
-            SettingsPage.Appearance -> AppearanceSettingsPage(
-                ecoController = ecoController,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-            )
-
-            SettingsPage.LanguageVoice -> LanguageVoiceSettingsPage(
+            CodexCodexSettingsPage.ToolsSecurity -> ToolsSecuritySettingsPage(
                 eco = eco,
                 ecoController = ecoController,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
 
-            SettingsPage.Ecosystem -> CodexSettingsEcosystemTab(
+            CodexCodexSettingsPage.ContextMemory -> ContextMemorySettingsPage(
                 eco = eco,
                 ecoController = ecoController,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
 
-            SettingsPage.System -> CodexSettingsSystemTab(
+            CodexCodexSettingsPage.ResourcesStorage -> ResourcesStorageSettingsPage(
+                eco = eco,
+                ecoController = ecoController,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+
+            CodexCodexSettingsPage.Appearance -> AppearanceSettingsPage(
+                ecoController = ecoController,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+
+            CodexCodexSettingsPage.LanguageVoice -> LanguageVoiceSettingsPage(
+                eco = eco,
+                ecoController = ecoController,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+
+            CodexCodexSettingsPage.Ecosystem -> CodexSettingsEcosystemTab(
+                eco = eco,
+                ecoController = ecoController,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+
+            CodexCodexSettingsPage.System -> CodexSettingsSystemTab(
                 eco = eco,
                 ecoController = ecoController,
                 rt = rt,
@@ -283,7 +310,7 @@ private fun SettingsHomeView(
     eco: CodexEcosystemController.EcosystemUiState,
     rt: CodexRuntimeController.RuntimeUiState,
     onOpenModels: () -> Unit,
-    onNavigate: (SettingsPage) -> Unit,
+    onNavigate: (CodexSettingsPage) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val p = LocalCodexPalette.current
@@ -298,52 +325,70 @@ private fun SettingsHomeView(
                 targetPage = null,
             ),
             SettingsSearchHit(
+                title = tr("工具、沙箱与安全策略", "Tools, Sandbox & Security"),
+                subtitle = tr("命令审批、AI 自动护航审查、沙箱读写与联网权限、Web 搜索与登录 Shell", "Approval policy, auto-review, sandbox mode, network access, web search & shell"),
+                keywords = "approval sandbox network web search shell timeout security guardian review 审批 沙箱 网络 安全 联网 搜索 终端 工具 超时",
+                targetPage = CodexSettingsPage.ToolsSecurity,
+            ),
+            SettingsSearchHit(
+                title = tr("上下文、推理与记忆管理", "Context, Reasoning & Memory"),
+                subtitle = tr("默认思考强度、输出详略、服务档位、自动压缩阈值、提示词注入与跨会话记忆", "Reasoning effort, verbosity, service tier, auto-compact tokens, context injection & memory"),
+                keywords = "context compact token reasoning effort plan summary verbosity tier priority flex memory history 上下文 压缩 推理 思考 详略 记忆 历史 提示词",
+                targetPage = CodexSettingsPage.ContextMemory,
+            ),
+            SettingsSearchHit(
+                title = tr("资源、存储与隐私", "Resources, Storage & Privacy"),
+                subtitle = tr("磁盘占用分析、安全清理缓存、压缩会话日志、线程卸载延迟、AGENTS.md 预算与遥测开关", "Disk breakdown, cache cleaner, rollout compression, thread unload, AGENTS.md limit & privacy"),
+                keywords = "storage disk cache clean resource memory unload agents privacy analytics telemetry update 存储 磁盘 缓存 清理 资源 内存 隐私 遥测 更新",
+                targetPage = CodexSettingsPage.ResourcesStorage,
+            ),
+            SettingsSearchHit(
                 title = tr("MCP 服务器", "MCP Servers"),
                 subtitle = tr("外部工具服务器、资源浏览与工具调用测试", "External tool servers, resources, and tool test calls"),
                 keywords = "mcp server tool stdio http sse resource 服务器 工具",
-                targetPage = SettingsPage.Ecosystem,
+                targetPage = CodexSettingsPage.Ecosystem,
             ),
             SettingsSearchHit(
                 title = tr("技能、插件与连接器", "Skills, Plugins & Apps"),
                 subtitle = tr("管理 Skills 目录、Marketplace 插件市场与 Apps", "Manage Skills roots, Plugin Marketplaces, and Apps"),
                 keywords = "skill plugin marketplace app connector extension 技能 插件 市场 扩展",
-                targetPage = SettingsPage.Ecosystem,
+                targetPage = CodexSettingsPage.Ecosystem,
             ),
             SettingsSearchHit(
                 title = tr("Hooks 与实验特性", "Hooks & Experimental Features"),
                 subtitle = tr("查看会话钩子并启停 Codex 实验功能开关", "Inspect session hooks and toggle Codex experimental feature flags"),
                 keywords = "hook experimental feature flag 钩子 实验 功能",
-                targetPage = SettingsPage.Ecosystem,
+                targetPage = CodexSettingsPage.Ecosystem,
             ),
             SettingsSearchHit(
                 title = tr("外观、主题与液态玻璃", "Appearance, Themes & Optical Glass"),
                 subtitle = tr("15 套官方主题预设（同步 [tui] theme）、深浅模式、AMOLED 纯黑与动态减弱", "15 official presets (synced to [tui] theme), dark/light, AMOLED black & motion"),
                 keywords = "theme appearance color dark light amoled blur glass shimmer motion 主题 外观 配色 深色 浅色 纯黑 模糊",
-                targetPage = SettingsPage.Appearance,
+                targetPage = CodexSettingsPage.Appearance,
             ),
             SettingsSearchHit(
                 title = tr("界面语言与实时语音", "Language & Realtime Voice"),
                 subtitle = tr("零重启切换中/英双语界面，选择 Codex 实时语音音色", "Zero-restart EN/ZH switch and Codex Realtime Voice selection"),
                 keywords = "language chinese english bilingual voice realtime audio 语言 中文 英文 语音 音色",
-                targetPage = SettingsPage.LanguageVoice,
+                targetPage = CodexSettingsPage.LanguageVoice,
             ),
             SettingsSearchHit(
                 title = tr("引擎与双系统运行环境", "Engine & Dual-OS Runtime"),
                 subtitle = tr("Ubuntu 24.04 四引擎容器 / 原生 Termux 切换、自检修复与电池优化", "Ubuntu 24.04 4-engine container / Native Termux, repair & battery optimization"),
                 keywords = "runtime engine ubuntu termux proot proroot tawcroot repair battery 运行时 引擎 容器 修复",
-                targetPage = SettingsPage.System,
+                targetPage = CodexSettingsPage.System,
             ),
             SettingsSearchHit(
                 title = tr("远程控制与设备配对", "Remote Control & Pairing"),
                 subtitle = tr("连接远程 Codex Desktop 服务端、管理已配对客户端", "Connect remote Codex server and manage paired clients"),
                 keywords = "remote control pair desktop client token 远程 配对 桌面",
-                targetPage = SettingsPage.System,
+                targetPage = CodexSettingsPage.System,
             ),
             SettingsSearchHit(
                 title = tr("config.toml、记忆与诊断", "config.toml, Memory & Diagnostics"),
                 subtitle = tr("直接编辑 ~/.codex/config.toml、导入外部代理配置、查看记忆与诊断报告", "Edit ~/.codex/config.toml, import external configs, view memory & diagnostics"),
                 keywords = "config toml memory diagnostics external import rollout 配置 记忆 诊断 导入",
-                targetPage = SettingsPage.System,
+                targetPage = CodexSettingsPage.System,
             ),
         )
     }
@@ -423,6 +468,63 @@ private fun SettingsHomeView(
             )
         }
 
+        // 2.5 Group 0: Codex Core, Context & Resources (Zero-Form Native Controls)
+        item(key = "home_grp_core") {
+            val cfg = eco.config
+            val approvalText = when (cfg.approvalPolicy) {
+                "never" -> tr("自动放行", "Never Ask")
+                "untrusted" -> tr("仅未信任", "Untrusted")
+                else -> tr("按需审批", "On Request")
+            }
+            val sandboxText = when (cfg.sandboxMode) {
+                "read-only" -> tr("只读", "Read-Only")
+                "danger-full-access" -> tr("完全访问", "Full Access")
+                else -> tr("工作区可写", "Workspace")
+            }
+            val wsText = when (cfg.webSearch) {
+                "live" -> tr("实时联网", "Live Web")
+                "indexed" -> tr("索引搜索", "Indexed")
+                "disabled" -> tr("搜索关闭", "Web Off")
+                else -> tr("缓存搜索", "Cached")
+            }
+            val compactText = cfg.autoCompactTokenLimit?.let { "${it / 1000}K" } ?: tr("自动压缩", "Auto Compact")
+            val memText = if (cfg.memoriesUseMemories) tr("记忆已开", "Memory On") else tr("记忆已关", "Memory Off")
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ModelsSectionLabel(tr("工具、上下文与资源", "Tools, Context & Resources"))
+                ModelsCard {
+                    Column {
+                        SettingsEntryRow(
+                            title = tr("工具、沙箱与安全", "Tools, Sandbox & Security"),
+                            supporting = "$approvalText · $sandboxText · $wsText",
+                            icon = Lucide.ShieldCheck,
+                            iconTint = p.accent,
+                            onClick = { onNavigate(CodexSettingsPage.ToolsSecurity) },
+                        )
+                        ModelsDivider(startIndent = 64.dp)
+                        SettingsEntryRow(
+                            title = tr("上下文、推理与记忆", "Context, Reasoning & Memory"),
+                            supporting = "${cfg.reasoningEffort} · $compactText · $memText",
+                            icon = Lucide.SlidersHorizontal,
+                            iconTint = p.info,
+                            onClick = { onNavigate(CodexSettingsPage.ContextMemory) },
+                        )
+                        ModelsDivider(startIndent = 64.dp)
+                        SettingsEntryRow(
+                            title = tr("资源、存储与隐私", "Resources, Storage & Privacy"),
+                            supporting = tr(
+                                "总占用 ${formatByteSize(eco.storage.totalBytes)} · 可清理缓存 ${formatByteSize(eco.storage.cacheBytes)}",
+                                "Total ${formatByteSize(eco.storage.totalBytes)} · Cache ${formatByteSize(eco.storage.cacheBytes)}",
+                            ),
+                            icon = Lucide.HardDrive,
+                            iconTint = p.warning,
+                            onClick = { onNavigate(CodexSettingsPage.ResourcesStorage) },
+                        )
+                    }
+                }
+            }
+        }
+
         // 3. Group 1: Ecosystem & Extensions
         item(key = "home_grp_eco") {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -439,7 +541,7 @@ private fun SettingsHomeView(
                             icon = Lucide.Server,
                             iconTint = p.accent,
                             trailingBadge = if (eco.mcpServers.isNotEmpty()) "${eco.mcpServers.size}" else null,
-                            onClick = { onNavigate(SettingsPage.Ecosystem) },
+                            onClick = { onNavigate(CodexSettingsPage.Ecosystem) },
                         )
                         ModelsDivider(startIndent = 64.dp)
                         val skillPluginCount = eco.skills.size + eco.plugins.size
@@ -452,7 +554,7 @@ private fun SettingsHomeView(
                             icon = Lucide.Plug,
                             iconTint = p.success,
                             trailingBadge = if (skillPluginCount > 0) "$skillPluginCount" else null,
-                            onClick = { onNavigate(SettingsPage.Ecosystem) },
+                            onClick = { onNavigate(CodexSettingsPage.Ecosystem) },
                         )
                         ModelsDivider(startIndent = 64.dp)
                         val enabledExp = eco.experimentalFeatures.count { it.enabled }
@@ -464,7 +566,7 @@ private fun SettingsHomeView(
                             ),
                             icon = Lucide.Wrench,
                             iconTint = p.info,
-                            onClick = { onNavigate(SettingsPage.Ecosystem) },
+                            onClick = { onNavigate(CodexSettingsPage.Ecosystem) },
                         )
                     }
                 }
@@ -488,7 +590,7 @@ private fun SettingsHomeView(
                                 if (CodexThemeStore.amoledPureBlackState) " · AMOLED" else "",
                             icon = Lucide.Palette,
                             iconTint = p.accent,
-                            onClick = { onNavigate(SettingsPage.Appearance) },
+                            onClick = { onNavigate(CodexSettingsPage.Appearance) },
                         )
                         ModelsDivider(startIndent = 64.dp)
                         val langLabel = when (CodexLocale.currentLanguageState) {
@@ -506,7 +608,7 @@ private fun SettingsHomeView(
                             },
                             icon = Lucide.Globe,
                             iconTint = p.info,
-                            onClick = { onNavigate(SettingsPage.LanguageVoice) },
+                            onClick = { onNavigate(CodexSettingsPage.LanguageVoice) },
                         )
                     }
                 }
@@ -530,7 +632,7 @@ private fun SettingsHomeView(
                             supporting = "${rt.activeSystem.name} · ${rt.activeEngine.name} · $phaseText",
                             icon = Lucide.HardDrive,
                             iconTint = p.accent,
-                            onClick = { onNavigate(SettingsPage.System) },
+                            onClick = { onNavigate(CodexSettingsPage.System) },
                         )
                         ModelsDivider(startIndent = 64.dp)
                         val rcActive = eco.remoteControl?.enabled == true
@@ -544,7 +646,7 @@ private fun SettingsHomeView(
                             icon = Lucide.Cpu,
                             iconTint = if (rcActive) p.success else p.inkSecondary,
                             trailingBadge = if (rcActive) tr("已开启", "ON") else null,
-                            onClick = { onNavigate(SettingsPage.System) },
+                            onClick = { onNavigate(CodexSettingsPage.System) },
                         )
                         ModelsDivider(startIndent = 64.dp)
                         SettingsEntryRow(
@@ -552,7 +654,7 @@ private fun SettingsHomeView(
                             supporting = tr("原子编辑 ~/.codex/config.toml、导入外部配置与运行诊断", "Edit ~/.codex/config.toml, import external configs & diagnostics"),
                             icon = Lucide.FileCode2,
                             iconTint = p.inkSecondary,
-                            onClick = { onNavigate(SettingsPage.System) },
+                            onClick = { onNavigate(CodexSettingsPage.System) },
                         )
                     }
                 }
