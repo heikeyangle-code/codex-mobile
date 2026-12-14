@@ -85,7 +85,7 @@ class CodexRuntimeContractTest {
 
         val bootstrapped = CodexConfigBootstrapper.bootstrapContent("")
         assertTrue(bootstrapped.contains("cli_auth_credentials_store = \"file\""))
-        assertTrue(bootstrapped.contains("code_mode_host = false"))
+        assertTrue(bootstrapped.contains("code_mode_host = true"))
     }
 
     @Test

@@ -389,6 +389,7 @@ async function main() {
     ["ripgrep", `ripgrep${PAYLOAD_SUFFIX}`],
     ["fd", `fd${PAYLOAD_SUFFIX}`],
     ["codexLinuxMusl", `codex-cli${PAYLOAD_SUFFIX}`],
+    ["codexCodeModeHost", `codex-code-mode-host${PAYLOAD_SUFFIX}`],
   ];
   for (const [name, out] of passthrough) {
     const src = join(CACHE, artifacts[name].url.split("/").pop());

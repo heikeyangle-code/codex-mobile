@@ -160,6 +160,11 @@
       "url": "https://github.com/coderredlab/proroot/releases/download/v1.2.8/libproroot-stub-loader.so",
       "sha256": "06c6624db3bdc45b9ced151cd781df439a37b47731d244b93e9d6a58cd48cde0",
       "why": "Proroot v1.2.8 static/static-pie stub loader"
+    },
+    "codexCodeModeHost": {
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-code-mode-host-aarch64-unknown-linux-musl.tar.gz",
+      "sha256": "5137c24c435d6f1b1bc6961eb76774633e9672d4ae0ae4df915d021f2dac4dc4",
+      "why": "Official OpenAI Codex V8 gRPC host binary for Code Mode (exec/wait)"
     }
   }
 }

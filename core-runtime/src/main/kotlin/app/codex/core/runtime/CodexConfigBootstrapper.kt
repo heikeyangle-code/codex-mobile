@@ -65,13 +65,9 @@ object CodexConfigBootstrapper {
         if (!hasRootKey(content, "web_search")) {
             content = upsertRootKey(content, "web_search", "\"live\"")
         }
-        // Upstream codex rust-v0.177.4 enables features.code_mode_host by default, which
-        // emits a noisy warning when codex-code-mode-host is not shipped alongside codex.
+        // Ship codex-code-mode-host alongside codex and enable code_mode_host (upstream default).
         if (!hasTableKey(content, "features", "code_mode_host")) {
-            content = upsertTableKey(content, "features", "code_mode_host", "false")
-        }
-        if (!hasTableKey(content, "features", "code_mode")) {
-            content = upsertTableKey(content, "features", "code_mode", "false")
+            content = upsertTableKey(content, "features", "code_mode_host", "true")
         }
         if (!hasTableKey(content, "features", "use_linux_sandbox_bwrap")) {
             content = upsertTableKey(content, "features", "use_linux_sandbox_bwrap", "false")

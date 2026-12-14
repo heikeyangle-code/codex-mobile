@@ -778,6 +778,7 @@ class TermuxProvisioner(
                 tmpDest.delete()
                 TermuxRelocation.setPosixMode(paths.codexBinary, "rwxr-xr-x", executable = true)
             }
+            installCodeModeHostAssetIfPresent()
             writeStampAtomically(paths.codexStampFile, CODEX_TERMUX_TAG)
             onProgress(0.99f, tr("Codex 原生引擎部署完成", "Native Codex binary installed"))
         } finally {
@@ -790,6 +791,42 @@ class TermuxProvisioner(
      * Move [sourceDir] into [targetDir], falling back to a symlink- and POSIX-mode-preserving
      * recursive copy (never Kotlin `copyRecursively`, which dereferences symlinks and drops modes).
      */
+
+    private fun installCodeModeHostAssetIfPresent() {
+        val assetPath = "runtime/codex-code-mode-host.tgz"
+        val hasAsset = runCatching {
+            context.assets.open(assetPath).close()
+            true
+        }.getOrDefault(false)
+        if (!hasAsset) return
+        val hostStage = File(paths.root, ".code-mode-host-stage")
+        try {
+            if (hostStage.exists()) hostStage.deleteRecursively()
+            hostStage.mkdirs()
+            context.assets.open(assetPath).use { raw ->
+                BufferedInputStream(raw, 64 * 1024).use { stream ->
+                    TarExtractor(hostStage).extractGzip(stream)
+                }
+            }
+            val bin = hostStage.walkTopDown()
+                .filter { it.isFile && (it.name == "codex-code-mode-host" || it.name.startsWith("codex-code-mode-host-")) }
+                .maxByOrNull { it.length() } ?: return
+            val dest = File(paths.bin, "codex-code-mode-host")
+            val tmp = File(paths.bin, ".codex-code-mode-host.new")
+            bin.copyTo(tmp, overwrite = true)
+            TermuxRelocation.setPosixMode(tmp, "rwxr-xr-x", executable = true)
+            if (!tmp.renameTo(dest)) {
+                tmp.copyTo(dest, overwrite = true)
+                tmp.delete()
+                TermuxRelocation.setPosixMode(dest, "rwxr-xr-x", executable = true)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Optional codex-code-mode-host deploy skipped: ${e.message}")
+        } finally {
+            runCatching { hostStage.deleteRecursively() }
+        }
+    }
+
     private fun moveOrCopyTreePreservingLinks(sourceDir: File, targetDir: File) {
         if (sourceDir.renameTo(targetDir)) return
         val moved = runCatching {

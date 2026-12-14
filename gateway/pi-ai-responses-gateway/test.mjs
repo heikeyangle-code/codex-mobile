@@ -425,7 +425,7 @@ async function runTests() {
   assert.equal(codexInfo.apply_patch_tool_type, "freeform");
   assert.equal(codexInfo.web_search_tool_type, "text");
   assert.equal(codexInfo.multi_agent_version, "v2");
-  assert.equal(codexInfo.tool_mode, "direct");
+  assert.equal(codexInfo.tool_mode, null);
   assert.equal(codexInfo.include_skills_usage_instructions, true);
   assert.equal(codexInfo.include_plugin_usage_instructions, true);
   assert.equal(codexInfo.include_apps_usage_instructions, true);

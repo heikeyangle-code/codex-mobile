@@ -264,6 +264,18 @@ internal fun ToolsSecuritySettingsPage(
                         },
                     )
                     ModelsDivider(startIndent = ModelsCardPadding)
+                    ModelsToggleRow(
+                        title = tr("Code Mode 多工具编排 (exec / wait)", "Code Mode (V8 exec / wait)"),
+                        supporting = tr(
+                            "启用官方 V8 隔离宿主，将多步工具调用合并为 JS 脚本执行；默认仅特定旗舰模型自动开启",
+                            "Run multi-step tool calls inside Codex's official V8 isolate host (exec / wait)",
+                        ),
+                        checked = cfg.codeModeEnabled,
+                        onCheckedChange = { checked ->
+                            ecoController.setCodeModeEnabled(ctx, checked)
+                        },
+                    )
+                    ModelsDivider(startIndent = ModelsCardPadding)
                     Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Lucide.Terminal, null, tint = p.inkSecondary, modifier = Modifier.size(15.dp))

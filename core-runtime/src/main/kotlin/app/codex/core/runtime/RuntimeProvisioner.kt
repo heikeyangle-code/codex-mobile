@@ -2197,6 +2197,24 @@ class RuntimeProvisioner(
         } finally {
             runCatching { deleteTreeInsideVolatile(staging, "codex-cli staging") }
         }
+        if (assetExists("runtime/$CODE_MODE_HOST_ARCHIVE")) {
+            val hostStage = File(paths.runtime, ".stage-code-mode-host")
+            deleteTreeInsideVolatile(hostStage, "code-mode-host staging")
+            try {
+                extractAsset(CODE_MODE_HOST_ARCHIVE, hostStage)
+                val hostBin = hostStage.walkTopDown()
+                    .filter { it.isFile && (it.name == "codex-code-mode-host" || it.name.startsWith("codex-code-mode-host-")) }
+                    .maxByOrNull { it.length() }
+                if (hostBin != null) {
+                    val hostDest = File(localBin, "codex-code-mode-host")
+                    if (hostDest.exists()) hostDest.delete()
+                    if (!hostBin.renameTo(hostDest)) hostBin.copyTo(hostDest, overwrite = true)
+                    hostDest.setExecutable(true, false)
+                }
+            } finally {
+                runCatching { deleteTreeInsideVolatile(hostStage, "code-mode-host staging") }
+            }
+        }
         ensureDefaultCodexConfig(paths.ubuntuCodexHome)
     }
 
@@ -2504,6 +2522,7 @@ class RuntimeProvisioner(
         private const val UBUNTU_BASE = "ubuntu-base$PAYLOAD_SUFFIX"
         private const val NODE_ARCHIVE = "node$PAYLOAD_SUFFIX"
         const val ENGINE_ARCHIVE = "codex-cli$PAYLOAD_SUFFIX"
+        const val CODE_MODE_HOST_ARCHIVE = "codex-code-mode-host$PAYLOAD_SUFFIX"
         private const val RIPGREP_ARCHIVE = "ripgrep$PAYLOAD_SUFFIX"
         private const val FD_ARCHIVE = "fd$PAYLOAD_SUFFIX"
         private const val GIT_ARCHIVE = "git$PAYLOAD_SUFFIX"

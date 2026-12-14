@@ -1113,7 +1113,7 @@ export function buildCodexCatalogModelInfo(m, priority = 10) {
     input_modalities: modalities,
     supports_search_tool: false,
     use_responses_lite: false,
-    tool_mode: "direct",
+    tool_mode: null,
     multi_agent_version: "v2",
   };
 }

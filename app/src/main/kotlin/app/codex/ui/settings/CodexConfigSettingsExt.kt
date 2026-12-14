@@ -43,6 +43,8 @@ data class CodexConfigSnapshot(
     val webSearch: String = "cached",
     val allowLoginShell: Boolean = true,
     val backgroundTerminalMaxTimeoutMs: Long? = null,
+    val codeModeEnabled: Boolean = false,
+    val codeModeHostEnabled: Boolean = true,
     // Context, Reasoning & Memory
     val reasoningEffort: String = "medium",
     val planReasoningEffort: String? = null,
@@ -167,6 +169,7 @@ internal fun parseCodexConfigSnapshot(config: JsonObject): CodexConfigSnapshot {
     val memoriesObj = obj("memories")
     val analyticsObj = obj("analytics")
     val feedbackObj = obj("feedback")
+    val featuresObj = obj("features")
     val mcpObj = obj("mcp_servers")
 
     val rawApproval = when (val ap = config["approval_policy"]) {
@@ -196,6 +199,8 @@ internal fun parseCodexConfigSnapshot(config: JsonObject): CodexConfigSnapshot {
         webSearch = str("web_search") ?: "cached",
         allowLoginShell = bool("allow_login_shell") ?: true,
         backgroundTerminalMaxTimeoutMs = long("background_terminal_max_timeout"),
+        codeModeEnabled = runCatching { featuresObj?.get("code_mode")?.jsonPrimitive?.booleanOrNull }.getOrNull() ?: false,
+        codeModeHostEnabled = runCatching { featuresObj?.get("code_mode_host")?.jsonPrimitive?.booleanOrNull }.getOrNull() ?: true,
         reasoningEffort = str("model_reasoning_effort") ?: "medium",
         planReasoningEffort = str("plan_mode_reasoning_effort"),
         reasoningSummary = str("model_reasoning_summary") ?: "auto",
@@ -263,6 +268,58 @@ fun CodexEcosystemController.writeConfigSetting(
                     config = refreshedConfig?.let(::parseCodexConfigSnapshot) ?: cur.config,
                     configTomlContent = refreshedText.ifBlank { cur.configTomlContent },
                     statusMessage = successLabel,
+                )
+            }
+        }.onFailure { err ->
+            _state.update { it.copy(loading = false, errorMessage = err.message) }
+        }
+    }
+}
+
+/**
+ * Atomically toggles Code Mode (`features.code_mode` + `features.code_mode_host`) via
+ * `config/batchWrite(reloadUserConfig = true)` so V8 `exec`/`wait` orchestration takes effect immediately.
+ */
+fun CodexEcosystemController.setCodeModeEnabled(
+    context: Context,
+    enabled: Boolean,
+) {
+    val client = CodexAppServerHost.shared.client
+    if (client == null) {
+        _state.update {
+            it.copy(errorMessage = tr("Codex 引擎尚未连接，请稍后重试", "Codex server not connected yet"))
+        }
+        return
+    }
+    val app = context.applicationContext
+    scope.launch {
+        _state.update { it.copy(loading = true, errorMessage = null) }
+        val edits = buildList {
+            add(ConfigEdit(keyPath = "features.code_mode", value = JsonPrimitive(enabled), mergeStrategy = MergeStrategy.Replace))
+            if (enabled) {
+                add(ConfigEdit(keyPath = "features.code_mode_host", value = JsonPrimitive(true), mergeStrategy = MergeStrategy.Replace))
+            }
+        }
+        runCatching {
+            client.config.batchWrite(
+                edits = edits,
+                reloadUserConfig = true,
+            )
+        }.onSuccess {
+            val refreshedConfig = runCatching { client.config.read().config }.getOrNull()
+            val refreshedText = withContext(Dispatchers.IO) {
+                runCatching { CodexConfigBootstrapper.ensureReady(activeCodexHome(app)).readText() }.getOrDefault("")
+            }
+            _state.update { cur ->
+                cur.copy(
+                    loading = false,
+                    config = refreshedConfig?.let(::parseCodexConfigSnapshot) ?: cur.config,
+                    configTomlContent = refreshedText.ifBlank { cur.configTomlContent },
+                    statusMessage = if (enabled) {
+                        tr("已开启 Code Mode (V8 exec/wait 编排)", "Code Mode enabled (V8 exec/wait)")
+                    } else {
+                        tr("已关闭 Code Mode（恢复标准直连工具）", "Code Mode disabled (direct tools)")
+                    },
                 )
             }
         }.onFailure { err ->
