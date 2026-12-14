@@ -718,131 +718,90 @@ fun CodexDeck0Sidebar(
         }
     }
 
-    // --- Styled Codex Charcoal Dialogs (zero stock OutlinedTextField!) ---
+    // --- Bespoke Custom-Drawn Codex Desktop Dialogs (zero stock Material AlertDialog!) ---
     renameTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { renameTarget = null },
-            containerColor = p.surfaceElevated,
-            title = { Text(tr("重命名对话", "Rename Thread"), color = p.ink) },
-            text = {
-                CodexInsetField(
-                    value = renameDraft,
-                    onValueChange = { renameDraft = it },
-                    placeholder = tr("输入新标题", "New thread title"),
-                    monospace = false,
-                    clearable = true,
-                )
+        CodexDesktopDialog(
+            title = tr("重命名对话", "Rename Thread"),
+            icon = Lucide.Pencil,
+            onDismiss = { renameTarget = null },
+            confirmLabel = tr("保存", "Save"),
+            confirmEnabled = renameDraft.isNotBlank(),
+            onConfirm = {
+                onRenameThread(target.id, renameDraft)
+                renameTarget = null
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onRenameThread(target.id, renameDraft)
-                        renameTarget = null
-                    },
-                ) {
-                    Text(tr("保存", "Save"), color = p.accent)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { renameTarget = null }) {
-                    Text(tr("取消", "Cancel"), color = p.inkSecondary)
-                }
-            },
-        )
+            cancelLabel = tr("取消", "Cancel"),
+        ) {
+            CodexInsetField(
+                value = renameDraft,
+                onValueChange = { renameDraft = it },
+                placeholder = tr("输入新标题", "New thread title"),
+                monospace = false,
+                clearable = true,
+            )
+        }
     }
 
     if (showProjectDialog) {
         val editing = editingProject
-        AlertDialog(
-            onDismissRequest = { showProjectDialog = false },
-            containerColor = p.surfaceElevated,
-            title = {
-                Text(
-                    text = if (editing != null) tr("编辑工作区项目", "Edit Project") else tr("新建工作区项目", "Create Project"),
-                    color = p.ink,
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    LabeledField(
-                        label = tr("项目名称", "Project Name"),
-                        value = projectNameDraft,
-                        placeholder = tr("例如 codex-mobile", "e.g. codex-mobile"),
-                        monospace = false,
-                    ) { projectNameDraft = it }
-                    LabeledField(
-                        label = tr("目录路径（每行一个，首行为主目录）", "Folder Paths (one per line, first is primary)"),
-                        value = projectRootsDraft,
-                        placeholder = "/root/projects/default",
-                        singleLine = false,
-                    ) { projectRootsDraft = it }
+        val parsedRoots = projectRootsDraft.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        CodexDesktopDialog(
+            title = if (editing != null) tr("编辑工作区项目", "Edit Project") else tr("新建工作区项目", "Create Project"),
+            icon = Lucide.FolderGit2,
+            onDismiss = { showProjectDialog = false },
+            confirmLabel = if (editing != null) tr("保存", "Save") else tr("创建", "Create"),
+            confirmEnabled = projectNameDraft.isNotBlank() && parsedRoots.isNotEmpty(),
+            onConfirm = {
+                if (editing != null) {
+                    CodexSidebarController.shared.updateProject(editing.id, projectNameDraft, parsedRoots)
+                } else {
+                    CodexSidebarController.shared.createProject(projectNameDraft, parsedRoots)
                 }
+                showProjectDialog = false
             },
-            confirmButton = {
-                val parsedRoots = projectRootsDraft.lines().map { it.trim() }.filter { it.isNotEmpty() }
-                TextButton(
-                    enabled = projectNameDraft.isNotBlank() && parsedRoots.isNotEmpty(),
-                    onClick = {
-                        if (editing != null) {
-                            CodexSidebarController.shared.updateProject(editing.id, projectNameDraft, parsedRoots)
-                        } else {
-                            CodexSidebarController.shared.createProject(projectNameDraft, parsedRoots)
-                        }
-                        showProjectDialog = false
-                    },
-                ) {
-                    Text(if (editing != null) tr("保存", "Save") else tr("创建", "Create"), color = p.accent)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showProjectDialog = false }) {
-                    Text(tr("取消", "Cancel"), color = p.inkSecondary)
-                }
-            },
-        )
+            cancelLabel = tr("取消", "Cancel"),
+        ) {
+            LabeledField(
+                label = tr("项目名称", "Project Name"),
+                value = projectNameDraft,
+                placeholder = tr("例如 codex-mobile", "e.g. codex-mobile"),
+                monospace = false,
+            ) { projectNameDraft = it }
+            LabeledField(
+                label = tr("目录路径（每行一个，首行为主目录）", "Folder Paths (one per line, first is primary)"),
+                value = projectRootsDraft,
+                placeholder = "/root/projects/default",
+                singleLine = false,
+            ) { projectRootsDraft = it }
+        }
     }
 
     if (showSectionDialog) {
         val editing = editingSection
-        AlertDialog(
-            onDismissRequest = { showSectionDialog = false },
-            containerColor = p.surfaceElevated,
-            title = {
-                Text(
-                    text = if (editing != null) tr("重命名分组", "Rename Section") else tr("新建对话分组", "Create Section"),
-                    color = p.ink,
-                )
-            },
-            text = {
-                CodexInsetField(
-                    value = sectionNameDraft,
-                    onValueChange = { sectionNameDraft = it },
-                    placeholder = tr("分组名称（如 架构重构 / Bug 排查）", "Section name"),
-                    monospace = false,
-                    clearable = true,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = sectionNameDraft.isNotBlank(),
-                    onClick = {
-                        if (editing != null) {
-                            CodexSidebarController.shared.renameSection(editing.id, sectionNameDraft)
-                        } else {
-                            CodexSidebarController.shared.createSection(sectionNameDraft)
-                        }
-                        showSectionDialog = false
-                    },
-                ) {
-                    Text(if (editing != null) tr("保存", "Save") else tr("创建", "Create"), color = p.accent)
+        CodexDesktopDialog(
+            title = if (editing != null) tr("重命名分组", "Rename Section") else tr("新建对话分组", "Create Section"),
+            icon = Lucide.Tag,
+            onDismiss = { showSectionDialog = false },
+            confirmLabel = if (editing != null) tr("保存", "Save") else tr("创建", "Create"),
+            confirmEnabled = sectionNameDraft.isNotBlank(),
+            onConfirm = {
+                if (editing != null) {
+                    CodexSidebarController.shared.renameSection(editing.id, sectionNameDraft)
+                } else {
+                    CodexSidebarController.shared.createSection(sectionNameDraft)
                 }
+                showSectionDialog = false
             },
-            dismissButton = {
-                TextButton(onClick = { showSectionDialog = false }) {
-                    Text(tr("取消", "Cancel"), color = p.inkSecondary)
-                }
-            },
-        )
+            cancelLabel = tr("取消", "Cancel"),
+        ) {
+            CodexInsetField(
+                value = sectionNameDraft,
+                onValueChange = { sectionNameDraft = it },
+                placeholder = tr("分组名称（如 架构重构 / Bug 排查）", "Section name"),
+                monospace = false,
+                clearable = true,
+            )
+        }
     }
 }
 

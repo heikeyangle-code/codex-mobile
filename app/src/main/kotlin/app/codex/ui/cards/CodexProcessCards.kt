@@ -61,6 +61,8 @@ import app.codex.core.render.LocalRowToggleAnchor
 import app.codex.protocol.AutoApprovalReviewInfo
 import app.codex.protocol.CommandActionInfo
 import app.codex.protocol.TranscriptItem
+import app.codex.protocol.ThreadRecord
+import app.codex.protocol.ThreadItemType
 import app.codex.ui.effects.CodexMorphStatusOrb
 import app.codex.ui.effects.CodexOrbStatus
 import app.codex.ui.effects.CodexVisualCapabilities

@@ -16,6 +16,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import com.composables.icons.lucide.Terminal
+import com.composables.icons.lucide.RefreshCw
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -108,6 +112,7 @@ import com.composables.icons.lucide.Shield
 import com.composables.icons.lucide.ShieldCheck
 import com.composables.icons.lucide.Slash
 import com.composables.icons.lucide.Sparkles
+import com.composables.icons.lucide.Target
 import com.composables.icons.lucide.Square
 import com.composables.icons.lucide.X
 import com.composables.icons.lucide.Zap
@@ -1090,210 +1095,401 @@ fun CodexThumbCommandDock(
         )
     }
 
-    // --- Slash Command Picker Sheet ---
+    // --- 1:1 Codex Desktop Slash Command Picker Sheet (custom-drawn, searchable, categorized) ---
     if (showSlashSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showSlashSheet = false },
-            containerColor = p.surfaceElevated,
+        var slashFilter by remember { mutableStateOf("") }
+        val filteredSlash = remember(slashCatalog, slashFilter) {
+            val q = slashFilter.trim().lowercase()
+            if (q.isEmpty()) slashCatalog
+            else slashCatalog.filter { (cmd, desc) ->
+                cmd.lowercase().contains(q) || desc.lowercase().contains(q)
+            }
+        }
+        val categorized = remember(filteredSlash) {
+            listOf(
+                tr("工作流与规划", "WORKFLOW & PLANNING") to filteredSlash.filter { it.first.trim() in setOf("/plan", "/goal", "/goal pause", "/goal resume", "/goal clear", "/persistent", "/review", "/recap", "/init") },
+                tr("子代理与旁路", "AGENTS & SIDE CHAT") to filteredSlash.filter { it.first.trim() in setOf("/side", "/subagents", "/agents") },
+                tr("模型、思考与权限", "MODEL & POLICY") to filteredSlash.filter { it.first.trim() in setOf("/effort", "/approval", "/fast", "/flex", "/status", "/memory") },
+                tr("会话与终端", "SESSION & SHELL") to filteredSlash.filter { it.first.trim() in setOf("/new", "/fork", "/undo", "/stop", "/compact", "/rename", "/copy", "/pwd", "/ps", "/archive", "/help", "!git status") },
+            ).filter { it.second.isNotEmpty() }
+        }
+        CodexDesktopSheet(
+            title = tr("Codex 斜杠命令", "Codex Commands"),
+            subtitle = tr("共 ${slashCatalog.size} 条指令 · 点按执行或填入", "${slashCatalog.size} commands · Tap to run or insert"),
+            icon = Lucide.Terminal,
+            onDismiss = { showSlashSheet = false },
         ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+            CodexDesktopSearchInput(
+                value = slashFilter,
+                onValueChange = { slashFilter = it },
+                placeholder = tr("筛选斜杠命令，如 plan / agents / goal…", "Filter commands, e.g. plan, agents, goal…"),
+                trailingHint = "/",
+            )
+            Spacer(Modifier.height(10.dp))
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 180.dp, max = 440.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Text(tr("Codex 斜杠命令", "Codex Slash Commands"), style = MaterialTheme.typography.titleMedium, color = p.ink)
-                Spacer(Modifier.height(4.dp))
-                slashCatalog.forEach { (cmd, desc) ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(codexSquircle(CodexRadii.Panel))
-                            .background(p.surface)
-                            .clickable {
-                                showSlashSheet = false
-                                if (cmd.endsWith(" ")) {
-                                    textFieldState.setTextAndPlaceCursorAtEnd(cmd)
-                                } else {
-                                    controller.sendOrQueuePrompt(ctx, cmd)
-                                    textFieldState.clearText()
-                                }
+                if (categorized.isEmpty()) {
+                    item(key = "slash_empty") {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(tr("没有匹配的斜杠命令", "No matching commands"), style = MaterialTheme.typography.bodySmall, color = p.inkMuted)
+                        }
+                    }
+                } else {
+                    categorized.forEach { (sectionTitle, itemsInSec) ->
+                        item(key = "sec_$sectionTitle") {
+                            CodexDesktopSectionHeader(title = sectionTitle, count = itemsInSec.size)
+                        }
+                        items(itemsInSec, key = { "sl_${it.first}" }) { (cmd, desc) ->
+                            val cleanCmd = cmd.trim()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(codexSquircle(11.dp))
+                                    .background(p.surface)
+                                    .border(0.5.dp, p.borderLight, codexSquircle(11.dp))
+                                    .clickable {
+                                        showSlashSheet = false
+                                        if (cmd.endsWith(" ")) {
+                                            textFieldState.setTextAndPlaceCursorAtEnd(cmd)
+                                        } else {
+                                            controller.sendOrQueuePrompt(ctx, cmd)
+                                            textFieldState.clearText()
+                                        }
+                                    }
+                                    .padding(horizontal = 11.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CodexDesktopKbdBadge(text = cleanCmd, accent = true)
+                                Text(
+                                    text = desc,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                    color = p.inkSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(cmd.trim(), style = CodexTabularMonoStyle, color = p.accent)
-                        Spacer(Modifier.width(12.dp))
-                        Text(desc, style = MaterialTheme.typography.bodyMedium, color = p.inkSecondary)
+                        }
                     }
                 }
-                Spacer(Modifier.height(16.dp))
             }
         }
     }
 
-    // --- @File Fuzzy Search Picker Sheet ---
+    // --- 1:1 Codex Desktop @File Fuzzy Mention Sheet (custom-drawn, scrollable, ext badges) ---
     if (showMentionSheet) {
         var query by remember { mutableStateOf("") }
-        ModalBottomSheet(
-            onDismissRequest = { showMentionSheet = false },
-            containerColor = p.surfaceElevated,
+        val attachedPaths = remember(ui.mentionedFiles) { ui.mentionedFiles.mapTo(HashSet()) { it.second } }
+        CodexDesktopSheet(
+            title = tr("引用工作区文件", "Mention Workspace File"),
+            subtitle = tr("已附加 ${ui.mentionedFiles.size} 个文件 · 模糊检索", "${ui.mentionedFiles.size} attached · Fuzzy search"),
+            icon = Lucide.AtSign,
+            onDismiss = { showMentionSheet = false },
         ) {
-            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Text(tr("引用工作区文件 (@)", "Mention Workspace File (@)"), style = MaterialTheme.typography.titleMedium, color = p.ink)
-                Spacer(Modifier.height(8.dp))
-                CodexInsetField(
-                    value = query,
-                    onValueChange = {
-                        query = it
-                        controller.searchFilesForMention(ctx, it)
-                    },
-                    placeholder = tr("输入文件名模糊检索…", "Fuzzy search files…"),
-                    clearable = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(10.dp))
-                ui.fileSuggestions.forEach { res ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(codexSquircle(CodexRadii.Button))
-                            .clickable {
-                                controller.addMentionedFile(res.fileName.ifBlank { res.path.substringAfterLast('/') }, res.path)
-                                showMentionSheet = false
+            CodexDesktopSearchInput(
+                value = query,
+                onValueChange = {
+                    query = it
+                    controller.searchFilesForMention(ctx, it)
+                },
+                placeholder = tr("输入文件名或路径关键字…", "Fuzzy search workspace files…"),
+                trailingHint = "@",
+            )
+            Spacer(Modifier.height(10.dp))
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 180.dp, max = 430.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                if (ui.fileSuggestions.isEmpty()) {
+                    item(key = "mention_empty") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(codexSquircle(12.dp))
+                                .background(p.surfaceWell.copy(alpha = 0.6f))
+                                .padding(vertical = 28.dp, horizontal = 14.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = tr("输入关键字开始检索工作区文件", "Type a filename to search your workspace"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = p.inkMuted,
+                            )
+                        }
+                    }
+                } else {
+                    items(ui.fileSuggestions, key = { "mf_${it.path}" }) { res ->
+                        val fname = res.fileName.ifBlank { res.path.substringAfterLast('/') }
+                        val dir = res.path.substringBeforeLast('/', "")
+                        val ext = fname.substringAfterLast('.', "").uppercase().take(4)
+                        val alreadyAttached = res.path in attachedPaths
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(codexSquircle(11.dp))
+                                .background(if (alreadyAttached) p.accentSoft else p.surface)
+                                .border(
+                                    0.5.dp,
+                                    if (alreadyAttached) p.accent.copy(alpha = 0.45f) else p.borderLight,
+                                    codexSquircle(11.dp),
+                                )
+                                .clickable {
+                                    controller.addMentionedFile(fname, res.path)
+                                    showMentionSheet = false
+                                }
+                                .padding(horizontal = 11.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(9.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(codexSquircle(8.dp))
+                                    .background(p.surfaceWell),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Lucide.FileCode2, null, tint = p.accent, modifier = Modifier.size(14.dp))
                             }
-                            .padding(vertical = 8.dp, horizontal = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Lucide.FileCode2, null, tint = p.accent, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(res.path, style = CodexTabularMonoStyle, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = fname,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+                                    color = p.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (dir.isNotBlank()) {
+                                    Text(
+                                        text = dir,
+                                        style = CodexTabularMonoStyle.copy(fontSize = 10.sp),
+                                        color = p.inkMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (alreadyAttached) {
+                                Icon(Lucide.Check, null, tint = p.accent, modifier = Modifier.size(15.dp))
+                            } else if (ext.isNotEmpty() && ext != fname.uppercase()) {
+                                CodexDesktopKbdBadge(text = ext)
+                            }
+                        }
                     }
                 }
-                Spacer(Modifier.height(18.dp))
             }
         }
     }
 
-    // --- $Skills Picker Sheet ---
+    // --- 1:1 Codex Desktop $Skills Picker Sheet (custom-drawn, searchable, rich skill cards) ---
     if (showSkillSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showSkillSheet = false },
-            containerColor = p.surfaceElevated,
+        var skillFilter by remember { mutableStateOf("") }
+        val filteredSkills = remember(ui.availableSkills, skillFilter) {
+            val q = skillFilter.trim().lowercase()
+            if (q.isEmpty()) ui.availableSkills
+            else ui.availableSkills.filter {
+                it.name.lowercase().contains(q) || it.description.lowercase().contains(q)
+            }
+        }
+        CodexDesktopSheet(
+            title = tr("Codex 技能", "Codex Skills"),
+            subtitle = tr(
+                "已挂载 ${ui.selectedSkills.size} / ${ui.availableSkills.size} 个可用技能",
+                "${ui.selectedSkills.size} attached · ${ui.availableSkills.size} enabled",
+            ),
+            icon = Lucide.Sparkles,
+            iconTint = p.accent,
+            onDismiss = { showSkillSheet = false },
+            headerActions = {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(codexSquircle(8.dp))
+                        .background(p.surfaceWell)
+                        .border(0.5.dp, p.borderLight, codexSquircle(8.dp))
+                        .clickable { controller.loadSkillsForComposer(ctx) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Lucide.RefreshCw, tr("刷新技能", "Refresh skills"), tint = p.inkSecondary, modifier = Modifier.size(13.dp))
+                }
+            },
         ) {
-            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Text(tr("挂载 Codex 技能 ($)", "Attach Codex Skills ($)"), style = MaterialTheme.typography.titleMedium, color = p.ink)
-                Spacer(Modifier.height(8.dp))
-                if (ui.availableSkills.isEmpty()) {
-                    Text(tr("当前工作区未发现已启用技能", "No enabled skills found in workspace"), color = p.inkMuted)
+            CodexDesktopSearchInput(
+                value = skillFilter,
+                onValueChange = { skillFilter = it },
+                placeholder = tr("搜索技能名称或用途…", "Search skills by name or description…"),
+                trailingHint = "$",
+            )
+            Spacer(Modifier.height(10.dp))
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 180.dp, max = 430.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (filteredSkills.isEmpty()) {
+                    item(key = "skills_empty") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(codexSquircle(12.dp))
+                                .background(p.surfaceWell.copy(alpha = 0.6f))
+                                .border(0.5.dp, p.borderLight, codexSquircle(12.dp))
+                                .padding(vertical = 28.dp, horizontal = 16.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (ui.availableSkills.isEmpty()) {
+                                    tr("当前工作区未发现已启用技能，可在生态中心安装或启用", "No enabled skills in workspace — enable skills in Ecosystem")
+                                } else {
+                                    tr("没有匹配该关键字的技能", "No skills match your search")
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = p.inkMuted,
+                            )
+                        }
+                    }
                 } else {
-                    ui.availableSkills.forEach { sk ->
+                    items(filteredSkills, key = { "sk_${it.path}" }) { sk ->
                         val selected = ui.selectedSkills.any { it.path == sk.path }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(codexSquircle(CodexRadii.Button))
-                                .background(if (selected) p.accentSoft else Color.Transparent)
+                                .clip(codexSquircle(12.dp))
+                                .background(if (selected) p.accentSoft else p.surface)
+                                .border(
+                                    0.6.dp,
+                                    if (selected) p.accent.copy(alpha = 0.5f) else p.borderLight,
+                                    codexSquircle(12.dp),
+                                )
                                 .clickable { controller.toggleSkillAttachment(sk) }
-                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                                .padding(horizontal = 11.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("$${sk.name}", style = CodexTabularMonoStyle, color = p.ink)
-                                if (sk.description.isNotBlank()) {
-                                    Text(sk.description, style = MaterialTheme.typography.bodyMedium, color = p.inkSecondary, maxLines = 2)
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(codexSquircle(9.dp))
+                                    .background(if (selected) p.accent.copy(alpha = 0.22f) else p.surfaceWell),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Lucide.Sparkles,
+                                    contentDescription = null,
+                                    tint = if (selected) p.accent else p.inkSecondary,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "$${sk.displayName}",
+                                        style = CodexTabularMonoStyle.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                                        color = p.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    sk.scope.takeIf { it.isNotBlank() }?.let { sc ->
+                                        CodexDesktopKbdBadge(text = sc)
+                                    }
+                                }
+                                if (sk.displayDescription.isNotBlank()) {
+                                    Text(
+                                        text = sk.displayDescription,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                                        color = p.inkSecondary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
-                            if (selected) Icon(Lucide.Check, null, tint = p.accent, modifier = Modifier.size(16.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(if (selected) p.accent else p.surfaceWell)
+                                    .border(
+                                        0.6.dp,
+                                        if (selected) p.accent else p.border,
+                                        CircleShape,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (selected) {
+                                    Icon(Lucide.Check, null, tint = Color.White, modifier = Modifier.size(12.dp))
+                                }
+                            }
                         }
                     }
                 }
-                Spacer(Modifier.height(18.dp))
             }
         }
     }
 
     if (showGoalEditorDialog) {
-        AlertDialog(
-            onDismissRequest = { showGoalEditorDialog = false },
-            containerColor = p.surfaceElevated,
-            title = {
-                Text(
-                    text = if (session.goal != null) tr("编辑长时目标 (Goal)", "Edit Goal") else tr("设定长时目标 (Goal)", "Set Goal"),
-                    color = p.ink,
-                )
+        CodexDesktopDialog(
+            title = if (session.goal != null) tr("编辑长时目标 (Goal)", "Edit Goal") else tr("设定长时目标 (Goal)", "Set Goal"),
+            subtitle = tr(
+                "Codex 将围绕此目标持续自主推进，并在输入框上方实时展示耗时与状态。",
+                "Codex will autonomously work toward this objective and track progress above the composer.",
+            ),
+            icon = Lucide.Target,
+            onDismiss = { showGoalEditorDialog = false },
+            confirmLabel = tr("保存目标", "Save Goal"),
+            confirmEnabled = goalEditorDraft.isNotBlank(),
+            onConfirm = {
+                controller.setGoal(goalEditorDraft.trim(), ctx)
+                showGoalEditorDialog = false
             },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = tr(
-                            "Codex 将围绕此目标持续自主推进，并在输入框上方实时展示耗时与状态。",
-                            "Codex will autonomously work toward this objective and track progress above the composer.",
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = p.inkSecondary,
-                    )
-                    CodexInsetField(
-                        value = goalEditorDraft,
-                        onValueChange = { goalEditorDraft = it },
-                        placeholder = tr("例如：修复全部单元测试并优化首屏加载速度", "e.g., Fix all failing tests and optimize startup"),
-                        singleLine = false,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp),
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = goalEditorDraft.isNotBlank(),
-                    onClick = {
-                        controller.setGoal(goalEditorDraft.trim(), ctx)
-                        showGoalEditorDialog = false
-                    },
-                ) {
-                    Text(tr("保存目标", "Save Goal"), color = p.accent)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showGoalEditorDialog = false }) {
-                    Text(tr("取消", "Cancel"), color = p.inkSecondary)
-                }
-            },
-        )
+            cancelLabel = tr("取消", "Cancel"),
+        ) {
+            CodexInsetField(
+                value = goalEditorDraft,
+                onValueChange = { goalEditorDraft = it },
+                placeholder = tr("例如：修复全部单元测试并优化首屏加载速度", "e.g., Fix all failing tests and optimize startup"),
+                singleLine = false,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 76.dp),
+            )
+        }
     }
 
     editingQueueItem?.let { qItem ->
-        AlertDialog(
-            onDismissRequest = { editingQueueItem = null },
-            containerColor = p.surfaceElevated,
-            title = { Text(tr("编辑排队消息", "Edit Queued Message"), color = p.ink) },
-            text = {
-                CodexInsetField(
-                    value = editQueueDraft,
-                    onValueChange = { editQueueDraft = it },
-                    placeholder = tr("修改排队指令内容…", "Edit queued instruction…"),
-                    singleLine = false,
-                    minHeight = 76.dp,
-                    monospace = false,
-                )
+        CodexDesktopDialog(
+            title = tr("编辑排队消息", "Edit Queued Message"),
+            subtitle = tr("修改后将在当前轮次完成时按新指令自动执行。", "Updated instruction will run automatically next."),
+            onDismiss = { editingQueueItem = null },
+            confirmLabel = tr("保存", "Save"),
+            confirmEnabled = editQueueDraft.isNotBlank(),
+            onConfirm = {
+                controller.editQueuedItem(qItem.id, editQueueDraft)
+                editingQueueItem = null
             },
-            confirmButton = {
-                TextButton(
-                    enabled = editQueueDraft.isNotBlank(),
-                    onClick = {
-                        controller.editQueuedItem(qItem.id, editQueueDraft)
-                        editingQueueItem = null
-                    },
-                ) {
-                    Text(tr("保存", "Save"), color = p.accent)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { editingQueueItem = null }) {
-                    Text(tr("取消", "Cancel"), color = p.inkSecondary)
-                }
-            },
-        )
+            cancelLabel = tr("取消", "Cancel"),
+        ) {
+            CodexInsetField(
+                value = editQueueDraft,
+                onValueChange = { editQueueDraft = it },
+                placeholder = tr("修改排队指令内容…", "Edit queued instruction…"),
+                singleLine = false,
+                minHeight = 76.dp,
+                monospace = false,
+            )
+        }
     }
 }
-
 @Composable
 private fun InlineAutocompleteCard(
     hazeState: HazeState?,

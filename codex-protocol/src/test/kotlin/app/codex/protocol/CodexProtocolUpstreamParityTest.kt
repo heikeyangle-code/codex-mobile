@@ -11,7 +11,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.boolean
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
@@ -503,7 +502,7 @@ class CodexProtocolUpstreamParityTest {
             put("tool", "spawnAgent")
             put("status", "completed")
             put("senderThreadId", "thr_root")
-            put("receiverThreadIds", buildJsonArray { add("thr_child_1") })
+            put("receiverThreadIds", buildJsonArray { add(JsonPrimitive("thr_child_1")) })
             put("prompt", "Audit all RPC endpoints")
             put("model", "gpt-5.4")
             put("reasoningEffort", "high")

@@ -1075,72 +1075,54 @@ fun CodexDeck1Canvas(
         }
     }
 
-    // --- Multi-Turn Quick-Jump Navigator Sheet ---
+    // --- 1:1 Codex Desktop Multi-Turn Quick-Jump Navigator Sheet ---
     if (showTurnJumperSheet && userTurnAnchors.isNotEmpty()) {
-        val jumpSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { showTurnJumperSheet = false },
-            sheetState = jumpSheetState,
-            containerColor = p.bg,
-            contentColor = p.ink,
-            shape = codexSquircle(CodexRadii.Sheet),
+        CodexDesktopSheet(
+            title = tr("对话轮次导航", "Jump to Turn"),
+            subtitle = tr("共 ${userTurnAnchors.size} 轮对话 · 点按平滑跳转", "${userTurnAnchors.size} turns · Tap to jump"),
+            icon = Lucide.History,
+            onDismiss = { showTurnJumperSheet = false },
         ) {
-            Column(
+            LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .heightIn(min = 140.dp, max = 440.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    text = tr("对话轮次导航（${userTurnAnchors.size} 轮）", "Jump to Turn (${userTurnAnchors.size})"),
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = p.ink,
-                )
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    items(userTurnAnchors.size, key = { userTurnAnchors[it].first }) { idx ->
-                        val (feedIndex, previewText) = userTurnAnchors[idx]
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(codexSquircle(CodexRadii.Card))
-                                .background(p.surface)
-                                .border(0.5.dp, p.border, codexSquircle(CodexRadii.Card))
-                                .clickable {
-                                    showTurnJumperSheet = false
-                                    scope.launch {
-                                        val targetIdx = feedIndex + (if (hasLoadEarlier) 1 else 0)
-                                        listState.animateScrollToItem(targetIdx.coerceAtLeast(0))
-                                    }
+                items(userTurnAnchors.size, key = { userTurnAnchors[it].first }) { idx ->
+                    val (feedIndex, previewText) = userTurnAnchors[idx]
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(codexSquircle(12.dp))
+                            .background(p.surface)
+                            .border(0.5.dp, p.borderLight, codexSquircle(12.dp))
+                            .clickable {
+                                showTurnJumperSheet = false
+                                scope.launch {
+                                    val targetIdx = feedIndex + (if (hasLoadEarlier) 1 else 0)
+                                    listState.animateScrollToItem(targetIdx.coerceAtLeast(0))
                                 }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text(
-                                text = "#${idx + 1}",
-                                style = CodexTabularMonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-                                color = p.accent,
-                            )
-                            Text(
-                                text = previewText,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = p.ink,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Icon(Lucide.ChevronRight, null, tint = p.inkMuted, modifier = Modifier.size(14.dp))
-                        }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CodexDesktopKbdBadge(text = "#${idx + 1}", accent = true)
+                        Text(
+                            text = previewText,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                            color = p.ink,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(Lucide.ChevronRight, null, tint = p.inkMuted, modifier = Modifier.size(14.dp))
                     }
                 }
             }
         }
     }
-
     // --- Clean Thread, Git Branches & Worktrees, Background Terminals & Remote Host Sheet ---
     if (showExecutionSheet) {
         CodexExecutionSheet(
