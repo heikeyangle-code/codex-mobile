@@ -104,7 +104,9 @@ object CodexTerminalManager {
         if (!sameStyle || !sameSession) {
             style.applyTo(currentSession?.emulator)
         }
-        view.onScreenUpdated()
+        if (currentSession?.emulator != null) {
+            runCatching { view.onScreenUpdated() }
+        }
     }
 
     fun applyStyle(style: TerminalStyle) {
@@ -117,7 +119,9 @@ object CodexTerminalManager {
             applied = true
         }
         if (changed || applied) {
-            attachedViewRef?.get()?.onScreenUpdated()
+            attachedViewRef?.get()?.let { v ->
+                if (v.currentSession?.emulator != null) runCatching { v.onScreenUpdated() }
+            }
         }
     }
 

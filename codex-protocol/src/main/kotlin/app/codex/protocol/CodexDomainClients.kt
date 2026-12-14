@@ -471,10 +471,18 @@ class ThreadsClient(private val rpc: CodexRpcClient) {
             resultDeserializer = ThreadResumeResponse.serializer(),
         )
 
-    suspend fun fork(threadId: String): ThreadStartResponse {
+    suspend fun fork(
+        threadId: String,
+        ephemeral: Boolean = false,
+        excludeTurns: Boolean = false,
+    ): ThreadStartResponse {
         val raw = rpc.requestRaw(
             method = CodexMethods.THREAD_FORK,
-            params = buildJsonObject { put("threadId", threadId) },
+            params = buildJsonObject {
+                put("threadId", threadId)
+                if (ephemeral) put("ephemeral", true)
+                if (excludeTurns) put("excludeTurns", true)
+            },
         )
         return CodexWireCodec.json.decodeFromJsonElement(ThreadStartResponse.serializer(), raw)
     }

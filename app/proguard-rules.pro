@@ -25,8 +25,7 @@
 -dontwarn org.openjsse.**
 
 # Termux JNI native bridge (must keep native methods and class names)
--keep class com.termux.terminal.JNI { *; }
--keep class com.termux.terminal.TerminalSession { *; }
+-keep class com.termux.terminal.** { *; }
 -keep class com.termux.view.** { *; }
 
 # AndroidSVG & JSoup & SnakeYAML in :core-render

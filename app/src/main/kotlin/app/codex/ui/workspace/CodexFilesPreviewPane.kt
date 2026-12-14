@@ -262,9 +262,7 @@ internal fun FilesAndPreviewPane(
                 supportsRichPreview && previewMarkdown -> {
                     val renderedMarkdown = remember(state.selectedFileContent, isMarkdown, richFenceLang) {
                         if (isMarkdown) state.selectedFileContent
-                        else "```${richFenceLang.orEmpty()}
-${state.selectedFileContent}
-```"
+                        else "```${richFenceLang.orEmpty()}\n${state.selectedFileContent}\n```"
                     }
                     Box(
                         modifier = Modifier

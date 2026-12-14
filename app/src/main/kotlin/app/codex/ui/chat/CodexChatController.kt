@@ -74,6 +74,9 @@ class CodexChatController {
         val threadMemorySummary: String? = null,
         val threadMemoryEnabled: Boolean = true,
         val pendingDraftInjection: String? = null,
+        val goalEditorRequestNonce: Int = 0,
+        val sideChatRequestNonce: Int = 0,
+        val pendingSideChatPrompt: String? = null,
         val statusMessage: String? = null,
         val errorMessage: String? = null,
     ) {
@@ -111,6 +114,25 @@ class CodexChatController {
     fun consumeDraftInjection(): String? {
         val cur = _ui.value.pendingDraftInjection ?: return null
         _ui.update { it.copy(pendingDraftInjection = null) }
+        return cur
+    }
+
+    fun requestGoalEditor() {
+        _ui.update { it.copy(goalEditorRequestNonce = it.goalEditorRequestNonce + 1) }
+    }
+
+    fun requestSideChat(initialPrompt: String? = null) {
+        _ui.update {
+            it.copy(
+                sideChatRequestNonce = it.sideChatRequestNonce + 1,
+                pendingSideChatPrompt = initialPrompt?.takeIf { s -> s.isNotBlank() },
+            )
+        }
+    }
+
+    fun consumePendingSideChatPrompt(): String? {
+        val cur = _ui.value.pendingSideChatPrompt ?: return null
+        _ui.update { it.copy(pendingSideChatPrompt = null) }
         return cur
     }
 

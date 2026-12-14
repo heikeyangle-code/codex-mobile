@@ -1,5 +1,7 @@
 package app.codex.ui.chat
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import app.codex.core.i18n.tr
 import app.codex.protocol.AutoApprovalReviewInfo
@@ -296,13 +298,62 @@ fun CodexChatController.resumeQueuedTurns() {
 }
 
 fun CodexChatController.setGoal(objective: String) {
+    val clean = objective.trim()
+    if (clean.isEmpty()) return
+    val tid = session.value.activeThreadId
+    if (tid.isNullOrBlank()) {
+        setStatus(tr("请先开启或进入一个线程再设定 Goal", "Start or open a thread before setting a Goal"))
+        return
+    }
+    val client = CodexAppServerHost.shared.client ?: return
+    val existing = session.value.goal
+    // Align with upstream codex-cli edited_goal_status(): preserve Paused/Blocked/UsageLimited on edit,
+    // and activate on new goal or BudgetLimited/Complete.
+    val nextStatus = when (existing?.status) {
+        ThreadGoalStatus.Paused,
+        ThreadGoalStatus.Blocked,
+        ThreadGoalStatus.UsageLimited -> existing.status
+        else -> ThreadGoalStatus.Active
+    }
+    controllerScope.launch {
+        runCatching {
+            client.workflow.goalSet(
+                threadId = tid,
+                objective = clean,
+                status = nextStatus,
+                tokenBudget = existing?.tokenBudget,
+            )
+        }
+            .onSuccess { goal ->
+                if (goal != null) CodexAppServerHost.shared.updateSession { it.copy(goal = goal) }
+                setStatus(
+                    if (existing != null) tr("已更新长时目标", "Goal updated")
+                    else tr("已设定长时目标", "Goal set"),
+                )
+            }
+            .onFailure { setError(it.message) }
+    }
+}
+
+fun CodexChatController.setGoalStatus(status: ThreadGoalStatus) {
+    val goal = session.value.goal
+    if (goal == null) {
+        setStatus(tr("当前线程没有活跃的 Goal", "No active Goal in this thread"))
+        return
+    }
     val tid = session.value.activeThreadId ?: return
     val client = CodexAppServerHost.shared.client ?: return
     controllerScope.launch {
-        runCatching { client.workflow.goalSet(tid, objective = objective, status = ThreadGoalStatus.Active) }
-            .onSuccess { goal ->
-                if (goal != null) CodexAppServerHost.shared.updateSession { it.copy(goal = goal) }
-                setStatus(tr("已设定长时目标", "Goal set"))
+        runCatching { client.workflow.goalSet(tid, status = status) }
+            .onSuccess { updated ->
+                if (updated != null) CodexAppServerHost.shared.updateSession { it.copy(goal = updated) }
+                setStatus(
+                    when (status) {
+                        ThreadGoalStatus.Paused -> tr("Goal 已暂停", "Goal paused")
+                        ThreadGoalStatus.Active -> tr("Goal 已恢复运行", "Goal resumed")
+                        else -> tr("Goal 状态已更新", "Goal status updated")
+                    },
+                )
             }
             .onFailure { setError(it.message) }
     }
@@ -310,24 +361,23 @@ fun CodexChatController.setGoal(objective: String) {
 
 fun CodexChatController.toggleGoalPause() {
     val goal = session.value.goal ?: return
-    val tid = session.value.activeThreadId ?: return
-    val client = CodexAppServerHost.shared.client ?: return
-    val next = if (goal.status == ThreadGoalStatus.Paused) ThreadGoalStatus.Active else ThreadGoalStatus.Paused
-    controllerScope.launch {
-        runCatching { client.workflow.goalSet(tid, status = next) }
-            .onSuccess { updated ->
-                if (updated != null) CodexAppServerHost.shared.updateSession { it.copy(goal = updated) }
-            }
-            .onFailure { setError(it.message) }
-    }
+    val next = if (goal.status == ThreadGoalStatus.Active) ThreadGoalStatus.Paused else ThreadGoalStatus.Active
+    setGoalStatus(next)
 }
 
 fun CodexChatController.clearGoal() {
-    val tid = session.value.activeThreadId ?: return
+    val tid = session.value.activeThreadId
+    if (tid.isNullOrBlank()) {
+        setStatus(tr("当前没有可清除的 Goal", "No Goal to clear"))
+        return
+    }
     val client = CodexAppServerHost.shared.client ?: return
     controllerScope.launch {
         runCatching { client.workflow.goalClear(tid) }
-            .onSuccess { CodexAppServerHost.shared.updateSession { it.copy(goal = null) } }
+            .onSuccess {
+                CodexAppServerHost.shared.updateSession { it.copy(goal = null) }
+                setStatus(tr("已清除长时目标", "Goal cleared"))
+            }
             .onFailure { setError(it.message) }
     }
 }
@@ -564,7 +614,86 @@ internal fun CodexChatController.handleSlashCommand(context: Context, raw: Strin
             true
         }
         "/goal" -> {
-            if (arg.isNotBlank()) setGoal(arg) else clearGoal()
+            val lowerArg = arg.lowercase()
+            when {
+                arg.isBlank() -> {
+                    val cur = session.value.goal
+                    if (cur != null) {
+                        setStatus("Goal (${cur.status.name}): ${cur.objective.take(64)}")
+                    }
+                    requestGoalEditor()
+                }
+                lowerArg == "pause" -> setGoalStatus(ThreadGoalStatus.Paused)
+                lowerArg == "resume" -> setGoalStatus(ThreadGoalStatus.Active)
+                lowerArg == "clear" -> clearGoal()
+                lowerArg == "edit" -> requestGoalEditor()
+                lowerArg.startsWith("edit ") -> {
+                    val edited = arg.substring(5).trim()
+                    if (edited.isNotBlank()) setGoal(edited) else requestGoalEditor()
+                }
+                else -> setGoal(arg)
+            }
+            true
+        }
+        "/side", "/btw" -> {
+            requestSideChat(arg.takeIf { it.isNotBlank() })
+            true
+        }
+        "/recap" -> {
+            sendOrQueuePrompt(
+                context,
+                tr(
+                    "请简明总结本线程至今的关键进展、已改动文件和待办事项。",
+                    "Provide a concise recap of our progress, changed files, and remaining next steps in this conversation.",
+                ),
+            )
+            true
+        }
+        "/init" -> {
+            sendOrQueuePrompt(
+                context,
+                tr(
+                    "请分析当前工作区代码库结构、构建方式与约定，并生成或更新一份精准的 AGENTS.md 指导文件。",
+                    "Inspect this workspace repository structure, build/test conventions, and create or update a concise AGENTS.md guide for Codex.",
+                ),
+            )
+            true
+        }
+        "/copy" -> {
+            val lastReply = session.value.items
+                .lastOrNull { it.type == "agentMessage" && !it.text.isNullOrBlank() }
+                ?.text
+            if (!lastReply.isNullOrBlank()) {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("Codex Reply", lastReply))
+                setStatus(tr("已复制最新一条回复到剪贴板", "Copied last reply to clipboard"))
+            } else {
+                setStatus(tr("当前没有可复制的助手回复", "No assistant reply to copy"))
+            }
+            true
+        }
+        "/pwd", "/cwd" -> {
+            val cwd = session.value.cwd?.takeIf { it.isNotBlank() } ?: tr("未挂载工作区", "No workspace mounted")
+            setStatus(cwd)
+            true
+        }
+        "/ps" -> {
+            val terms = session.value.backgroundTerminals
+            if (terms.isEmpty()) {
+                setStatus(tr("当前没有后台运行中的终端进程", "No background terminals running"))
+            } else {
+                setStatus(terms.joinToString(" · ") { "${it.command.take(28)} (${it.status})" })
+            }
+            true
+        }
+        "/archive" -> {
+            val tid = session.value.activeThreadId
+            if (!tid.isNullOrBlank()) {
+                archiveThread(tid, archive = true)
+                setStatus(tr("已归档当前线程", "Archived active thread"))
+            } else {
+                setStatus(tr("当前没有可归档的线程", "No active thread to archive"))
+            }
             true
         }
         "/memory" -> {
@@ -577,11 +706,12 @@ internal fun CodexChatController.handleSlashCommand(context: Context, raw: Strin
             val tokens = s.tokenUsage?.total?.totalTokens ?: 0L
             val model = s.activeModel?.substringAfterLast('/') ?: "default"
             val prov = s.activeModelProvider ?: "openai"
-            setStatus("$model ($prov) · ${s.threadStatus} · ${tokens} tok")
+            val goalTag = s.goal?.let { " · Goal:${it.status.name}" }.orEmpty()
+            setStatus("$model ($prov) · ${s.threadStatus} · ${tokens} tok$goalTag")
             true
         }
         "/help" -> {
-            setStatus("/new /clear /fork /undo /stop /rename /effort /approval /fast /flex /plan /review /compact /goal /persistent /memory /status !cmd")
+            setStatus("/new /fork /undo /stop /rename /effort /approval /fast /flex /plan /side /btw /review /compact /recap /init /goal [pause|resume|edit|clear] /persistent /copy /pwd /ps /archive /memory /status !cmd")
             true
         }
         else -> false

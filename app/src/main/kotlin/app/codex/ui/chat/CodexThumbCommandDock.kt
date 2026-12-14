@@ -91,7 +91,7 @@ import com.composables.icons.lucide.CornerDownRight
 import com.composables.icons.lucide.Cpu
 import com.composables.icons.lucide.FileCode2
 import com.composables.icons.lucide.FolderGit2
-import com.composables.icons.lucide.Image as LucideImage
+import com.composables.icons.lucide.Image
 import com.composables.icons.lucide.ImagePlus
 import com.composables.icons.lucide.Infinity
 import com.composables.icons.lucide.ListChecks
@@ -109,6 +109,14 @@ import com.composables.icons.lucide.Square
 import com.composables.icons.lucide.X
 import com.composables.icons.lucide.Zap
 import dev.chrisbanes.haze.HazeState
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.ui.draw.alpha
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -155,22 +163,44 @@ fun CodexThumbCommandDock(
     var showMentionSheet by remember { mutableStateOf(false) }
     var showSkillSheet by remember { mutableStateOf(false) }
     var showPlanChecklist by remember { mutableStateOf(false) }
+    var showGoalDetails by remember { mutableStateOf(false) }
+    var showGoalEditorDialog by remember { mutableStateOf(false) }
+    var goalEditorDraft by remember { mutableStateOf("") }
     var editingQueueItem by remember { mutableStateOf<QueuedSubmission?>(null) }
     var editQueueDraft by remember { mutableStateOf("") }
+
+    LaunchedEffect(ui.goalEditorRequestNonce) {
+        if (ui.goalEditorRequestNonce > 0) {
+            goalEditorDraft = session.goal?.objective.orEmpty()
+            showGoalEditorDialog = true
+        }
+    }
 
     val slashCatalog = remember {
         listOf(
             "/plan" to tr("切换规划模式（先产出可执行计划）", "Toggle Plan Mode"),
+            "/side" to tr("开启旁路提问（继承当前上下文，不打断主线程）", "Open Side Chat with main thread context"),
+            "/goal" to tr("查看、设定或编辑长时自主运行目标", "Set or edit a long-running Goal"),
+            "/goal pause" to tr("暂停当前长时目标", "Pause active Goal"),
+            "/goal resume" to tr("恢复已暂停的长时目标", "Resume paused Goal"),
+            "/goal clear" to tr("清除当前长时目标", "Clear active Goal"),
+            "/persistent" to tr("切换 Persistent (∞) 零 Token 休眠模式", "Toggle Persistent (∞) mode"),
             "/review" to tr("对当前未提交更改发起代码审查", "Review uncommitted workspace changes"),
             "/compact" to tr("压缩当前会话上下文", "Compact conversation context"),
+            "/recap" to tr("总结本线程进展与待办事项", "Summarize thread progress & next steps"),
+            "/init" to tr("分析仓库并生成 AGENTS.md 指导文件", "Generate AGENTS.md for this workspace"),
             "/fork" to tr("从当前对话分叉出新线程", "Fork current thread"),
             "/undo" to tr("撤回上一轮对话与文件变更", "Revert last turn and changes"),
             "/stop" to tr("立即中断当前正在运行的轮次", "Interrupt active turn"),
             "/effort " to tr("设置思考深度（low/medium/high/xhigh/max）", "Set reasoning effort"),
             "/approval" to tr("切换工具审批策略", "Cycle tool approval policy"),
+            "/fast" to tr("切换至 Fast 快速服务档位", "Switch to Fast service tier"),
+            "/flex" to tr("切换至 Flex 弹性服务档位", "Switch to Flex service tier"),
             "/rename " to tr("重命名当前线程", "Rename active thread"),
-            "/goal " to tr("设定长时自主运行目标", "Set a long-running Goal"),
-            "/persistent" to tr("切换 Persistent (∞) 零 Token 休眠模式", "Toggle Persistent (∞) mode"),
+            "/copy" to tr("复制最新一条助手回复", "Copy last assistant reply"),
+            "/pwd" to tr("查看当前工作区路径", "Show current workspace path"),
+            "/ps" to tr("查看后台运行中的终端进程", "List background terminals"),
+            "/archive" to tr("归档当前线程", "Archive active thread"),
             "/memory" to tr("刷新当前线程记忆摘要", "Refresh thread memory summary"),
             "/status" to tr("查看当前模型、通道与 Token 状态", "Show active model, provider & tokens"),
             "/new" to tr("开启全新线程", "Start a new thread"),
@@ -320,10 +350,45 @@ fun CodexThumbCommandDock(
             null -> Unit
         }
 
-        // --- Layer 3A: Live Goal / Plan Progress Strip (expands UPWARDS cleanly) ---
+        // --- Layer 3A: Live Goal / Plan Progress Strip (1:1 Codex Desktop, expands UPWARDS cleanly) ---
         val plan = session.plan
         val goal = session.goal
+        var liveGoalElapsedSeconds by remember(goal?.threadId, goal?.timeUsedSeconds, goal?.updatedAt) {
+            mutableLongStateOf(goal?.timeUsedSeconds ?: 0L)
+        }
+        LaunchedEffect(goal?.threadId, goal?.status, goal?.timeUsedSeconds, goal?.updatedAt) {
+            liveGoalElapsedSeconds = goal?.timeUsedSeconds ?: 0L
+            if (goal != null && goal.status == ThreadGoalStatus.Active) {
+                while (true) {
+                    delay(1_000L)
+                    liveGoalElapsedSeconds += 1L
+                }
+            }
+        }
         if (plan != null || goal != null || session.isPersistentResting) {
+            val goalStatusColor = when (goal?.status) {
+                ThreadGoalStatus.Active -> p.accent
+                ThreadGoalStatus.Paused -> p.warning
+                ThreadGoalStatus.Blocked, ThreadGoalStatus.UsageLimited, ThreadGoalStatus.BudgetLimited -> p.error
+                ThreadGoalStatus.Complete -> p.success
+                null -> if (session.isPersistentResting) p.info else p.accent
+            }
+            val goalStatusLabel = when (goal?.status) {
+                ThreadGoalStatus.Active -> tr("运行中", "Active")
+                ThreadGoalStatus.Paused -> tr("已暂停", "Paused")
+                ThreadGoalStatus.Blocked -> tr("已停滞", "Stalled")
+                ThreadGoalStatus.UsageLimited -> tr("用量受限", "Usage limited")
+                ThreadGoalStatus.BudgetLimited -> tr("预算已达", "Budget limit")
+                ThreadGoalStatus.Complete -> tr("已完成", "Complete")
+                null -> ""
+            }
+            val canToggleGoalPause = goal != null && goal.status in setOf(
+                ThreadGoalStatus.Active,
+                ThreadGoalStatus.Paused,
+                ThreadGoalStatus.Blocked,
+                ThreadGoalStatus.UsageLimited,
+            )
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -331,12 +396,109 @@ fun CodexThumbCommandDock(
                         hazeState = hazeState,
                         capabilities = capabilities,
                         radius = CodexRadii.Card,
-                        tintColor = p.surfaceDock.copy(alpha = 0.88f),
+                        tintColor = p.surfaceDock.copy(alpha = 0.90f),
                         opaqueFallbackColor = p.surface,
                         isDark = p.isDark,
                     )
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
+                // Upward-expanding Goal Detail Card (matches Codex Desktop top-start popover)
+                AnimatedVisibility(visible = showGoalDetails && goal != null) {
+                    if (goal != null) {
+                        Column(
+                            modifier = Modifier.padding(bottom = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(codexSquircle(6.dp))
+                                            .background(goalStatusColor.copy(alpha = 0.16f))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    ) {
+                                        Text(
+                                            text = goalStatusLabel,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = goalStatusColor,
+                                        )
+                                    }
+                                    val tokSummary = if (goal.tokenBudget != null) {
+                                        "${formatCompactGoalTokens(goal.tokensUsed)} / ${formatCompactGoalTokens(goal.tokenBudget!!)} tok"
+                                    } else if (goal.tokensUsed > 0L) {
+                                        "${formatCompactGoalTokens(goal.tokensUsed)} tok"
+                                    } else {
+                                        null
+                                    }
+                                    if (tokSummary != null) {
+                                        Text(
+                                            text = tokSummary,
+                                            style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
+                                            color = p.inkSecondary,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = formatGoalSeconds(liveGoalElapsedSeconds),
+                                    style = CodexTabularMonoStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+                                    color = p.inkSecondary,
+                                )
+                            }
+                            Text(
+                                text = goal.objective.ifBlank { tr("长时自主目标运行中", "Long-running Goal active") },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = p.ink,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (canToggleGoalPause) {
+                                    val isActive = goal.status == ThreadGoalStatus.Active
+                                    GoalActionChip(
+                                        icon = if (isActive) Lucide.Pause else Lucide.Play,
+                                        label = if (isActive) tr("暂停", "Pause") else tr("继续", "Resume"),
+                                        tint = p.accent,
+                                        onClick = {
+                                            haptics.tick()
+                                            controller.toggleGoalPause()
+                                        },
+                                    )
+                                }
+                                GoalActionChip(
+                                    icon = Lucide.Pencil,
+                                    label = tr("编辑", "Edit"),
+                                    tint = p.ink,
+                                    onClick = {
+                                        haptics.tick()
+                                        goalEditorDraft = goal.objective
+                                        showGoalEditorDialog = true
+                                    },
+                                )
+                                GoalActionChip(
+                                    icon = Lucide.X,
+                                    label = tr("清除", "Clear"),
+                                    tint = p.inkMuted,
+                                    onClick = {
+                                        haptics.tick()
+                                        showGoalDetails = false
+                                        controller.clearGoal()
+                                    },
+                                )
+                            }
+                            HorizontalDivider(color = p.borderLight, modifier = Modifier.padding(top = 2.dp))
+                        }
+                    }
+                }
+
+                // Upward-expanding Plan Checklist
                 AnimatedVisibility(visible = showPlanChecklist && plan != null) {
                     Column(
                         modifier = Modifier.padding(bottom = 8.dp),
@@ -375,15 +537,46 @@ fun CodexThumbCommandDock(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(enabled = plan != null) { showPlanChecklist = !showPlanChecklist },
+                        .clickable(enabled = goal != null || plan != null) {
+                            haptics.tick()
+                            if (goal != null) showGoalDetails = !showGoalDetails
+                            else if (plan != null) showPlanChecklist = !showPlanChecklist
+                        },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = if (session.isPersistentResting) Lucide.Infinity else Lucide.ListChecks,
-                        contentDescription = null,
-                        tint = if (session.isPersistentResting) p.info else p.accent,
-                        modifier = Modifier.size(14.dp),
-                    )
+                    if (goal != null) {
+                        if (goal.status == ThreadGoalStatus.Active) {
+                            val pulse = rememberInfiniteTransition(label = "goalPulse").animateFloat(
+                                initialValue = 0.45f,
+                                targetValue = 1.0f,
+                                animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+                                label = "goalDotAlpha",
+                            ).value
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .alpha(pulse)
+                                    .clip(CircleShape)
+                                    .background(goalStatusColor),
+                            )
+                        } else if (goal.status == ThreadGoalStatus.Complete) {
+                            Icon(Lucide.Check, null, tint = p.success, modifier = Modifier.size(14.dp))
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(goalStatusColor),
+                            )
+                        }
+                    } else {
+                        Icon(
+                            imageVector = if (session.isPersistentResting) Lucide.Infinity else Lucide.ListChecks,
+                            contentDescription = null,
+                            tint = if (session.isPersistentResting) p.info else p.accent,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
                     Spacer(Modifier.width(7.dp))
                     Text(
                         text = when {
@@ -399,28 +592,58 @@ fun CodexThumbCommandDock(
                         modifier = Modifier.weight(1f),
                     )
                     if (goal != null) {
+                        Spacer(Modifier.width(6.dp))
                         Text(
-                            text = formatGoalSeconds(goal.timeUsedSeconds),
-                            style = CodexTabularMonoStyle,
+                            text = formatGoalSeconds(liveGoalElapsedSeconds),
+                            style = CodexTabularMonoStyle.copy(fontSize = 11.5.sp),
                             color = p.inkSecondary,
                         )
-                        Spacer(Modifier.width(6.dp))
+                        if (canToggleGoalPause) {
+                            Spacer(Modifier.width(8.dp))
+                            Icon(
+                                imageVector = if (goal.status == ThreadGoalStatus.Active) Lucide.Pause else Lucide.Play,
+                                contentDescription = if (goal.status == ThreadGoalStatus.Active) tr("暂停", "Pause") else tr("继续", "Resume"),
+                                tint = p.accent,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clickable {
+                                        haptics.tick()
+                                        controller.toggleGoalPause()
+                                    },
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
                         Icon(
-                            imageVector = if (goal.status == ThreadGoalStatus.Paused) Lucide.Play else Lucide.Pause,
-                            contentDescription = null,
-                            tint = p.accent,
+                            imageVector = Lucide.Pencil,
+                            contentDescription = tr("编辑目标", "Edit Goal"),
+                            tint = p.inkSecondary,
                             modifier = Modifier
-                                .size(16.dp)
-                                .clickable { controller.toggleGoalPause() },
+                                .size(14.dp)
+                                .clickable {
+                                    haptics.tick()
+                                    goalEditorDraft = goal.objective
+                                    showGoalEditorDialog = true
+                                },
                         )
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(8.dp))
                         Icon(
                             imageVector = Lucide.X,
-                            contentDescription = null,
+                            contentDescription = tr("清除目标", "Clear Goal"),
                             tint = p.inkMuted,
                             modifier = Modifier
                                 .size(15.dp)
-                                .clickable { controller.clearGoal() },
+                                .clickable {
+                                    haptics.tick()
+                                    showGoalDetails = false
+                                    controller.clearGoal()
+                                },
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Icon(
+                            imageVector = if (showGoalDetails) Lucide.ChevronDown else Lucide.ChevronUp,
+                            contentDescription = null,
+                            tint = p.inkMuted,
+                            modifier = Modifier.size(14.dp),
                         )
                     } else if (plan != null) {
                         val doneCount = plan.plan.count { it.status == "completed" }
@@ -438,10 +661,14 @@ fun CodexThumbCommandDock(
                         )
                     }
                 }
-                if (session.turnInFlight) {
+                if (session.turnInFlight || goal?.status == ThreadGoalStatus.Active) {
                     Spacer(Modifier.height(6.dp))
-                    val ratio = plan?.takeIf { it.plan.isNotEmpty() }?.let {
-                        it.plan.count { s -> s.status == "completed" }.toFloat() / it.plan.size.toFloat()
+                    val ratio = when {
+                        plan != null && plan.plan.isNotEmpty() ->
+                            plan.plan.count { s -> s.status == "completed" }.toFloat() / plan.plan.size.toFloat()
+                        goal?.tokenBudget != null && goal.tokenBudget!! > 0L ->
+                            (goal.tokensUsed.toFloat() / goal.tokenBudget!!.toFloat()).coerceIn(0f, 1f)
+                        else -> null
                     }
                     CodexWavyProgressBar(
                         progress = ratio,
@@ -963,6 +1190,54 @@ fun CodexThumbCommandDock(
         }
     }
 
+    if (showGoalEditorDialog) {
+        AlertDialog(
+            onDismissRequest = { showGoalEditorDialog = false },
+            containerColor = p.surfaceElevated,
+            title = {
+                Text(
+                    text = if (session.goal != null) tr("编辑长时目标 (Goal)", "Edit Goal") else tr("设定长时目标 (Goal)", "Set Goal"),
+                    color = p.ink,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = tr(
+                            "Codex 将围绕此目标持续自主推进，并在输入框上方实时展示耗时与状态。",
+                            "Codex will autonomously work toward this objective and track progress above the composer.",
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.inkSecondary,
+                    )
+                    CodexInsetField(
+                        value = goalEditorDraft,
+                        onValueChange = { goalEditorDraft = it },
+                        placeholder = tr("例如：修复全部单元测试并优化首屏加载速度", "e.g., Fix all failing tests and optimize startup"),
+                        singleLine = false,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = goalEditorDraft.isNotBlank(),
+                    onClick = {
+                        controller.setGoal(goalEditorDraft.trim())
+                        showGoalEditorDialog = false
+                    },
+                ) {
+                    Text(tr("保存目标", "Save Goal"), color = p.accent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showGoalEditorDialog = false }) {
+                    Text(tr("取消", "Cancel"), color = p.inkSecondary)
+                }
+            },
+        )
+    }
+
     editingQueueItem?.let { qItem ->
         AlertDialog(
             onDismissRequest = { editingQueueItem = null },
@@ -1250,6 +1525,40 @@ private fun formatGoalSeconds(seconds: Long): String {
     }
 }
 
+private fun formatCompactGoalTokens(tokens: Long): String = when {
+    tokens >= 1_000_000L -> String.format("%.1fM", tokens / 1_000_000.0)
+    tokens >= 1_000L -> String.format("%.1fk", tokens / 1_000.0)
+    else -> tokens.toString()
+}
+
+@Composable
+private fun GoalActionChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit,
+) {
+    val p = LocalCodexPalette.current
+    val shape = codexSquircle(8.dp)
+    Row(
+        modifier = Modifier
+            .clip(shape)
+            .background(p.surfaceWell)
+            .border(0.75.dp, p.borderLight, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(icon, null, tint = tint, modifier = Modifier.size(12.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            color = tint,
+        )
+    }
+}
+
 private fun copyPickedImageToCodexAttachments(context: Context, uri: Uri): String? {
     return runCatching {
         val app = context.applicationContext
@@ -1325,7 +1634,7 @@ private fun ImageAttachmentThumbnail(
             )
         } else {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Icon(LucideImage, null, tint = p.inkMuted, modifier = Modifier.size(18.dp))
+                Icon(Lucide.Image, null, tint = p.inkMuted, modifier = Modifier.size(18.dp))
             }
         }
         Box(

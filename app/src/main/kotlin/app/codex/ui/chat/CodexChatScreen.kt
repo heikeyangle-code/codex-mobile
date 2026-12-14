@@ -162,6 +162,14 @@ fun CodexDeck1Canvas(
 
     var showExecutionSheet by remember { mutableStateOf(false) }
     var showSideChatSheet by remember { mutableStateOf(false) }
+    var pendingSidePrompt by remember { mutableStateOf<String?>(null) }
+    val sideChatHolder = remember(session.activeThreadId) { SideChatSessionHolder() }
+    LaunchedEffect(ui.sideChatRequestNonce) {
+        if (ui.sideChatRequestNonce > 0) {
+            pendingSidePrompt = controller.consumePendingSideChatPrompt()
+            showSideChatSheet = true
+        }
+    }
     var showRealtimeVoiceSheet by remember { mutableStateOf(false) }
     var showTurnJumperSheet by remember { mutableStateOf(false) }
     var bottomDockHeightPx by remember { mutableIntStateOf(0) }
@@ -930,15 +938,22 @@ fun CodexDeck1Canvas(
         )
     }
 
-    // --- Genuine Ephemeral-Thread Side Chat Half-Sheet ---
+    // --- Genuine Ephemeral-Fork Side Chat Half-Sheet (1:1 Codex Desktop) ---
     if (showSideChatSheet) {
         CodexSideChatSheet(
+            parentThreadId = session.activeThreadId,
             activeCwd = session.activeCwd,
+            holder = sideChatHolder,
+            capabilities = capabilities,
+            initialPrompt = pendingSidePrompt,
             onInjectIntoMainComposer = { question ->
                 showSideChatSheet = false
                 controller.injectIntoDraft(question)
             },
-            onDismiss = { showSideChatSheet = false },
+            onDismiss = {
+                pendingSidePrompt = null
+                showSideChatSheet = false
+            },
         )
     }
 
