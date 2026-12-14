@@ -116,7 +116,7 @@ fun TerminalPane(
                         override fun isTerminalViewSelected(): Boolean = true
                         override fun copyModeChanged(copyMode: Boolean) = Unit
                         override fun onKeyDown(keyCode: Int, e: KeyEvent?, session: TerminalSession?): Boolean = false
-                        override fun onKeyUp(keyCode: Int, e: KeyEvent?, session: TerminalSession?): Boolean = false
+                        override fun onKeyUp(keyCode: Int, e: KeyEvent?): Boolean = false
                         override fun onLongPress(event: MotionEvent?): Boolean = false
                         override fun readControlKey(): Boolean {
                             val was = ctrlActive
