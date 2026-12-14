@@ -10,15 +10,23 @@ import app.codex.models.ChannelBEndpointProber
 import app.codex.models.ChannelBProviderForm
 import app.codex.models.ChannelBRepository
 import app.codex.protocol.Account
+import app.codex.protocol.AccountSecuritySetupNotice
+import app.codex.protocol.AccountSession
+import app.codex.protocol.AccountTokenUsageResponse
 import app.codex.protocol.LoginAccountParams
 import app.codex.protocol.LoginAccountResponse
 import app.codex.protocol.ModelInfo
+import app.codex.protocol.ModelProviderCapabilities
 import app.codex.protocol.ModelProviderSummary
+import app.codex.protocol.RateLimitResetCreditsSummary
 import app.codex.protocol.RateLimitSnapshot
+import app.codex.protocol.WorkspaceMessage
 import app.codex.runtime.CodexAppServerHost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,9 +34,10 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
- * Domain-scoped controller managing Dual-Channel Models:
+ * Domain-scoped controller managing Dual-Channel Models & Official Account:
  *  - Channel A (Codex Native, zero Node.js): official account/OAuth/DeviceCode/APIKey,
- *    rate limits, native model/list, and config/value/write.
+ *    multi-session/workspace switching, rate limits & reset credits, lifetime token usage,
+ *    security/workspace notices, native model/list & modelProvider/..., and config/value/write.
  *  - Channel B (Extended Providers, lazy on-demand): lossless provider form, live /models
  *    endpoint probe, 4-tier silent catalog auto-enrichment, isolated storage, and
  *    automatic ~/.codex/config.toml + loopback SSE gateway hot-sync.
@@ -49,8 +58,16 @@ class CodexModelsController {
         val account: Account? = null,
         val requiresOpenaiAuth: Boolean = false,
         val rateLimits: RateLimitSnapshot? = null,
+        val resetCredits: RateLimitResetCreditsSummary? = null,
+        val tokenUsageStats: AccountTokenUsageResponse? = null,
+        val activeSessionId: String? = null,
+        val accountSessions: List<AccountSession> = emptyList(),
+        val securitySetupNotice: AccountSecuritySetupNotice? = null,
+        val workspaceMessages: List<WorkspaceMessage> = emptyList(),
+        val providerCapabilities: ModelProviderCapabilities? = null,
         val nativeModels: List<ModelInfo> = emptyList(),
         val nativeProviders: List<ModelProviderSummary> = emptyList(),
+        val canChangeDefaultProvider: Boolean = false,
         val activeModelId: String = "",
         val activeProviderId: String = "openai",
         val deviceCode: DeviceCodePrompt? = null,
@@ -92,30 +109,111 @@ class CodexModelsController {
                 )
                 return@launch
             }
-            val acctResp = runCatching { client.account.read(refreshToken = false) }.getOrNull()
-            val limitsResp = runCatching { client.account.rateLimitsRead() }.getOrNull()
-            val modelsResp = runCatching { client.models.list(includeHidden = false) }.getOrNull()
-            val provResp = runCatching { client.models.providersList() }.getOrNull()
-            val cfgResp = runCatching { client.config.read() }.getOrNull()
+            coroutineScope {
+                val acctDef = async { runCatching { client.account.read(refreshToken = false) }.getOrNull() }
+                val limitsDef = async { runCatching { client.account.rateLimitsRead() }.getOrNull() }
+                val usageDef = async { runCatching { client.account.usageReadTyped() }.getOrNull() }
+                val sessionsDef = async { runCatching { client.account.sessionsList() }.getOrNull() }
+                val securityDef = async { runCatching { client.account.securitySetupRead() }.getOrNull() }
+                val wsMsgDef = async { runCatching { client.account.workspaceMessagesRead() }.getOrNull() }
+                val modelsDef = async { runCatching { client.models.list(includeHidden = false) }.getOrNull() }
+                val provDef = async { runCatching { client.models.providersList() }.getOrNull() }
+                val capDef = async { runCatching { client.models.capabilitiesRead() }.getOrNull() }
+                val cfgDef = async { runCatching { client.config.read() }.getOrNull() }
 
-            val cfgModel = (cfgResp?.config?.get("model") as? JsonPrimitive)?.content
-                ?: modelsResp?.data?.firstOrNull { it.isDefault }?.model
-                ?: _state.value.activeModelId
-            val cfgProvider = (cfgResp?.config?.get("model_provider") as? JsonPrimitive)?.content
-                ?: provResp?.defaultProviderId
-                ?: _state.value.activeProviderId
+                val acctResp = acctDef.await()
+                val limitsResp = limitsDef.await()
+                val usageResp = usageDef.await()
+                val sessionsResp = sessionsDef.await()
+                val securityResp = securityDef.await()
+                val wsMsgResp = wsMsgDef.await()
+                val modelsResp = modelsDef.await()
+                val provResp = provDef.await()
+                val capResp = capDef.await()
+                val cfgResp = cfgDef.await()
 
-            _state.value = _state.value.copy(
-                loading = false,
-                account = acctResp?.account,
-                requiresOpenaiAuth = acctResp?.requiresOpenaiAuth ?: false,
-                rateLimits = limitsResp?.rateLimits,
-                nativeModels = modelsResp?.data.orEmpty(),
-                nativeProviders = provResp?.data.orEmpty(),
-                activeModelId = cfgModel,
-                activeProviderId = cfgProvider,
-                channelBProviders = cbList,
-            )
+                val cfgModel = (cfgResp?.config?.get("model") as? JsonPrimitive)?.content
+                    ?: modelsResp?.data?.firstOrNull { it.isDefault }?.model
+                    ?: _state.value.activeModelId
+                val cfgProvider = (cfgResp?.config?.get("model_provider") as? JsonPrimitive)?.content
+                    ?: provResp?.defaultProviderId
+                    ?: _state.value.activeProviderId
+
+                _state.value = _state.value.copy(
+                    loading = false,
+                    account = acctResp?.account,
+                    requiresOpenaiAuth = acctResp?.requiresOpenaiAuth ?: false,
+                    rateLimits = limitsResp?.rateLimits,
+                    resetCredits = limitsResp?.rateLimitResetCredits,
+                    tokenUsageStats = usageResp,
+                    activeSessionId = sessionsResp?.activeSessionId,
+                    accountSessions = sessionsResp?.sessions.orEmpty(),
+                    securitySetupNotice = securityResp,
+                    workspaceMessages = wsMsgResp?.messages.orEmpty().filter { it.archivedAt == null },
+                    providerCapabilities = capResp,
+                    nativeModels = modelsResp?.data.orEmpty(),
+                    nativeProviders = provResp?.data.orEmpty(),
+                    canChangeDefaultProvider = provResp?.canChangeDefault ?: false,
+                    activeModelId = cfgModel,
+                    activeProviderId = cfgProvider,
+                    channelBProviders = cbList,
+                )
+            }
+        }
+    }
+
+    fun switchAccountSession(context: Context, sessionId: String, accountId: String) {
+        val client = CodexAppServerHost.shared.client ?: return
+        scope.launch {
+            _state.value = _state.value.copy(loading = true, errorMessage = null)
+            runCatching { client.account.sessionsSwitch(sessionId = sessionId, accountId = accountId) }
+                .onSuccess {
+                    _state.value = _state.value.copy(
+                        statusBanner = tr("已切换工作区会话", "Switched workspace session"),
+                    )
+                    refresh(context)
+                }
+                .onFailure { err ->
+                    _state.value = _state.value.copy(loading = false, errorMessage = err.message)
+                }
+        }
+    }
+
+    fun consumeResetCredit(context: Context, creditId: String? = null) {
+        val client = CodexAppServerHost.shared.client ?: return
+        scope.launch {
+            _state.value = _state.value.copy(loading = true, errorMessage = null)
+            runCatching { client.account.consumeRateLimitResetCredit(creditId = creditId) }
+                .onSuccess { outcome ->
+                    _state.value = _state.value.copy(
+                        statusBanner = tr(
+                            "配额重置券已使用${if (outcome.isNotBlank()) "（$outcome）" else ""}",
+                            "Rate-limit reset credit applied${if (outcome.isNotBlank()) " ($outcome)" else ""}",
+                        ),
+                    )
+                    refresh(context)
+                }
+                .onFailure { err ->
+                    _state.value = _state.value.copy(loading = false, errorMessage = err.message)
+                }
+        }
+    }
+
+    fun setDefaultNativeProvider(context: Context, providerId: String) {
+        val client = CodexAppServerHost.shared.client ?: return
+        scope.launch {
+            _state.value = _state.value.copy(loading = true, errorMessage = null)
+            runCatching { client.models.setDefaultProvider(providerId) }
+                .onSuccess {
+                    _state.value = _state.value.copy(
+                        activeProviderId = providerId,
+                        statusBanner = tr("已切换默认原生供应商：$providerId", "Switched default provider to $providerId"),
+                    )
+                    refresh(context)
+                }
+                .onFailure { err ->
+                    _state.value = _state.value.copy(loading = false, errorMessage = err.message)
+                }
         }
     }
 
@@ -235,9 +333,15 @@ class CodexModelsController {
         val client = CodexAppServerHost.shared.client ?: return
         scope.launch {
             runCatching {
-                client.config.writeValue("model_provider", JsonPrimitive(providerId))
-                client.config.writeValue("model", JsonPrimitive(modelId))
+                client.config.batchWrite(
+                    edits = listOf(
+                        app.codex.protocol.ConfigEdit("model_provider", JsonPrimitive(providerId)),
+                        app.codex.protocol.ConfigEdit("model", JsonPrimitive(modelId)),
+                    ),
+                    reloadUserConfig = true,
+                )
             }.onSuccess {
+                CodexAppServerHost.shared.applyActiveModelSelection(modelId, providerId)
                 _state.value = _state.value.copy(
                     activeModelId = modelId,
                     activeProviderId = providerId,
@@ -318,21 +422,28 @@ class CodexModelsController {
         val app = context.applicationContext
         scope.launch {
             _state.value = _state.value.copy(loading = true, errorMessage = null)
-            ChannelBRepository.activateModel(app, provider, modelId).onSuccess { codexProvId ->
+            ChannelBRepository.activateModel(app, provider, modelId).onSuccess { result ->
                 val client = CodexAppServerHost.shared.client
                 if (client != null) {
-                    runCatching {
-                        client.config.writeValue("model_provider", JsonPrimitive(codexProvId))
-                        client.config.writeValue("model", JsonPrimitive(modelId))
+                    val synced = runCatching {
+                        client.config.batchWrite(
+                            edits = result.configEdits,
+                            reloadUserConfig = true,
+                        )
+                    }
+                    if (synced.isFailure) {
+                        // Fallback: restart local codex app-server so fresh config.toml table is loaded.
+                        runCatching { CodexAppServerHost.shared.restartLocal(app) }
                     }
                 }
+                CodexAppServerHost.shared.applyActiveModelSelection(result.modelId, result.codexProviderId)
                 _state.value = _state.value.copy(
                     loading = false,
-                    activeModelId = modelId,
-                    activeProviderId = codexProvId,
+                    activeModelId = result.modelId,
+                    activeProviderId = result.codexProviderId,
                     statusBanner = tr(
-                        "已激活扩展模型 $modelId（${provider.name.ifBlank { provider.id }}）",
-                        "Activated extended model $modelId (${provider.name.ifBlank { provider.id }})",
+                        "已激活扩展模型 ${result.modelId}（${provider.name.ifBlank { provider.id }}）",
+                        "Activated extended model ${result.modelId} (${provider.name.ifBlank { provider.id }})",
                     ),
                 )
             }.onFailure { err ->

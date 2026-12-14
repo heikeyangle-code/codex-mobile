@@ -132,7 +132,8 @@ class StdioCodexTransport(
 class WebSocketCodexTransport(
     private val wsUrl: String,
     private val bearerToken: String? = null,
-    private val client: OkHttpClient = defaultOkHttpClient(),
+    private val proxy: java.net.Proxy? = null,
+    private val client: OkHttpClient = defaultOkHttpClient(proxy),
 ) : CodexTransport {
 
     private val _state = MutableStateFlow(CodexTransport.ConnectionState.Disconnected)
@@ -217,10 +218,11 @@ class WebSocketCodexTransport(
     }
 
     companion object {
-        fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
+        fun defaultOkHttpClient(proxy: java.net.Proxy? = null): OkHttpClient = OkHttpClient.Builder()
             .pingInterval(20, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .connectTimeout(10, TimeUnit.SECONDS)
+            .apply { if (proxy != null) proxy(proxy) }
             .build()
     }
 }
@@ -301,7 +303,23 @@ class CodexRpcClient(
         }
     }
 
+    fun nextRequestId(): RequestId = RequestId.Number(idCounter.getAndIncrement())
+
     suspend fun requestRaw(
+        method: String,
+        params: JsonElement? = null,
+        timeoutMs: Long = defaultTimeoutMs,
+        maxOverloadRetries: Int = 3,
+    ): JsonElement = requestRawWithId(
+        id = null,
+        method = method,
+        params = params,
+        timeoutMs = timeoutMs,
+        maxOverloadRetries = maxOverloadRetries,
+    )
+
+    suspend fun requestRawWithId(
+        id: RequestId?,
         method: String,
         params: JsonElement? = null,
         timeoutMs: Long = defaultTimeoutMs,
@@ -309,14 +327,14 @@ class CodexRpcClient(
     ): JsonElement {
         var attempt = 0
         while (true) {
-            val id = RequestId.Number(idCounter.getAndIncrement())
+            val activeId = if (attempt == 0 && id != null) id else RequestId.Number(idCounter.getAndIncrement())
             val deferred = CompletableDeferred<JsonElement>()
-            pending[id] = deferred
+            pending[activeId] = deferred
             try {
-                transport.send(RpcMessage.Request(id = id, method = method, params = params))
+                transport.send(RpcMessage.Request(id = activeId, method = method, params = params))
                 return withTimeout(timeoutMs) { deferred.await() }
             } catch (rpcErr: CodexRpcException) {
-                pending.remove(id)
+                pending.remove(activeId)
                 if (rpcErr.isOverloaded && attempt < maxOverloadRetries) {
                     attempt++
                     delay(120L * (1L shl attempt))
@@ -324,7 +342,7 @@ class CodexRpcClient(
                 }
                 throw rpcErr
             } catch (t: Throwable) {
-                pending.remove(id)
+                pending.remove(activeId)
                 throw t
             }
         }

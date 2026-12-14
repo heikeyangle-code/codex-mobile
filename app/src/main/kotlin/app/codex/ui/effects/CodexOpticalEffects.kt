@@ -366,8 +366,8 @@ fun CodexWavyProgressBar(
 }
 
 /**
- * Top & bottom soft edge-fade scrim over scrolling feed so messages dissolve cleanly
- * beneath the floating 48dp Dynamic Capsule and Thumb Command Dock.
+ * Top & bottom delicate edge-fade scrim over scrolling feed so messages dissolve cleanly
+ * beneath the floating 48dp Dynamic Capsule and Thumb Command Dock without muddying Haze 2.2 glass.
  */
 @Composable
 fun CodexFeedEdgeFade(
@@ -376,9 +376,9 @@ fun CodexFeedEdgeFade(
     modifier: Modifier = Modifier,
 ) {
     val stops = if (isTop) {
-        listOf(color.copy(alpha = 0.94f), color.copy(alpha = 0.45f), Color.Transparent)
+        listOf(color.copy(alpha = 0.52f), color.copy(alpha = 0.16f), Color.Transparent)
     } else {
-        listOf(Color.Transparent, color.copy(alpha = 0.55f), color.copy(alpha = 0.96f))
+        listOf(Color.Transparent, color.copy(alpha = 0.18f), color.copy(alpha = 0.56f))
     }
     Box(
         modifier = modifier.background(
@@ -387,3 +387,52 @@ fun CodexFeedEdgeFade(
         ),
     )
 }
+
+/**
+ * Geometric Codex emblem (precision monochrome ring + command chevron + cursor bar)
+ * rendered cleanly at any DPI without bitmap artifacts.
+ */
+@Composable
+fun CodexLogoMark(
+    modifier: Modifier = Modifier,
+    size: Dp = 28.dp,
+    tint: Color = LocalCodexPalette.current.ink,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val s = this.size.minDimension
+        val stroke = (s * 0.085f).coerceAtLeast(1.8f)
+        val radius = s * 0.44f
+        val center = Offset(s / 2f, s / 2f)
+        // Outer precision ring
+        drawCircle(
+            color = tint.copy(alpha = 0.22f),
+            radius = radius,
+            center = center,
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke),
+        )
+        // Inner command chevron `>`
+        val chev = Path().apply {
+            moveTo(s * 0.34f, s * 0.35f)
+            lineTo(s * 0.49f, s * 0.50f)
+            lineTo(s * 0.34f, s * 0.65f)
+        }
+        drawPath(
+            path = chev,
+            color = tint,
+            style = androidx.compose.ui.graphics.drawscope.Stroke(
+                width = stroke,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                join = androidx.compose.ui.graphics.StrokeJoin.Round,
+            ),
+        )
+        // Terminal underscore cursor `_`
+        drawLine(
+            color = tint,
+            start = Offset(s * 0.53f, s * 0.63f),
+            end = Offset(s * 0.68f, s * 0.63f),
+            strokeWidth = stroke,
+            cap = androidx.compose.ui.graphics.StrokeCap.Round,
+        )
+    }
+}
+

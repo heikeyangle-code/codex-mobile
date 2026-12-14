@@ -2189,7 +2189,10 @@ class RuntimeProvisioner(
                 .maxByOrNull { it.length() }
                 ?: throw ProvisioningException("codex binary not found in $ENGINE_ARCHIVE")
             val dest = File(localBin, "codex")
-            binary.copyTo(dest, overwrite = true)
+            if (dest.exists()) dest.delete()
+            if (!binary.renameTo(dest)) {
+                binary.copyTo(dest, overwrite = true)
+            }
             dest.setExecutable(true, false)
         } finally {
             runCatching { deleteTreeInsideVolatile(staging, "codex-cli staging") }

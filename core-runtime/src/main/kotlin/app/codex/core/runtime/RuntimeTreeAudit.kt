@@ -106,7 +106,7 @@ object RuntimeTreeAudit {
         "ripgrep" -> listOf(Requirement("usr/local/bin/rg", executable = true))
         "fd" -> listOf(Requirement("usr/local/bin/fd", executable = true))
         "git" -> listOf(Requirement("usr/bin/git", executable = true))
-        "pi-engine" -> listOf(Requirement("opt/pi/bin/pi", executable = true))
+        "codex-cli" -> listOf(Requirement("usr/local/bin/codex", executable = true))
         else -> emptyList()
     }
 

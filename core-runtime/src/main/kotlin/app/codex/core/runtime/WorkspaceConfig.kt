@@ -47,9 +47,9 @@ object WorkspaceConfig {
      * the two pi lines it is transcribed from; `tools/pi-contract.mjs` fails the
      * build if the pinned engine's `package.json` declares a different one.
      */
-    const val DIRECTORY: String = ".pi"
+    const val DIRECTORY: String = ".codex"
 
-    /** `<workspace>/.pi`, the root of everything pi reads from the project. */
+    /** `<workspace>/.codex`, the project-scoped Codex config directory. */
     fun root(workspace: File): File = File(workspace, DIRECTORY)
 
     /**

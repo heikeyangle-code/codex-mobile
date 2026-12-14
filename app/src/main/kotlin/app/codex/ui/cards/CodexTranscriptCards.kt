@@ -3,89 +3,107 @@ package app.codex.ui.cards
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import androidx.compose.animation.AnimatedVisibility
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import app.codex.core.i18n.tr
-import app.codex.core.render.Ansi
 import app.codex.core.render.CodexMarkdownText
-import app.codex.core.render.DiffLineKind
-import app.codex.core.render.DiffParser
+import app.codex.core.runtime.RuntimePaths
+import app.codex.core.runtime.RuntimePreferences
 import app.codex.protocol.AutoApprovalReviewInfo
 import app.codex.protocol.ThreadItemType
 import app.codex.protocol.TranscriptItem
+import app.codex.runtime.CodexAppServerHost
 import app.codex.ui.effects.CodexVisualCapabilities
 import app.codex.ui.effects.codexSquircle
-import app.codex.ui.effects.codexTextShimmer
 import app.codex.ui.theme.CodexRadii
 import app.codex.ui.theme.CodexTabularMonoStyle
 import app.codex.ui.theme.LocalCodexPalette
-import com.composables.icons.lucide.Bot
-import com.composables.icons.lucide.Brain
+import com.composables.icons.lucide.AtSign
+import com.composables.icons.lucide.BookOpen
 import com.composables.icons.lucide.Check
-import com.composables.icons.lucide.ChevronDown
-import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.Copy
 import com.composables.icons.lucide.FileCode2
 import com.composables.icons.lucide.GitFork
-import com.composables.icons.lucide.Globe
 import com.composables.icons.lucide.Image
-import com.composables.icons.lucide.ListChecks
+import com.composables.icons.lucide.Link2
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Moon
-import com.composables.icons.lucide.Plug
-import com.composables.icons.lucide.ShieldCheck
+import com.composables.icons.lucide.RotateCcw
 import com.composables.icons.lucide.Sparkles
-import com.composables.icons.lucide.Terminal
 import com.composables.icons.lucide.Volume2
 import com.composables.icons.lucide.VolumeX
 import com.composables.icons.lucide.Wrench
+import com.composables.icons.lucide.X
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.File
+
+private val FILE_LINE_REF_REGEX = Regex(
+    """(?<![A-Za-z0-9_])((?:/[A-Za-z0-9._-]+)+(?:\.[A-Za-z0-9]+)?|(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]{1,8}):(\d{1,6})\b""",
+)
 
 /**
- * Renders all 19 upstream `ThreadItemPayload` variants in 1:1 Codex editorial style.
+ * Renders all 19 upstream `ThreadItemPayload` variants in 1:1 Codex Desktop editorial style.
  * Strictly avoids `BoxWithConstraints` / `SubcomposeLayout` for 120Hz LazyColumn stability.
  */
 @Composable
@@ -94,102 +112,111 @@ fun CodexTranscriptCard(
     autoReview: AutoApprovalReviewInfo?,
     capabilities: CodexVisualCapabilities,
     speakingItemId: String?,
+    threadId: String? = null,
     onOpenDiffWorkbench: () -> Unit,
     onOpenTerminalWorkbench: () -> Unit,
     onReuseInComposer: (String) -> Unit,
+    onEditAndRevert: ((turnId: String, promptText: String) -> Unit)? = null,
+    onOpenFileAtLine: ((guestPath: String, lineNumber: Int?) -> Unit)? = null,
     onForkThread: () -> Unit,
     onToggleReadAloud: (String, String) -> Unit,
+    onApprovePlan: ((planMarkdown: String) -> Unit)? = null,
+    onApproveGuardianDenied: ((AutoApprovalReviewInfo) -> Unit)? = null,
+    onOpenSubAgentThread: ((String) -> Unit)? = null,
+    onQuickReply: ((String) -> Unit)? = null,
 ) {
     when (item.type) {
         ThreadItemType.UserMessage -> UserMessageRow(
             item = item,
+            threadId = threadId,
             onReuseInComposer = onReuseInComposer,
+            onEditAndRevert = onEditAndRevert,
             onForkThread = onForkThread,
         )
 
         ThreadItemType.AgentMessage -> AgentMessageRow(
             item = item,
+            threadId = threadId,
             isSpeaking = speakingItemId == item.id,
+            onOpenFileAtLine = onOpenFileAtLine,
             onToggleReadAloud = { onToggleReadAloud(item.id, item.text) },
             onForkThread = onForkThread,
+            onQuickReply = onQuickReply,
         )
 
-        ThreadItemType.Reasoning -> ReasoningAccordionCard(
+        ThreadItemType.Reasoning -> ReasoningTimelineRow(
             item = item,
             capabilities = capabilities,
         )
 
-        ThreadItemType.CommandExecution -> CommandExecutionCard(
+        ThreadItemType.CommandExecution -> CommandExecutionRow(
             item = item,
             autoReview = autoReview,
             capabilities = capabilities,
             onOpenTerminal = onOpenTerminalWorkbench,
+            onOpenFileAtLine = onOpenFileAtLine,
+            onApproveGuardianDenied = onApproveGuardianDenied,
         )
 
-        ThreadItemType.FileChange -> FileChangeCard(
+        ThreadItemType.FileChange -> FileChangeRow(
             item = item,
             autoReview = autoReview,
             onOpenDiff = onOpenDiffWorkbench,
+            onOpenFileAtLine = onOpenFileAtLine,
+            onApproveGuardianDenied = onApproveGuardianDenied,
         )
 
-        ThreadItemType.Plan -> PlanCard(item = item)
+        ThreadItemType.Plan -> PlanProposalCard(
+            item = item,
+            onApprovePlan = onApprovePlan,
+            onRevisePlan = {
+                onReuseInComposer(tr("请调整上述计划：", "Please revise the plan above: "))
+            },
+        )
 
-        ThreadItemType.McpToolCall -> ToolExecutionAccordion(
-            icon = Lucide.Plug,
-            title = listOfNotNull(item.serverName, item.toolName).joinToString(" / ")
-                .ifBlank { tr("MCP 工具调用", "MCP Tool Call") },
-            subtitle = item.status,
-            body = buildString {
-                if (item.progressNotes.isNotEmpty()) {
-                    appendLine(item.progressNotes.joinToString("\n"))
-                }
-                if (item.text.isNotBlank()) append(item.text)
-            }.trim(),
-            inProgress = !item.completed,
+        ThreadItemType.McpToolCall -> McpToolCallRow(
+            item = item,
             capabilities = capabilities,
-            accent = LocalCodexPalette.current.accent,
         )
 
         ThreadItemType.DynamicToolCall,
-        ThreadItemType.FunctionCallOutput -> ToolExecutionAccordion(
+        ThreadItemType.FunctionCallOutput -> ToolExecutionRow(
             icon = Lucide.Wrench,
             title = item.toolName ?: tr("工具调用", "Tool Call"),
             subtitle = item.status,
-            body = item.text,
+            body = buildString {
+                if (item.argumentsJson != null && item.argumentsJson.toString() != "{}") {
+                    appendLine(item.argumentsJson.toString().take(1500))
+                }
+                if (item.text.isNotBlank()) {
+                    if (isNotEmpty()) appendLine()
+                    append(item.text)
+                }
+            }.trim(),
             inProgress = !item.completed,
             capabilities = capabilities,
             accent = LocalCodexPalette.current.info,
         )
 
         ThreadItemType.CollabAgentToolCall,
-        ThreadItemType.SubAgentActivity -> SubAgentCard(
+        ThreadItemType.SubAgentActivity -> SubAgentRow(
+            item = item,
+            capabilities = capabilities,
+            onOpenSubAgentThread = onOpenSubAgentThread,
+        )
+
+        ThreadItemType.WebSearch -> WebSearchRow(
             item = item,
             capabilities = capabilities,
         )
 
-        ThreadItemType.WebSearch -> ToolExecutionAccordion(
-            icon = Lucide.Globe,
-            title = tr("联网检索", "Web Search"),
-            subtitle = item.text.take(72),
-            body = item.text,
-            inProgress = !item.completed,
-            capabilities = capabilities,
-            accent = LocalCodexPalette.current.accent,
-        )
-
         ThreadItemType.ImageView,
-        ThreadItemType.ImageGeneration -> CompactNoticePill(
-            icon = Lucide.Image,
-            label = if (item.type == ThreadItemType.ImageGeneration) {
-                tr("已生成图像", "Generated image")
-            } else {
-                tr("已查看图像", "Viewed image")
-            },
-            detail = item.text.take(80),
-            accent = LocalCodexPalette.current.accent,
+        ThreadItemType.ImageGeneration -> TranscriptImageCard(
+            item = item,
+            threadId = threadId,
         )
 
-        ThreadItemType.Sleep -> CompactNoticePill(
+        ThreadItemType.Sleep -> CompactTimelineDivider(
             icon = Lucide.Moon,
             label = tr("Persistent 休眠等待中 (0 tok)", "Persistent resting (0 tok)"),
             detail = item.text,
@@ -197,25 +224,25 @@ fun CodexTranscriptCard(
         )
 
         ThreadItemType.EnteredReviewMode,
-        ThreadItemType.ExitedReviewMode -> CompactNoticePill(
+        ThreadItemType.ExitedReviewMode -> CompactTimelineDivider(
             icon = Lucide.Sparkles,
             label = if (item.type == ThreadItemType.EnteredReviewMode) {
-                tr("进入代码审查模式", "Entered Code Review")
+                tr("开始代码审查", "Code review started")
             } else {
-                tr("完成代码审查", "Completed Code Review")
+                tr("代码审查完成", "Code review finished")
             },
-            detail = item.text.take(96),
+            detail = item.text.take(64),
             accent = LocalCodexPalette.current.warning,
         )
 
-        ThreadItemType.ContextCompaction -> CompactNoticePill(
+        ThreadItemType.ContextCompaction -> CompactTimelineDivider(
             icon = Lucide.Sparkles,
-            label = tr("会话上下文已自动压缩", "Context compacted"),
+            label = tr("上下文已压缩", "Context compacted"),
             detail = "",
-            accent = LocalCodexPalette.current.inkSecondary,
+            accent = LocalCodexPalette.current.inkMuted,
         )
 
-        ThreadItemType.HookPrompt -> ToolExecutionAccordion(
+        ThreadItemType.HookPrompt -> ToolExecutionRow(
             icon = Lucide.Sparkles,
             title = tr("Hook 提示", "Hook Prompt"),
             subtitle = item.status,
@@ -225,7 +252,7 @@ fun CodexTranscriptCard(
             accent = LocalCodexPalette.current.info,
         )
 
-        ThreadItemType.Unknown -> ToolExecutionAccordion(
+        ThreadItemType.Unknown -> ToolExecutionRow(
             icon = Lucide.Wrench,
             title = item.rawPayload["type"]?.jsonPrimitive?.contentOrNull ?: tr("事件项", "Event"),
             subtitle = item.status,
@@ -237,43 +264,83 @@ fun CodexTranscriptCard(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun UserMessageRow(
     item: TranscriptItem,
+    threadId: String?,
     onReuseInComposer: (String) -> Unit,
+    onEditAndRevert: ((turnId: String, promptText: String) -> Unit)?,
     onForkThread: () -> Unit,
 ) {
     val p = LocalCodexPalette.current
     val ctx = LocalContext.current
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val maxBubbleWidth = (screenWidthDp * 0.84f).coerceAtMost(360f).dp
     var showMenu by remember { mutableStateOf(false) }
     val shape = codexSquircle(CodexRadii.Card)
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
+            .padding(top = 8.dp, bottom = 4.dp),
         contentAlignment = Alignment.CenterEnd,
     ) {
         Box {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth(0.88f)
+                    .widthIn(min = 48.dp, max = maxBubbleWidth)
                     .clip(shape)
                     .background(p.surfaceDock, shape)
-                    .border(0.75.dp, p.border, shape)
+                    .border(0.5.dp, p.border, shape)
                     .combinedClickable(
                         onClick = {},
                         onLongClick = { showMenu = true },
                     )
                     .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                SelectionContainer {
-                    Text(
-                        text = item.text.ifBlank { tr("[附件消息]", "[Attachment]") },
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = p.ink,
-                    )
+                if (item.attachments.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        item.attachments.forEach { att ->
+                            val (icon, prefix) = when (att.kind) {
+                                "skill" -> Lucide.Sparkles to "$"
+                                "mention" -> Lucide.AtSign to "@"
+                                "image", "localImage" -> Lucide.Image to ""
+                                else -> Lucide.FileCode2 to ""
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(p.surfaceWell)
+                                    .border(0.5.dp, p.borderLight, RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(icon, null, tint = p.accent, modifier = Modifier.size(11.dp))
+                                Text(
+                                    text = "$prefix${att.label.substringAfterLast('/')}",
+                                    style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp),
+                                    color = p.inkSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (item.text.isNotBlank() || item.attachments.isEmpty()) {
+                    SelectionContainer {
+                        Text(
+                            text = item.text.ifBlank { tr("[附件消息]", "[Attachment]") },
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = p.ink,
+                        )
+                    }
                 }
             }
 
@@ -290,6 +357,16 @@ private fun UserMessageRow(
                         showMenu = false
                     },
                 )
+                if (!item.turnId.isNullOrBlank() && onEditAndRevert != null) {
+                    DropdownMenuItem(
+                        text = { Text(tr("回退并重新编辑此轮", "Edit & Revert Turn"), color = p.accent) },
+                        leadingIcon = { Icon(Lucide.RotateCcw, null, tint = p.accent, modifier = Modifier.size(16.dp)) },
+                        onClick = {
+                            onEditAndRevert(item.turnId!!, item.text)
+                            showMenu = false
+                        },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text(tr("填入输入框重发", "Edit / Reuse"), color = p.ink) },
                     leadingIcon = { Icon(Lucide.Sparkles, null, tint = p.inkSecondary, modifier = Modifier.size(16.dp)) },
@@ -306,21 +383,45 @@ private fun UserMessageRow(
                         showMenu = false
                     },
                 )
+                if (!threadId.isNullOrBlank()) {
+                    DropdownMenuItem(
+                        text = { Text(tr("复制深链 (codex://)", "Copy Deep Link"), color = p.ink) },
+                        leadingIcon = { Icon(Lucide.Link2, null, tint = p.inkSecondary, modifier = Modifier.size(16.dp)) },
+                        onClick = {
+                            copyText(ctx, "codex://thread/$threadId")
+                            showMenu = false
+                        },
+                    )
+                }
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AgentMessageRow(
     item: TranscriptItem,
+    threadId: String?,
     isSpeaking: Boolean,
+    onOpenFileAtLine: ((guestPath: String, lineNumber: Int?) -> Unit)?,
     onToggleReadAloud: () -> Unit,
     onForkThread: () -> Unit,
+    onQuickReply: ((String) -> Unit)?,
 ) {
     val p = LocalCodexPalette.current
     val ctx = LocalContext.current
     var copied by remember { mutableStateOf(false) }
+    var copiedLink by remember { mutableStateOf(false) }
+
+    val fileRefs = remember(item.text, item.completed) {
+        if (!item.completed || onOpenFileAtLine == null) emptyList()
+        else FILE_LINE_REF_REGEX.findAll(item.text)
+            .map { m -> m.groupValues[1] to m.groupValues[2].toIntOrNull() }
+            .distinctBy { it.first to it.second }
+            .take(6)
+            .toList()
+    }
 
     Column(
         modifier = Modifier
@@ -332,10 +433,112 @@ private fun AgentMessageRow(
             streaming = !item.completed,
             modifier = Modifier.fillMaxWidth(),
         )
-        if (item.completed && item.text.isNotBlank()) {
+
+        // Memory Citations (if Codex cited consolidated memory notes)
+        if (item.memoryCitations.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                item.memoryCitations.take(4).forEach { cite ->
+                    Row(
+                        modifier = Modifier
+                            .clip(codexSquircle(CodexRadii.Button))
+                            .background(p.surfaceWell)
+                            .border(0.5.dp, p.borderLight, codexSquircle(CodexRadii.Button))
+                            .padding(horizontal = 8.dp, vertical = 3.5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Lucide.BookOpen, null, tint = p.inkMuted, modifier = Modifier.size(11.dp))
+                        Text(
+                            text = cite.note.ifBlank { cite.path.substringAfterLast('/') }.take(38),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = p.inkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+
+        // File:line clickable jump pills
+        if (fileRefs.isNotEmpty() && onOpenFileAtLine != null) {
+            Spacer(Modifier.height(6.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                fileRefs.forEach { (path, lineNum) ->
+                    val label = buildString {
+                        append(path.substringAfterLast('/'))
+                        if (lineNum != null) append(":$lineNum")
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(codexSquircle(CodexRadii.Button))
+                            .background(p.accentSoft)
+                            .border(0.5.dp, p.accent.copy(alpha = 0.35f), codexSquircle(CodexRadii.Button))
+                            .clickable {
+                                val resolved = resolveGuestRefPath(path)
+                                onOpenFileAtLine(resolved, lineNum)
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Lucide.FileCode2, null, tint = p.accent, modifier = Modifier.size(12.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(label, style = CodexTabularMonoStyle.copy(fontSize = 11.sp), color = p.accent)
+                    }
+                }
+            }
+        }
+
+        // Async Follow-up Questions quick-reply pills
+        if (item.completed && item.followUpQuestions.isNotEmpty() && onQuickReply != null) {
+            Spacer(Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                item.followUpQuestions.forEach { q ->
+                    if (q.question.isNotBlank()) {
+                        Text(
+                            text = q.question,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                            color = p.inkSecondary,
+                        )
+                    }
+                    if (q.options.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            q.options.forEach { opt ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(codexSquircle(CodexRadii.Button))
+                                        .background(p.surface)
+                                        .border(0.5.dp, p.borderStrong, codexSquircle(CodexRadii.Button))
+                                        .clickable { onQuickReply(opt.label) }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                ) {
+                                    Text(
+                                        text = opt.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = p.ink,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (item.completed && item.text.isNotBlank()) {
+            Spacer(Modifier.height(5.dp))
             Row(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 SmallGhostAction(
@@ -349,7 +552,7 @@ private fun AgentMessageRow(
                 )
                 SmallGhostAction(
                     icon = if (isSpeaking) Lucide.VolumeX else Lucide.Volume2,
-                    label = if (isSpeaking) tr("停止朗读", "Stop") else tr("朗读", "Read aloud"),
+                    label = if (isSpeaking) tr("停止", "Stop") else tr("朗读", "Read"),
                     tint = if (isSpeaking) p.accent else p.inkMuted,
                     onClick = onToggleReadAloud,
                 )
@@ -359,576 +562,194 @@ private fun AgentMessageRow(
                     tint = p.inkMuted,
                     onClick = onForkThread,
                 )
+                if (!threadId.isNullOrBlank()) {
+                    SmallGhostAction(
+                        icon = if (copiedLink) Lucide.Check else Lucide.Link2,
+                        label = if (copiedLink) tr("已复制", "Linked") else tr("链接", "Link"),
+                        tint = if (copiedLink) p.success else p.inkMuted,
+                        onClick = {
+                            copyText(ctx, "codex://thread/$threadId")
+                            copiedLink = true
+                        },
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun ReasoningAccordionCard(
+private fun TranscriptImageCard(
     item: TranscriptItem,
-    capabilities: CodexVisualCapabilities,
-) {
-    val p = LocalCodexPalette.current
-    var expanded by remember(item.id) { mutableStateOf(false) }
-    val streaming = !item.completed
-    val headerLabel = when {
-        streaming -> tr("思考中…", "Thinking…")
-        item.durationMs != null && item.durationMs!! > 0L ->
-            tr("思考耗时 ${formatDuration(item.durationMs!!)}", "Thought for ${formatDuration(item.durationMs!!)}")
-        else -> tr("思考过程", "Reasoning")
-    }
-    val detailText = buildString {
-        if (item.summary.isNotBlank()) appendLine(item.summary.trim())
-        if (item.text.isNotBlank()) append(item.text.trim())
-    }.trim()
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(codexSquircle(CodexRadii.Button))
-                .clickable(enabled = detailText.isNotEmpty()) { expanded = !expanded }
-                .padding(horizontal = 4.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = Lucide.Brain,
-                contentDescription = null,
-                tint = if (streaming) p.accent else p.inkMuted,
-                modifier = Modifier.size(14.dp),
-            )
-            Spacer(Modifier.width(7.dp))
-            Text(
-                text = headerLabel,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (streaming) p.ink else p.inkSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f)
-                    .codexTextShimmer(active = streaming, capabilities = capabilities, isDark = p.isDark),
-            )
-            if (detailText.isNotEmpty()) {
-                Icon(
-                    imageVector = if (expanded) Lucide.ChevronDown else Lucide.ChevronRight,
-                    contentDescription = null,
-                    tint = p.inkMuted,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
-        }
-        AnimatedVisibility(visible = expanded && detailText.isNotEmpty()) {
-            SelectionContainer {
-                Text(
-                    text = detailText,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = p.reasoning,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 10.dp, end = 4.dp, bottom = 6.dp)
-                        .border(0.75.dp, p.borderLight, codexSquircle(CodexRadii.Code))
-                        .background(p.reasoningSoft, codexSquircle(CodexRadii.Code))
-                        .padding(10.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun CommandExecutionCard(
-    item: TranscriptItem,
-    autoReview: AutoApprovalReviewInfo?,
-    capabilities: CodexVisualCapabilities,
-    onOpenTerminal: () -> Unit,
+    threadId: String?,
 ) {
     val p = LocalCodexPalette.current
     val ctx = LocalContext.current
-    var expanded by remember(item.id) { mutableStateOf(!item.completed) }
-    val cleanOutput = remember(item.text) { Ansi.strip(item.text).trimEnd() }
-    val shape = codexSquircle(CodexRadii.Panel)
-    val exitCode = item.exitCode
-    val isSuccess = exitCode == null || exitCode == 0
+    var bitmap by remember(item.id, item.imageData, item.savedImagePath) { mutableStateOf<Bitmap?>(null) }
+    var showLightbox by remember { mutableStateOf(false) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 3.dp)
-            .clip(shape)
-            .background(p.surfaceWell, shape)
-            .border(0.75.dp, p.border, shape),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { expanded = !expanded }
-                .padding(horizontal = 12.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = Lucide.Terminal,
-                contentDescription = null,
-                tint = if (!item.completed) p.accent else if (isSuccess) p.success else p.danger,
-                modifier = Modifier.size(14.dp),
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = item.command?.let { "$ $it" } ?: tr("执行命令", "Ran command"),
-                style = CodexTabularMonoStyle,
-                color = p.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f)
-                    .codexTextShimmer(active = !item.completed, capabilities = capabilities, isDark = p.isDark),
-            )
-            if (autoReview != null) {
-                Spacer(Modifier.width(6.dp))
-                GuardianPill(autoReview)
-            }
-            if (item.durationMs != null) {
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = formatDuration(item.durationMs!!),
-                    style = CodexTabularMonoStyle,
-                    color = p.inkMuted,
-                )
-            }
-            if (exitCode != null) {
-                Spacer(Modifier.width(6.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(codexSquircle(CodexRadii.Button))
-                        .background(if (isSuccess) p.successSoft else p.dangerSoft)
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        text = if (isSuccess) "0" else "$exitCode",
-                        style = CodexTabularMonoStyle,
-                        color = if (isSuccess) p.success else p.danger,
-                    )
-                }
-            }
-            Spacer(Modifier.width(4.dp))
-            Icon(
-                imageVector = if (expanded) Lucide.ChevronDown else Lucide.ChevronRight,
-                contentDescription = null,
-                tint = p.inkMuted,
-                modifier = Modifier.size(14.dp),
-            )
-        }
+    LaunchedEffect(item.id, item.imageData, item.savedImagePath, item.text, threadId) {
+        val candidatePath = item.savedImagePath?.takeIf { it.isNotBlank() }
+            ?: item.rawPayload["path"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: item.text.trim().takeIf { it.startsWith("/") }
 
-        AnimatedVisibility(visible = expanded) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(p.codeBg)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-            ) {
-                if (!item.cwd.isNullOrBlank()) {
-                    Text(
-                        text = item.cwd!!,
-                        style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp),
-                        color = p.inkMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                }
-                if (cleanOutput.isNotEmpty()) {
-                    SelectionContainer {
-                        Text(
-                            text = cleanOutput.takeLast(6000),
-                            style = CodexTabularMonoStyle.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
-                            color = p.inkSecondary,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                        )
+        val decoded = withContext(Dispatchers.IO) {
+            decodeImagePayload(item.imageData)
+                ?: decodeLocalGuestImage(ctx, candidatePath)
+                ?: run {
+                    val client = CodexAppServerHost.shared.client ?: return@run null
+                    // Prefer upstream fs/readFile when a guest/remote path is known (works on Mode B/C too!)
+                    if (!candidatePath.isNullOrBlank()) {
+                        val b64 = runCatching { client.workspace.readFile(candidatePath) }.getOrNull()
+                        val fromFs = decodeImagePayload(b64)
+                        if (fromFs != null) return@run fromFs
                     }
+                    // Fallback: re-hydrate item payload via official thread/items/read
+                    val tid = threadId ?: return@run null
+                    val turnId = item.turnId ?: return@run null
+                    val entries = runCatching {
+                        client.threads.itemsRead(tid, turnId, listOf(item.id))
+                    }.getOrNull().orEmpty()
+                    val firstObj = entries.firstOrNull()?.item as? JsonObject ?: return@run null
+                    val raw = firstObj["result"]?.jsonPrimitive?.contentOrNull
+                        ?: firstObj["url"]?.jsonPrimitive?.contentOrNull
+                        ?: firstObj["imageUrl"]?.jsonPrimitive?.contentOrNull
+                    decodeImagePayload(raw)
                 }
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SmallGhostAction(
-                        icon = Lucide.Copy,
-                        label = tr("复制输出", "Copy"),
-                        tint = p.inkMuted,
-                        onClick = { copyText(ctx, cleanOutput.ifBlank { item.command.orEmpty() }) },
-                    )
-                    SmallGhostAction(
-                        icon = Lucide.Terminal,
-                        label = tr("打开终端", "Terminal"),
-                        tint = p.accent,
-                        onClick = onOpenTerminal,
-                    )
-                }
-            }
         }
+        bitmap = decoded
     }
-}
 
-@Composable
-private fun FileChangeCard(
-    item: TranscriptItem,
-    autoReview: AutoApprovalReviewInfo?,
-    onOpenDiff: () -> Unit,
-) {
-    val p = LocalCodexPalette.current
-    var expanded by remember(item.id) { mutableStateOf(false) }
-    val rawDiff = remember(item.text, item.rawPayload) {
-        item.text.ifBlank { extractPatchDiff(item.rawPayload) }
+    val label = if (item.type == ThreadItemType.ImageGeneration) {
+        tr("已生成图像", "Generated Image")
+    } else {
+        tr("已查看图像", "Viewed Image")
     }
-    val hunks = remember(rawDiff) { DiffParser.parse(rawDiff) }
-    val stats = remember(hunks) {
-        var add = 0
-        var rem = 0
-        for (h in hunks) {
-            for (l in h.lines) {
-                if (l.kind == DiffLineKind.Added) add++
-                if (l.kind == DiffLineKind.Removed) rem++
-            }
-        }
-        add to rem
-    }
-    val files = item.filePaths.ifEmpty { listOf(tr("文件变更", "File change")) }
-    val shape = codexSquircle(CodexRadii.Panel)
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 3.dp)
-            .clip(shape)
-            .background(p.surface, shape)
-            .border(0.75.dp, p.border, shape),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { expanded = !expanded }
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = Lucide.FileCode2,
-                contentDescription = null,
-                tint = p.accent,
-                modifier = Modifier.size(15.dp),
-            )
-            Spacer(Modifier.width(8.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = if (files.size == 1) files.first().substringAfterLast('/')
-                    else tr("修改了 ${files.size} 个文件", "Changed ${files.size} files"),
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = p.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (files.size == 1 && files.first().contains('/')) {
-                    Text(
-                        text = files.first(),
-                        style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp),
-                        color = p.inkMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            if (autoReview != null) {
-                GuardianPill(autoReview)
-                Spacer(Modifier.width(6.dp))
-            }
-            if (stats.first > 0 || stats.second > 0) {
-                Text(
-                    text = "+${stats.first}",
-                    style = CodexTabularMonoStyle,
-                    color = p.diffAddedFg,
-                )
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = "-${stats.second}",
-                    style = CodexTabularMonoStyle,
-                    color = p.diffRemovedFg,
-                )
-                Spacer(Modifier.width(6.dp))
-            }
-            Text(
-                text = tr("审查", "Review"),
-                style = MaterialTheme.typography.labelMedium,
-                color = p.accent,
-                modifier = Modifier
-                    .clip(codexSquircle(CodexRadii.Button))
-                    .background(p.accentSoft)
-                    .clickable(onClick = onOpenDiff)
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
-            )
-        }
-
-        AnimatedVisibility(visible = expanded) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(p.codeBg)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-            ) {
-                if (files.size > 1) {
-                    files.forEach { path ->
-                        Text(
-                            text = path,
-                            style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
-                            color = p.inkSecondary,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(onClick = onOpenDiff)
-                                .padding(vertical = 2.dp),
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                }
-                if (hunks.isNotEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                    ) {
-                        hunks.take(4).forEach { hunk ->
-                            Text(
-                                text = hunk.header,
-                                style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
-                                color = p.accentIcon,
-                                modifier = Modifier.padding(vertical = 2.dp),
-                            )
-                            hunk.lines.take(36).forEach { line ->
-                                val bg = when (line.kind) {
-                                    DiffLineKind.Added -> p.diffAddedBg
-                                    DiffLineKind.Removed -> p.diffRemovedBg
-                                    else -> Color.Transparent
-                                }
-                                val fg = when (line.kind) {
-                                    DiffLineKind.Added -> p.diffAddedFg
-                                    DiffLineKind.Removed -> p.diffRemovedFg
-                                    else -> p.inkSecondary
-                                }
-                                val prefix = when (line.kind) {
-                                    DiffLineKind.Added -> "+"
-                                    DiffLineKind.Removed -> "-"
-                                    else -> " "
-                                }
-                                Text(
-                                    text = "$prefix${line.text}",
-                                    style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
-                                    color = fg,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(bg)
-                                        .padding(horizontal = 4.dp, vertical = 1.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PlanCard(item: TranscriptItem) {
-    val p = LocalCodexPalette.current
     val shape = codexSquircle(CodexRadii.Card)
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
             .clip(shape)
             .background(p.surface, shape)
-            .border(0.75.dp, p.accent.copy(alpha = 0.35f), shape)
-            .padding(12.dp),
+            .border(0.5.dp, p.border, shape)
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Lucide.ListChecks, null, tint = p.accent, modifier = Modifier.size(15.dp))
+            Icon(Lucide.Image, null, tint = p.accent, modifier = Modifier.size(14.dp))
             Spacer(Modifier.width(7.dp))
-            Text(
-                text = tr("执行计划", "Implementation Plan"),
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = p.ink,
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-        CodexMarkdownText(
-            markdown = item.text,
-            streaming = !item.completed,
-            modifier = Modifier.fillMaxWidth(),
-        )
-    }
-}
-
-@Composable
-private fun SubAgentCard(
-    item: TranscriptItem,
-    capabilities: CodexVisualCapabilities,
-) {
-    val p = LocalCodexPalette.current
-    ToolExecutionAccordion(
-        icon = Lucide.Bot,
-        title = item.toolName?.takeIf { it.isNotBlank() } ?: tr("并发子代理", "Subagent Activity"),
-        subtitle = if (!item.completed) tr("运行中…", "Working…") else item.status,
-        body = item.text,
-        inProgress = !item.completed,
-        capabilities = capabilities,
-        accent = p.info,
-    )
-}
-
-@Composable
-private fun ToolExecutionAccordion(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    body: String,
-    inProgress: Boolean,
-    capabilities: CodexVisualCapabilities,
-    accent: Color,
-) {
-    val p = LocalCodexPalette.current
-    var expanded by remember { mutableStateOf(false) }
-    val shape = codexSquircle(CodexRadii.Panel)
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp)
-            .clip(shape)
-            .background(p.surfaceWell, shape)
-            .border(0.75.dp, p.borderLight, shape),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(enabled = body.isNotBlank()) { expanded = !expanded }
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(icon, null, tint = accent, modifier = Modifier.size(14.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelMedium,
-                color = p.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f)
-                    .codexTextShimmer(active = inProgress, capabilities = capabilities, isDark = p.isDark),
-            )
-            if (subtitle.isNotBlank()) {
+            Text(label, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium), color = p.ink)
+            val captionPath = item.savedImagePath ?: item.text
+            if (captionPath.isNotBlank()) {
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = subtitle,
+                    text = captionPath.substringAfterLast('/').take(48),
                     style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp),
                     color = p.inkMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (body.isNotBlank()) {
-                Spacer(Modifier.width(4.dp))
-                Icon(
-                    imageVector = if (expanded) Lucide.ChevronDown else Lucide.ChevronRight,
-                    contentDescription = null,
-                    tint = p.inkMuted,
-                    modifier = Modifier.size(14.dp),
+                    modifier = Modifier.weight(1f),
                 )
             }
         }
-        AnimatedVisibility(visible = expanded && body.isNotBlank()) {
-            SelectionContainer {
-                Text(
-                    text = body.take(4000),
-                    style = CodexTabularMonoStyle.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
-                    color = p.inkSecondary,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(p.codeBg)
-                        .padding(10.dp),
-                )
-            }
+
+        val bmp = bitmap
+        if (bmp != null) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = label,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 120.dp, max = 300.dp)
+                    .clip(codexSquircle(CodexRadii.Panel))
+                    .background(p.surfaceWell)
+                    .clickable { showLightbox = true },
+            )
+        } else if (!item.imageFailure.isNullOrBlank()) {
+            Text(
+                text = item.imageFailure!!,
+                style = MaterialTheme.typography.bodySmall,
+                color = p.danger,
+            )
         }
+    }
+
+    if (showLightbox && bitmap != null) {
+        ImageLightboxDialog(
+            bitmap = bitmap!!,
+            caption = (item.savedImagePath ?: item.text).ifBlank { label },
+            onDismiss = { showLightbox = false },
+        )
     }
 }
 
 @Composable
-private fun CompactNoticePill(
-    icon: ImageVector,
-    label: String,
-    detail: String,
-    accent: Color,
+private fun ImageLightboxDialog(
+    bitmap: Bitmap,
+    caption: String,
+    onDismiss: () -> Unit,
 ) {
-    val p = LocalCodexPalette.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 3.dp)
-            .clip(codexSquircle(CodexRadii.Button))
-            .background(p.surfaceWell)
-            .border(0.5.dp, p.borderLight, codexSquircle(CodexRadii.Button))
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Icon(icon, null, tint = accent, modifier = Modifier.size(13.dp))
-        Spacer(Modifier.width(7.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = p.inkSecondary,
-        )
-        if (detail.isNotBlank()) {
-            Spacer(Modifier.width(6.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.94f))
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        scale = (scale * zoom).coerceIn(1f, 5f)
+                        offset = if (scale > 1f) offset + pan else Offset.Zero
+                    }
+                },
+        ) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = caption,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer(
+                        scaleX = scale,
+                        scaleY = scale,
+                        translationX = offset.x,
+                        translationY = offset.y,
+                    ),
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(18.dp)
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.16f))
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Lucide.X, tr("关闭", "Close"), tint = Color.White, modifier = Modifier.size(18.dp))
+            }
             Text(
-                text = detail,
-                style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
-                color = p.inkMuted,
-                maxLines = 1,
+                text = caption,
+                style = MaterialTheme.typography.labelMedium,
+                color = Color.White.copy(alpha = 0.82f),
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 20.dp, vertical = 22.dp),
             )
         }
     }
 }
 
 @Composable
-private fun GuardianPill(info: AutoApprovalReviewInfo) {
-    val p = LocalCodexPalette.current
-    val isHighRisk = info.riskLevel.equals("high", ignoreCase = true)
-    Row(
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(if (isHighRisk) p.warningSoft else p.successSoft)
-            .padding(horizontal = 6.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            imageVector = Lucide.ShieldCheck,
-            contentDescription = null,
-            tint = if (isHighRisk) p.warning else p.success,
-            modifier = Modifier.size(11.dp),
-        )
-        Spacer(Modifier.width(3.dp))
-        Text(
-            text = info.riskLevel ?: info.status,
-            style = CodexTabularMonoStyle.copy(fontSize = 10.sp),
-            color = if (isHighRisk) p.warning else p.success,
-        )
-    }
-}
-
-@Composable
-private fun SmallGhostAction(
+internal fun SmallGhostAction(
     icon: ImageVector,
     label: String,
     tint: Color,
@@ -941,13 +762,53 @@ private fun SmallGhostAction(
             .padding(horizontal = 6.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, tint = tint, modifier = Modifier.size(13.dp))
+        Icon(icon, null, tint = tint, modifier = Modifier.size(12.5.dp))
         Spacer(Modifier.width(4.dp))
-        Text(text = label, style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp), color = tint)
+        Text(text = label, style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp), color = tint)
     }
 }
 
-private fun extractPatchDiff(raw: JsonObject): String {
+internal fun resolveGuestRefPath(rawPath: String): String {
+    if (rawPath.startsWith("/")) return rawPath
+    val cwd = CodexAppServerHost.shared.session.value.activeCwd?.trimEnd('/') ?: "/root/projects/default"
+    return "$cwd/${rawPath.removePrefix("./")}"
+}
+
+private fun decodeImagePayload(raw: String?): Bitmap? {
+    if (raw.isNullOrBlank()) return null
+    val clean = raw.trim()
+    val b64 = when {
+        clean.startsWith("data:image", ignoreCase = true) -> clean.substringAfter("base64,", "")
+        clean.length > 120 && !clean.contains('/') && !clean.contains(' ') -> clean
+        else -> return null
+    }
+    if (b64.isBlank()) return null
+    return runCatching {
+        val bytes = Base64.decode(b64, Base64.DEFAULT)
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    }.getOrNull()
+}
+
+private fun decodeLocalGuestImage(context: Context, guestPath: String?): Bitmap? {
+    if (guestPath.isNullOrBlank()) return null
+    val trimmed = guestPath.trim()
+    if (!trimmed.startsWith("/")) return null
+    return runCatching {
+        val app = context.applicationContext
+        val paths = RuntimePaths(
+            filesDir = app.filesDir,
+            nativeLibDir = File(app.applicationInfo.nativeLibraryDir),
+            systemOverride = RuntimePreferences.get(app).selectedSystem,
+        )
+        val host = paths.layout().guestToHost(trimmed)
+        if (host != null && host.isFile) BitmapFactory.decodeFile(host.absolutePath) else null
+    }.getOrNull()
+}
+
+internal fun extractPatchDiff(raw: JsonObject): String {
+    val direct = raw["diff"]?.jsonPrimitive?.contentOrNull
+        ?: raw["patch"]?.jsonPrimitive?.contentOrNull
+    if (!direct.isNullOrBlank()) return direct
     val changes = raw["changes"] as? JsonArray ?: return ""
     return buildString {
         for (c in changes) {
@@ -959,15 +820,7 @@ private fun extractPatchDiff(raw: JsonObject): String {
     }.trim()
 }
 
-private fun formatDuration(ms: Long): String {
-    val totalSec = ms / 1000L
-    if (totalSec < 60L) return "${totalSec}s"
-    val mins = totalSec / 60L
-    val remSec = totalSec % 60L
-    return "${mins}m ${remSec}s"
-}
-
-private fun copyText(context: Context, text: String) {
+internal fun copyText(context: Context, text: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
     cm.setPrimaryClip(ClipData.newPlainText("Codex", text))
 }

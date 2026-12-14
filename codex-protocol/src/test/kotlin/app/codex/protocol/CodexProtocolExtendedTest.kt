@@ -170,4 +170,61 @@ class CodexProtocolExtendedTest {
         assertNotNull(q.previewText)
         assertEquals("Check @MainActivity.kt \$review", q.previewText)
     }
+
+    @Test
+    fun `reducer surfaces turn error on turn completed and isolates ephemeral side chat notifications`() {
+        var state = CodexSessionState(activeThreadId = "thr_main", turnInFlight = true, activeTurnId = "turn_1")
+
+        // Notification belonging to an ephemeral side-chat thread MUST NOT pollute main thread
+        state = CodexStateReducer.onNotification(
+            state,
+            RpcMessage.Notification(
+                method = CodexMethods.NOTIFY_AGENT_MESSAGE_DELTA,
+                params = buildJsonObject {
+                    put("threadId", "thr_side_ephemeral")
+                    put("itemId", "side_item_1")
+                    put("delta", "Side chat answer should stay isolated")
+                },
+            ),
+        )
+        assertTrue(state.items.isEmpty())
+
+        // Harmless custom-model metadata warning should be suppressed cleanly
+        state = CodexStateReducer.onNotification(
+            state,
+            RpcMessage.Notification(
+                method = CodexMethods.NOTIFY_WARNING,
+                params = buildJsonObject {
+                    put("message", "Model metadata for `deepseek-flash` not found. Defaulting to fallback metadata.")
+                },
+            ),
+        )
+        assertNull(state.lastWarningMessage)
+
+        // turn/completed with failed status and error object MUST surface to lastErrorMessage
+        state = CodexStateReducer.onNotification(
+            state,
+            RpcMessage.Notification(
+                method = CodexMethods.NOTIFY_TURN_COMPLETED,
+                params = buildJsonObject {
+                    put("threadId", "thr_main")
+                    put(
+                        "turn",
+                        buildJsonObject {
+                            put("id", "turn_1")
+                            put("status", "failed")
+                            put(
+                                "error",
+                                buildJsonObject {
+                                    put("message", "upstream provider HTTP 400: unsupported reasoning_effort")
+                                },
+                            )
+                        },
+                    )
+                },
+            ),
+        )
+        assertFalse(state.turnInFlight)
+        assertEquals("upstream provider HTTP 400: unsupported reasoning_effort", state.lastErrorMessage)
+    }
 }

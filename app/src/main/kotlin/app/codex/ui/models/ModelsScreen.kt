@@ -3,8 +3,8 @@ package app.codex.ui.models
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -20,18 +20,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -44,765 +39,1051 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.codex.core.i18n.tr
 import app.codex.models.ChannelBApiProtocol
 import app.codex.models.ChannelBProviderForm
 import app.codex.models.ChannelBRepository
 import app.codex.protocol.Account
+import app.codex.protocol.AccountSecuritySetupNotice
+import app.codex.protocol.AccountSession
+import app.codex.protocol.AccountTokenUsageResponse
 import app.codex.protocol.ModelInfo
+import app.codex.protocol.ModelProviderCapabilities
+import app.codex.protocol.ModelProviderSummary
+import app.codex.protocol.RateLimitResetCreditsSummary
 import app.codex.protocol.RateLimitSnapshot
-import app.codex.ui.theme.CodexPalette
+import app.codex.protocol.ReasoningEffort
+import app.codex.protocol.WorkspaceMessage
+import app.codex.runtime.CodexAppServerHost
+import app.codex.ui.chat.CodexChatController
+import app.codex.ui.theme.CodexTabularMonoStyle
 import app.codex.ui.theme.LocalCodexPalette
+import com.composables.icons.lucide.Activity
 import com.composables.icons.lucide.Check
 import com.composables.icons.lucide.Copy
 import com.composables.icons.lucide.Cpu
 import com.composables.icons.lucide.ExternalLink
+import com.composables.icons.lucide.FileCode2
+import com.composables.icons.lucide.Flame
 import com.composables.icons.lucide.KeyRound
 import com.composables.icons.lucide.LogOut
 import com.composables.icons.lucide.Lucide
-import com.composables.icons.lucide.Pencil
 import com.composables.icons.lucide.Plus
 import com.composables.icons.lucide.RefreshCw
+import com.composables.icons.lucide.ShieldAlert
 import com.composables.icons.lucide.ShieldCheck
 import com.composables.icons.lucide.Sparkles
-import com.composables.icons.lucide.Trash2
+import com.composables.icons.lucide.Users
+import com.composables.icons.lucide.X
+import com.composables.icons.lucide.Zap
+
+private data class ProviderFormRequest(
+    val form: ChannelBProviderForm,
+    val isNew: Boolean,
+    val originalId: String?,
+)
 
 /**
- * Dual-Channel Models Hub redrawn in editorial `CodexTheme`.
- *
- * - Channel A: Codex Native (zero Node.js, direct ChatGPT OAuth / Device Code / API Key,
- *   official rate limits, native model catalog).
- * - Channel B: Extended Providers (100% lossless form, /models probe, 4-tier catalog silent
- *   enrichment, isolated credentials, lazy loopback /v1/responses SSE gateway).
+ * Flagship Dual-Channel Models & Official Account Hub styled 100% in `CodexTheme`.
+ * Accessed cleanly from Settings -> Account & Models so Deck 1 stays distraction-free.
  */
 @Composable
 fun CodexModelsScreen(
     controller: CodexModelsController = CodexModelsController.shared,
 ) {
     val context = LocalContext.current
-    val palette = LocalCodexPalette.current
+    val p = LocalCodexPalette.current
     val ui by controller.state.collectAsStateWithLifecycle()
+    val session by CodexAppServerHost.shared.session.collectAsStateWithLifecycle()
+    val chatUi by CodexChatController.shared.ui.collectAsStateWithLifecycle()
     val gwState by ChannelBRepository.gatewayState.collectAsStateWithLifecycle()
 
-    var editingProvider by remember { mutableStateOf<Pair<ChannelBProviderForm, String?>?>(null) }
+    var providerQuery by remember { mutableStateOf("") }
+    var providerFilter by remember { mutableStateOf(ProviderFilter.All) }
+    var showAllProviders by remember { mutableStateOf(false) }
+
+    var showUnifiedPicker by remember { mutableStateOf(false) }
+    var openProviderId by remember { mutableStateOf<String?>(null) }
+    var formRequest by remember { mutableStateOf<ProviderFormRequest?>(null) }
+    var showJsonSheet by remember { mutableStateOf(false) }
     var showApiKeyDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(session.accountRefreshEpoch) {
         controller.refresh(context)
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        // Editorial Segmented Channel Switcher
+    val allProviderFacts = remember(ui.channelBProviders, ui.activeProviderId) {
+        buildProviderFactsList(
+            configuredForms = ui.channelBProviders,
+            activeCodexProviderId = ui.activeProviderId,
+            codexIdFor = ChannelBRepository::codexProviderIdFor,
+        )
+    }
+    val unifiedProviders = remember(allProviderFacts, providerQuery, providerFilter, showAllProviders) {
+        buildUnifiedProviders(
+            all = allProviderFacts,
+            query = providerQuery,
+            filter = providerFilter,
+            expanded = showAllProviders,
+        )
+    }
+    val allSelectableModels = remember(ui.nativeModels, ui.channelBProviders) {
+        buildList {
+            ui.nativeModels.forEach { m ->
+                add(
+                    ModelFacts(
+                        providerId = "openai",
+                        providerName = tr("OpenAI · Codex 原生", "OpenAI · Codex Native"),
+                        id = m.model,
+                        name = m.displayName.ifBlank { m.model },
+                        reasoning = m.supportedReasoningEfforts.isNotEmpty(),
+                        images = m.inputModalities.any { it.equals("image", ignoreCase = true) },
+                        contextWindow = null,
+                        isNativeChannelA = true,
+                    ),
+                )
+            }
+            ui.channelBProviders.forEach { prov ->
+                prov.models.forEach { m -> add(m.toModelFacts(prov)) }
+            }
+        }
+    }
+    val activeModelFact = remember(allSelectableModels, ui.activeModelId, ui.activeProviderId) {
+        allSelectableModels.firstOrNull { m ->
+            m.id == ui.activeModelId &&
+                (if (m.isNativeChannelA) ui.activeProviderId == "openai" || ui.activeProviderId.isBlank()
+                else ChannelBRepository.codexProviderIdFor(m.providerId).equals(ui.activeProviderId, ignoreCase = true))
+        } ?: allSelectableModels.firstOrNull { it.id == ui.activeModelId }
+    }
+    val activeSupportedEfforts = remember(ui.nativeModels, ui.activeModelId) {
+        val native = ui.nativeModels.firstOrNull { it.model == ui.activeModelId }
+        val list = native?.supportedReasoningEfforts?.map { it.reasoningEffort }.orEmpty()
+        list.ifEmpty {
+            listOf(
+                ReasoningEffort.None,
+                ReasoningEffort.Low,
+                ReasoningEffort.Medium,
+                ReasoningEffort.High,
+                ReasoningEffort.XHigh,
+            )
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(p.bg),
+    ) {
+        // Clean segmented Native / Custom Providers bar + refresh button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = ModelsPageHorizontal, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = palette.surface,
-                border = BorderStroke(1.dp, palette.border),
-                modifier = Modifier.weight(1f),
-            ) {
-                Row(modifier = Modifier.padding(4.dp)) {
-                    ChannelSegmentButton(
-                        label = tr("通道 A · Codex 原生", "Channel A · Native"),
-                        selected = ui.selectedTab == CodexModelsController.ChannelTab.NativeA,
-                        onClick = { controller.selectTab(CodexModelsController.ChannelTab.NativeA) },
-                        palette = palette,
-                        modifier = Modifier.weight(1f),
+            CodexSegmentedTrack(
+                options = listOf(
+                    tr("Codex 原生", "Codex Native"),
+                    tr("扩展供应商", "Custom Providers"),
+                ),
+                selectedIndex = if (ui.selectedTab == CodexModelsController.ChannelTab.NativeA) 0 else 1,
+                onSelect = { idx ->
+                    controller.selectTab(
+                        if (idx == 0) CodexModelsController.ChannelTab.NativeA
+                        else CodexModelsController.ChannelTab.ExtendedB,
                     )
-                    ChannelSegmentButton(
-                        label = tr("通道 B · 扩展供应商", "Channel B · Extended"),
-                        selected = ui.selectedTab == CodexModelsController.ChannelTab.ExtendedB,
-                        onClick = { controller.selectTab(CodexModelsController.ChannelTab.ExtendedB) },
-                        palette = palette,
-                        modifier = Modifier.weight(1f),
+                },
+                modifier = Modifier.weight(1f),
+            )
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(p.surfaceWell)
+                    .border(0.5.dp, p.border, RoundedCornerShape(10.dp))
+                    .clickable { controller.refresh(context) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Lucide.RefreshCw, tr("刷新", "Refresh"), tint = p.inkSecondary, modifier = Modifier.size(16.dp))
+            }
+        }
+
+        if (ui.loading) {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth().height(2.dp),
+                color = p.accent,
+                trackColor = p.surfaceWell,
+            )
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 4.dp, bottom = 36.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Banners
+            ui.errorMessage?.let { err ->
+                item(key = "err") {
+                    FormBanner(
+                        text = err,
+                        tone = p.danger,
+                        icon = Lucide.X,
+                        onDismiss = { controller.clearBanner() },
+                        modifier = Modifier.padding(horizontal = ModelsPageHorizontal),
                     )
                 }
             }
-            IconButton(onClick = { controller.refresh(context) }) {
-                Icon(Lucide.RefreshCw, contentDescription = tr("刷新", "Refresh"), tint = palette.inkSecondary, modifier = Modifier.size(18.dp))
+            ui.statusBanner?.let { msg ->
+                item(key = "status") {
+                    FormBanner(
+                        text = msg,
+                        tone = p.success,
+                        icon = Lucide.Check,
+                        onDismiss = { controller.clearBanner() },
+                        modifier = Modifier.padding(horizontal = ModelsPageHorizontal),
+                    )
+                }
+            }
+
+            // Active Session Model Hero Card (shared across both channels!)
+            item(key = "active_hero") {
+                ActiveModelHeroCard(
+                    activeModelId = ui.activeModelId,
+                    activeProviderId = ui.activeProviderId,
+                    activeFact = activeModelFact,
+                    totalModelsCount = allSelectableModels.size,
+                    gwState = gwState,
+                    currentEffort = chatUi.effort,
+                    supportedEfforts = activeSupportedEfforts,
+                    capabilities = ui.providerCapabilities,
+                    onSelectEffort = { CodexChatController.shared.setEffort(it) },
+                    onOpenPicker = { showUnifiedPicker = true },
+                )
+            }
+
+            if (ui.selectedTab == CodexModelsController.ChannelTab.NativeA) {
+                // ---- CHANNEL A: CODEX NATIVE ----
+                ui.securitySetupNotice?.let { notice ->
+                    item(key = "ch_a_security_notice") {
+                        SecuritySetupNoticeBanner(
+                            notice = notice,
+                            onAction = { url ->
+                                if (url.isNotBlank()) controller.openUrlInCustomTab(context, url)
+                            },
+                        )
+                    }
+                }
+                if (ui.workspaceMessages.isNotEmpty()) {
+                    item(key = "ch_a_workspace_msgs") {
+                        WorkspaceMessagesBanner(ui.workspaceMessages)
+                    }
+                }
+
+                item(key = "ch_a_account_hdr") {
+                    ModelsSectionLabel(
+                        text = tr("官方账号与认证（零 Node 依赖）", "Official Account & Auth (Zero Node.js)"),
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+                item(key = "ch_a_account_card") {
+                    ChannelAAccountCard(
+                        account = ui.account,
+                        deviceCode = ui.deviceCode,
+                        onChatGptLogin = { controller.startChatGptOAuth(context) },
+                        onDeviceCodeLogin = { controller.startDeviceCodeLogin() },
+                        onCancelDeviceCode = { controller.cancelDeviceCodeLogin() },
+                        onOpenUrl = { controller.openUrlInCustomTab(context, it) },
+                        onApiKeyClick = { showApiKeyDialog = true },
+                        onLogout = { controller.logout(context) },
+                    )
+                }
+
+                val totalWorkspaces = ui.accountSessions.sumOf { it.workspaces.size.coerceAtLeast(1) }
+                if (ui.accountSessions.size > 1 || totalWorkspaces > 1) {
+                    item(key = "ch_a_sessions_hdr") {
+                        ModelsSectionLabel(tr("工作区与账号会话", "Workspaces & Account Sessions"))
+                    }
+                    item(key = "ch_a_sessions_card") {
+                        AccountSessionsCard(
+                            sessions = ui.accountSessions,
+                            activeSessionId = ui.activeSessionId,
+                            onSwitch = { sessionId, accountId ->
+                                controller.switchAccountSession(context, sessionId, accountId)
+                            },
+                        )
+                    }
+                }
+
+                ui.rateLimits?.let { limits ->
+                    item(key = "ch_a_limits_hdr") {
+                        ModelsSectionLabel(tr("官方配额与余额", "Official Rate Limits & Credits"))
+                    }
+                    item(key = "ch_a_limits_card") {
+                        RateLimitsCard(
+                            limits = limits,
+                            resetCredits = ui.resetCredits,
+                            onConsumeResetCredit = { creditId ->
+                                controller.consumeResetCredit(context, creditId)
+                            },
+                        )
+                    }
+                }
+
+                ui.tokenUsageStats?.takeIf { stats ->
+                    (stats.summary.lifetimeTokens ?: 0L) > 0L ||
+                        (stats.summary.currentStreakDays ?: 0L) > 0L ||
+                        !stats.dailyUsageBuckets.isNullOrEmpty()
+                }?.let { usage ->
+                    item(key = "ch_a_usage_hdr") {
+                        ModelsSectionLabel(tr("Codex 用量统计", "Codex Token Usage"))
+                    }
+                    item(key = "ch_a_usage_card") {
+                        TokenUsageStatsCard(usage)
+                    }
+                }
+
+                if (ui.nativeProviders.size > 1 && ui.canChangeDefaultProvider) {
+                    item(key = "ch_a_providers_hdr") {
+                        ModelsSectionLabel(tr("原生模型供应商", "Native Model Providers"))
+                    }
+                    item(key = "ch_a_providers_card") {
+                        NativeProvidersStrip(
+                            providers = ui.nativeProviders,
+                            activeProviderId = ui.activeProviderId,
+                            onSelect = { providerId -> controller.setDefaultNativeProvider(context, providerId) },
+                        )
+                    }
+                }
+
+                item(key = "ch_a_models_hdr") {
+                    ModelsSectionLabel(
+                        text = tr("Codex 原生模型目录（${ui.nativeModels.size}）", "Codex Native Models (${ui.nativeModels.size})"),
+                    )
+                }
+                item(key = "ch_a_models_card") {
+                    ModelsCard {
+                        if (ui.nativeModels.isEmpty()) {
+                            Text(
+                                text = tr(
+                                    "登录 ChatGPT 或配置 OpenAI API Key 后，官方模型目录会自动载入。",
+                                    "Sign in with ChatGPT or add an OpenAI API key to load the official model catalog.",
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = p.inkMuted,
+                                modifier = Modifier.padding(ModelsCardPadding),
+                            )
+                        } else {
+                            Column {
+                                ui.nativeModels.forEachIndexed { idx, m ->
+                                    if (idx > 0) ModelsDivider(startIndent = ModelsCardPadding)
+                                    val isCurrent = ui.activeModelId == m.model &&
+                                        (ui.activeProviderId == "openai" || ui.activeProviderId.isBlank())
+                                    val fact = ModelFacts(
+                                        providerId = "openai",
+                                        providerName = "OpenAI",
+                                        id = m.model,
+                                        name = m.displayName.ifBlank { m.model },
+                                        reasoning = m.supportedReasoningEfforts.isNotEmpty(),
+                                        images = m.inputModalities.any { it.equals("image", ignoreCase = true) },
+                                        contextWindow = null,
+                                        isNativeChannelA = true,
+                                    )
+                                    ModelRow(
+                                        model = fact,
+                                        current = isCurrent,
+                                        selected = isCurrent,
+                                        onClick = { controller.selectNativeModel(context, m.model) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                // ---- CHANNEL B: FULL ROUTE B UNIFIED PROVIDERS EXPERIENCE ----
+                item(key = "ch_b_header") {
+                    Column(
+                        modifier = Modifier.padding(top = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        ModelsSectionLabel(
+                            text = if (unifiedProviders.counts.connected > 0) {
+                                tr(
+                                    "扩展供应商（已配置 ${unifiedProviders.counts.connected} / ${unifiedProviders.counts.all}）",
+                                    "Extended Providers (${unifiedProviders.counts.connected}/${unifiedProviders.counts.all} configured)",
+                                )
+                            } else {
+                                tr("扩展供应商（${unifiedProviders.counts.all}）", "Extended Providers (${unifiedProviders.counts.all})")
+                            },
+                            trailing = {
+                                FormActionChip(
+                                    label = tr("自定义", "Custom"),
+                                    icon = Lucide.Plus,
+                                    accent = true,
+                                    onClick = {
+                                        formRequest = ProviderFormRequest(
+                                            form = ChannelBProviderForm(api = ChannelBApiProtocol.OpenAICompletions.wireId, authHeader = true),
+                                            isNew = true,
+                                            originalId = null,
+                                        )
+                                    },
+                                )
+                            },
+                        )
+                        CodexSearchField(
+                            value = providerQuery,
+                            onValueChange = { providerQuery = it },
+                            placeholder = tr("搜索供应商（Anthropic、DeepSeek、OpenRouter、Gemini…）", "Search providers (Anthropic, DeepSeek, OpenRouter, Gemini…)"),
+                            modifier = Modifier.padding(horizontal = ModelsPageHorizontal),
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = ModelsPageHorizontal),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            ProviderFilter.entries.forEach { f ->
+                                val count = unifiedProviders.counts.countOf(f)
+                                if (f == ProviderFilter.All || count > 0 || providerFilter == f) {
+                                    CodexChip(
+                                        text = "${f.label} · $count",
+                                        selected = providerFilter == f,
+                                        onClick = { providerFilter = f },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item(key = "ch_b_unified_card") {
+                    val canCollapse = providerFilter == ProviderFilter.All && providerQuery.isBlank() &&
+                        (unifiedProviders.hiddenCount > 0 || showAllProviders)
+                    ModelsCard {
+                        Column {
+                            if (unifiedProviders.visible.isEmpty()) {
+                                Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = tr("没有匹配的供应商", "No matching providers"),
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = p.ink,
+                                    )
+                                    Text(
+                                        text = tr("换个关键词，或在下方添加任意 OpenAI / Anthropic / Gemini 兼容端点。", "Try another keyword, or add any OpenAI/Anthropic/Gemini endpoint below."),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = p.inkMuted,
+                                    )
+                                }
+                            } else {
+                                unifiedProviders.visible.forEachIndexed { idx, prov ->
+                                    if (idx > 0) ModelsDivider(startIndent = 64.dp)
+                                    ProviderRow(
+                                        facts = prov,
+                                        onClick = { openProviderId = prov.id },
+                                    )
+                                }
+                            }
+
+                            if (canCollapse) {
+                                ModelsDivider()
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { showAllProviders = !showAllProviders }
+                                        .padding(vertical = 11.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = if (showAllProviders) {
+                                            tr("收起更多预设供应商", "Show fewer presets")
+                                        } else {
+                                            tr("展开其余 ${unifiedProviders.hiddenCount} 个供应商", "Show ${unifiedProviders.hiddenCount} more providers")
+                                        },
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = p.accent,
+                                    )
+                                }
+                            }
+
+                            ModelsDivider()
+                            ActionRow(
+                                title = tr("添加自定义供应商 / 代理端点", "Add Custom Provider / Proxy"),
+                                detail = tr("接入任意 OpenAI / Anthropic / Gemini / Responses 兼容接口，支持完整 compat 与 /models 探测", "Connect any OpenAI/Anthropic/Gemini/Responses endpoint with full compat & /models probe"),
+                                icon = Lucide.Plus,
+                                onClick = {
+                                    formRequest = ProviderFormRequest(
+                                        form = ChannelBProviderForm(api = ChannelBApiProtocol.OpenAICompletions.wireId, authHeader = true),
+                                        isNew = true,
+                                        originalId = null,
+                                    )
+                                },
+                            )
+                            ModelsDivider(startIndent = 64.dp)
+                            ActionRow(
+                                title = tr("导入 / 编辑 models.json", "Import / Edit models.json"),
+                                detail = tr("选择 .json 文件或粘贴标准 models.json（支持 JSONC 注释），自动补齐模型能力", "Pick a .json file or paste models.json (JSONC supported) with auto capability enrichment"),
+                                icon = Lucide.FileCode2,
+                                onClick = { showJsonSheet = true },
+                            )
+                        }
+                    }
+                }
+
+                // Loopback SSE Gateway Live Status Footer
+                item(key = "ch_b_gateway_status") {
+                    ModelsCard {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = ModelsCardPadding, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (gwState.running) p.success else p.inkMuted.copy(alpha = 0.5f)),
+                            )
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = if (gwState.running) {
+                                        tr("本地 /v1/responses 网关运行中 · 127.0.0.1:${gwState.port}", "Loopback /v1/responses gateway active · 127.0.0.1:${gwState.port}")
+                                    } else {
+                                        tr("本地 /v1/responses 网关按需待命（零常驻占用）", "Loopback /v1/responses gateway on standby (zero idle RAM)")
+                                    },
+                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                                    color = p.ink,
+                                )
+                                gwState.error?.let { gwErr ->
+                                    Text(gwErr, style = MaterialTheme.typography.bodySmall, color = p.danger)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
 
-        if (ui.errorMessage != null) {
-            BannerCard(
-                text = ui.errorMessage!!,
-                bg = palette.dangerSoft,
-                fg = palette.danger,
-                onDismiss = { controller.clearBanner() },
-            )
-        } else if (ui.statusBanner != null) {
-            BannerCard(
-                text = ui.statusBanner!!,
-                bg = palette.accentSoft,
-                fg = palette.accent,
-                onDismiss = { controller.clearBanner() },
-            )
-        }
+    // Unified cross-channel model picker
+    if (showUnifiedPicker) {
+        CodexUnifiedModelPickerSheet(
+            models = allSelectableModels,
+            activeProviderId = ui.activeProviderId,
+            activeModelId = ui.activeModelId,
+            codexIdFor = ChannelBRepository::codexProviderIdFor,
+            onDismiss = { showUnifiedPicker = false },
+            onPick = { picked ->
+                if (picked.isNativeChannelA) {
+                    controller.selectNativeModel(context, picked.id, "openai")
+                } else {
+                    picked.channelBProvider?.let { prov ->
+                        controller.activateChannelBModel(context, prov, picked.id)
+                    }
+                }
+            },
+        )
+    }
 
-        when (ui.selectedTab) {
-            CodexModelsController.ChannelTab.NativeA -> NativeChannelView(
-                ui = ui,
-                showApiKeyBox = showApiKeyDialog,
-                onToggleApiKeyBox = { showApiKeyDialog = !showApiKeyDialog },
-                onChatGptOAuth = { controller.startChatGptOAuth(context) },
-                onDeviceCode = { controller.startDeviceCodeLogin() },
-                onCancelDeviceCode = { controller.cancelDeviceCodeLogin() },
-                onOpenUrl = { controller.openUrlInCustomTab(context, it) },
-                onSubmitApiKey = { key ->
-                    showApiKeyDialog = false
-                    controller.loginWithApiKey(context, key)
+    // Provider Connect & Detail Sheet
+    openProviderId?.let { pid ->
+        val facts = allProviderFacts.firstOrNull { it.id == pid }
+        if (facts != null) {
+            CodexProviderDetailSheet(
+                facts = facts,
+                activeCodexProviderId = ui.activeProviderId,
+                activeModelId = ui.activeModelId,
+                codexIdFor = ChannelBRepository::codexProviderIdFor,
+                onDismiss = { openProviderId = null },
+                onSaveForm = { form, origId ->
+                    controller.saveChannelBProvider(context, form, origId)
                 },
-                onLogout = { controller.logout(context) },
-                onSelectModel = { model -> controller.selectNativeModel(context, model.model) },
-                palette = palette,
-            )
-
-            CodexModelsController.ChannelTab.ExtendedB -> ExtendedChannelView(
-                ui = ui,
-                gwState = gwState,
-                onAddPreset = { preset -> editingProvider = preset to null },
-                onEditProvider = { prov -> editingProvider = prov to prov.id },
-                onDeleteProvider = { prov -> controller.deleteChannelBProvider(context, prov.id) },
-                onActivateModel = { prov, modelId -> controller.activateChannelBModel(context, prov, modelId) },
-                palette = palette,
+                onDeleteProvider = { id ->
+                    controller.deleteChannelBProvider(context, id)
+                },
+                onActivateModel = { prov, modelId ->
+                    controller.activateChannelBModel(context, prov, modelId)
+                },
+                onEditFullForm = { form, isNew ->
+                    openProviderId = null
+                    formRequest = ProviderFormRequest(
+                        form = form,
+                        isNew = isNew,
+                        originalId = if (isNew) null else form.id,
+                    )
+                },
             )
         }
     }
 
-    val editorTarget = editingProvider
-    if (editorTarget != null) {
-        ChannelBProviderEditorSheet(
-            initialForm = editorTarget.first,
-            originalId = editorTarget.second,
-            controller = controller,
-            onDismiss = {
-                controller.clearProbeResults()
-                editingProvider = null
-            },
-            onSave = { form ->
-                controller.saveChannelBProvider(context, form, editorTarget.second) {
-                    controller.clearProbeResults()
-                    editingProvider = null
+    // Full Lossless Provider Form Sheet
+    formRequest?.let { req ->
+        val customIds = remember(ui.channelBProviders) { ui.channelBProviders.map { it.id.trim().lowercase() }.toSet() }
+        CodexProviderFormSheet(
+            initial = req.form,
+            isNew = req.isNew,
+            existingCustomIds = customIds,
+            onDismiss = { formRequest = null },
+            onSave = { saved, origId ->
+                controller.saveChannelBProvider(context, saved, origId) {
+                    formRequest = null
                 }
+            },
+            onDelete = if (!req.isNew) {
+                { id ->
+                    controller.deleteChannelBProvider(context, id)
+                    formRequest = null
+                }
+            } else null,
+        )
+    }
+
+    // JSON / JSONC Bulk Import Sheet
+    if (showJsonSheet) {
+        CodexModelsJsonSheet(
+            onDismiss = { showJsonSheet = false },
+            onImported = { controller.refresh(context) },
+        )
+    }
+
+    // Channel A OpenAI API Key dialog
+    if (showApiKeyDialog) {
+        var apiKeyInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showApiKeyDialog = false },
+            containerColor = p.surfaceElevated,
+            titleContentColor = p.ink,
+            textContentColor = p.inkSecondary,
+            title = { Text(tr("使用 OpenAI API Key 登录", "Sign in with OpenAI API Key")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = tr("密钥直接写入官方 auth.json，不经任何中转。", "Saved directly into official auth.json with zero proxy."),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.inkMuted,
+                    )
+                    CodexInsetField(
+                        value = apiKeyInput,
+                        onValueChange = { apiKeyInput = it },
+                        placeholder = "sk-...",
+                        secret = true,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = apiKeyInput.isNotBlank(),
+                    onClick = {
+                        controller.loginWithApiKey(context, apiKeyInput)
+                        showApiKeyDialog = false
+                    },
+                ) { Text(tr("登录", "Sign In"), color = p.accent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showApiKeyDialog = false }) { Text(tr("取消", "Cancel"), color = p.inkSecondary) }
             },
         )
     }
 }
 
 @Composable
-private fun ChannelSegmentButton(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    palette: CodexPalette,
-    modifier: Modifier = Modifier,
+private fun ActiveModelHeroCard(
+    activeModelId: String,
+    activeProviderId: String,
+    activeFact: ModelFacts?,
+    totalModelsCount: Int,
+    gwState: ChannelBRepository.GatewayState,
+    currentEffort: ReasoningEffort,
+    supportedEfforts: List<ReasoningEffort>,
+    capabilities: ModelProviderCapabilities?,
+    onSelectEffort: (ReasoningEffort) -> Unit,
+    onOpenPicker: () -> Unit,
 ) {
-    Surface(
-        shape = RoundedCornerShape(9.dp),
-        color = if (selected) palette.accent else palette.surface,
-        modifier = modifier
-            .clip(RoundedCornerShape(9.dp))
-            .clickable(onClick = onClick),
-    ) {
-        Box(
-            modifier = Modifier.padding(vertical = 8.dp, horizontal = 8.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (selected) palette.onAccent else palette.inkSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
+    val p = LocalCodexPalette.current
+    val hasModel = activeModelId.isNotBlank()
+    val isChannelB = activeProviderId.startsWith("cb_")
 
-@Composable
-private fun BannerCard(
-    text: String,
-    bg: androidx.compose.ui.graphics.Color,
-    fg: androidx.compose.ui.graphics.Color,
-    onDismiss: () -> Unit,
-) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = bg,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodyMedium,
-                color = fg,
-                modifier = Modifier.weight(1f),
-            )
-            TextButton(onClick = onDismiss) {
-                Text(tr("知道了", "OK"), color = fg)
+    ModelsCard(accent = hasModel) {
+        Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(if (hasModel) p.accentSoft else p.surfaceWell)
+                        .border(0.5.dp, if (hasModel) p.accent.copy(alpha = 0.5f) else p.border, RoundedCornerShape(11.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (hasModel) Lucide.Sparkles else Lucide.Cpu,
+                        contentDescription = null,
+                        tint = if (hasModel) p.accent else p.inkMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = if (hasModel) tr("当前会话模型", "Active Session Model") else tr("尚未选择模型", "No Model Selected"),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = if (hasModel) p.accent else p.inkMuted,
+                    )
+                    Text(
+                        text = activeFact?.title ?: activeModelId.ifBlank { tr("选择或连接任意供应商以开始", "Connect a provider below to start") },
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
+                        color = p.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            if (hasModel) {
+                val heroTags = buildList<Pair<String, Boolean>> {
+                    add((activeFact?.providerName ?: activeProviderId.ifBlank { "openai" }) to false)
+                    if (isChannelB) {
+                        add(
+                            (if (gwState.running) tr("网关 :${gwState.port}", "GW :${gwState.port}") else tr("自定义网关", "Custom GW")) to true,
+                        )
+                    } else {
+                        add(tr("官方直连", "Direct") to false)
+                        if (capabilities?.webSearch == true) add(tr("联网搜索", "Web Search") to false)
+                        if (capabilities?.imageGeneration == true) add(tr("图像生成", "Image Gen") to false)
+                    }
+                    activeFact?.let { addAll(capabilityTags(it)) }
+                }
+                TagRow(heroTags)
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = tr("推理思考深度", "Reasoning Effort"),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = p.inkMuted,
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    supportedEfforts.forEach { eff ->
+                        val label = when (eff) {
+                            ReasoningEffort.None -> tr("极速", "Off")
+                            ReasoningEffort.Minimal -> tr("极简", "Minimal")
+                            ReasoningEffort.Low -> tr("轻度", "Low")
+                            ReasoningEffort.Medium -> tr("均衡", "Med")
+                            ReasoningEffort.High -> tr("深度", "High")
+                            ReasoningEffort.XHigh -> tr("超深", "XHigh")
+                            ReasoningEffort.Max -> tr("极限", "Max")
+                            ReasoningEffort.Ultra -> tr("极致", "Ultra")
+                            ReasoningEffort.Persistent -> tr("持久", "∞")
+                        }
+                        CodexChip(
+                            text = label,
+                            selected = currentEffort == eff,
+                            onClick = { onSelectEffort(eff) },
+                        )
+                    }
+                }
+            }
+
+            if (totalModelsCount > 0) {
+                PrimaryAction(
+                    text = if (hasModel) tr("更换模型（$totalModelsCount 可用）", "Switch Model ($totalModelsCount available)")
+                    else tr("选择模型（$totalModelsCount 可用）", "Select Model ($totalModelsCount available)"),
+                    fullWidth = true,
+                    onClick = onOpenPicker,
+                )
             }
         }
     }
 }
 
 @Composable
-private fun NativeChannelView(
-    ui: CodexModelsController.ModelsUiState,
-    showApiKeyBox: Boolean,
-    onToggleApiKeyBox: () -> Unit,
-    onChatGptOAuth: () -> Unit,
-    onDeviceCode: () -> Unit,
+private fun SecuritySetupNoticeBanner(
+    notice: AccountSecuritySetupNotice,
+    onAction: (String) -> Unit,
+) {
+    val p = LocalCodexPalette.current
+    ModelsCard {
+        Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Lucide.ShieldAlert, null, tint = p.warning, modifier = Modifier.size(16.dp))
+                Text(
+                    text = notice.title.ifBlank { tr("账号安全提示", "Account Security Notice") },
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = p.ink,
+                )
+            }
+            if (notice.description.isNotBlank()) {
+                Text(
+                    text = notice.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.inkSecondary,
+                )
+            }
+            if (notice.action.url.isNotBlank()) {
+                FormActionChip(
+                    label = notice.action.label.ifBlank { tr("前往完成设置", "Complete Setup") },
+                    icon = Lucide.ExternalLink,
+                    accent = true,
+                    onClick = { onAction(notice.action.url) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceMessagesBanner(messages: List<WorkspaceMessage>) {
+    val p = LocalCodexPalette.current
+    Column(
+        modifier = Modifier.padding(horizontal = ModelsPageHorizontal),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        messages.take(3).forEach { msg ->
+            FormBanner(
+                text = msg.messageBody,
+                tone = p.accent,
+                icon = Lucide.Sparkles,
+                title = msg.messageType.takeIf { it.isNotBlank() },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChannelAAccountCard(
+    account: Account?,
+    deviceCode: CodexModelsController.DeviceCodePrompt?,
+    onChatGptLogin: () -> Unit,
+    onDeviceCodeLogin: () -> Unit,
     onCancelDeviceCode: () -> Unit,
     onOpenUrl: (String) -> Unit,
-    onSubmitApiKey: (String) -> Unit,
+    onApiKeyClick: () -> Unit,
     onLogout: () -> Unit,
-    onSelectModel: (ModelInfo) -> Unit,
-    palette: CodexPalette,
 ) {
+    val p = LocalCodexPalette.current
     val context = LocalContext.current
-    var apiKeyDraft by remember { mutableStateOf("") }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        // Account & Sign-in card
-        item(key = "account_card") {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = palette.surface,
-                border = BorderStroke(1.dp, palette.border),
+    ModelsCard {
+        Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
                 modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (account != null) p.successSoft else p.surfaceWell),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Lucide.ShieldCheck, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
-                            Text(
-                                text = tr("OpenAI / ChatGPT 原生账号", "OpenAI / ChatGPT Account"),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = palette.ink,
-                            )
-                        }
-                        if (ui.account != null) {
-                            IconButton(onClick = onLogout, modifier = Modifier.size(28.dp)) {
-                                Icon(Lucide.LogOut, contentDescription = tr("退出登录", "Sign out"), tint = palette.inkMuted, modifier = Modifier.size(16.dp))
+                    Icon(
+                        imageVector = if (account != null) Lucide.ShieldCheck else Lucide.KeyRound,
+                        contentDescription = null,
+                        tint = if (account != null) p.success else p.inkSecondary,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = when (account) {
+                            is Account.Chatgpt -> account.email.orEmpty().ifBlank { "ChatGPT ${account.planType.orEmpty()}" }
+                            is Account.ApiKey -> tr("OpenAI API Key 已连接", "OpenAI API Key Connected")
+                            is Account.AmazonBedrock -> tr("Amazon Bedrock 已连接", "Amazon Bedrock Connected")
+                            Account.Gcp -> tr("Google Cloud (GCP) 已连接", "Google Cloud (GCP) Connected")
+                            null -> tr("未登录官方 Codex 账号", "Not signed in to Codex")
+                        },
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = p.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = when (account) {
+                            is Account.Chatgpt -> {
+                                val plan = account.planType.orEmpty().uppercase().ifBlank { "PRO" }
+                                val ws = account.workspaceName?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                                tr("ChatGPT $plan 订阅$ws · 直连官方接口", "ChatGPT $plan$ws · Direct official API")
                             }
-                        }
-                    }
+                            is Account.ApiKey -> tr("直连 OpenAI Responses API（零 Node）", "Direct OpenAI Responses API (Zero Node)")
+                            is Account.AmazonBedrock -> tr("Amazon Bedrock 原生凭据", "Amazon Bedrock native credentials")
+                            Account.Gcp -> tr("Google Cloud 原生凭据", "Google Cloud native credentials")
+                            null -> tr("支持 ChatGPT OAuth、设备码或 API Key，无需 Node.js", "Supports ChatGPT OAuth, Device Code, or API Key — zero Node.js")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.inkMuted,
+                    )
+                }
+                if (account != null) {
+                    FormActionChip(
+                        label = tr("退出", "Sign Out"),
+                        icon = Lucide.LogOut,
+                        onClick = onLogout,
+                    )
+                }
+            }
 
-                    val accountSummary = when (val a = ui.account) {
-                        is Account.Chatgpt -> {
-                            val plan = a.planType?.uppercase()?.let { " · $it" }.orEmpty()
-                            "${a.email ?: "ChatGPT"}$plan"
-                        }
-                        is Account.ApiKey -> tr("已使用 OpenAI API Key 登录", "Signed in with OpenAI API Key")
-                        is Account.AmazonBedrock -> "Amazon Bedrock"
-                        is Account.Gcp -> "Google Cloud Vertex"
-                        null -> tr("未登录（零 Node.js 直连官方认证）", "Not signed in (direct zero-Node authentication)")
-                    }
-                    Text(text = accountSummary, style = MaterialTheme.typography.bodyMedium, color = palette.inkSecondary)
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Button(
-                            onClick = onChatGptOAuth,
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
-                        ) {
-                            Icon(Lucide.ExternalLink, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(tr("ChatGPT OAuth 登录", "Sign in with ChatGPT"))
-                        }
-                        OutlinedButton(onClick = onDeviceCode) {
-                            Text(tr("设备码登录", "Device Code"), color = palette.ink)
-                        }
-                        OutlinedButton(onClick = onToggleApiKeyBox) {
-                            Icon(Lucide.KeyRound, contentDescription = null, modifier = Modifier.size(14.dp), tint = palette.ink)
-                            Spacer(Modifier.width(6.dp))
-                            Text("API Key", color = palette.ink)
-                        }
-                    }
-
-                    if (showApiKeyBox) {
+            if (deviceCode != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(p.accentSoft)
+                        .border(0.5.dp, p.accent.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                        .padding(12.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = tr("请在浏览器输入设备验证码：", "Enter this device code in your browser:"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.ink,
+                        )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            OutlinedTextField(
-                                value = apiKeyDraft,
-                                onValueChange = { apiKeyDraft = it },
-                                label = { Text("sk-...") },
-                                singleLine = true,
-                                visualTransformation = PasswordVisualTransformation(),
-                                modifier = Modifier.weight(1f),
+                            Text(
+                                text = deviceCode.userCode,
+                                style = CodexTabularMonoStyle.copy(fontSize = 20.sp, fontWeight = FontWeight.Bold),
+                                color = p.accent,
                             )
-                            Button(
+                            FormActionChip(
+                                label = tr("复制", "Copy"),
+                                icon = Lucide.Copy,
                                 onClick = {
-                                    val k = apiKeyDraft
-                                    apiKeyDraft = ""
-                                    onSubmitApiKey(k)
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("Codex Device Code", deviceCode.userCode))
                                 },
-                                enabled = apiKeyDraft.isNotBlank(),
-                            ) {
-                                Text(tr("保存", "Save"))
-                            }
+                            )
                         }
-                    }
-
-                    ui.deviceCode?.let { dc ->
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = palette.surfaceRaised,
-                            border = BorderStroke(1.dp, palette.accent),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = tr("在浏览器输入设备验证码：", "Enter this device code in your browser:"),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = palette.inkSecondary,
-                                )
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text(
-                                        text = dc.userCode,
-                                        style = MaterialTheme.typography.headlineSmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = palette.accent,
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        OutlinedButton(onClick = {
-                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                            cm?.setPrimaryClip(ClipData.newPlainText("code", dc.userCode))
-                                        }) {
-                                            Icon(Lucide.Copy, contentDescription = null, modifier = Modifier.size(14.dp), tint = palette.ink)
-                                            Spacer(Modifier.width(4.dp))
-                                            Text(tr("复制", "Copy"), color = palette.ink)
-                                        }
-                                        Button(onClick = { onOpenUrl(dc.verificationUrl) }) {
-                                            Text(tr("打开验证页", "Open"))
-                                        }
-                                    }
-                                }
-                                TextButton(onClick = onCancelDeviceCode) {
-                                    Text(tr("取消", "Cancel"), color = palette.inkMuted)
-                                }
-                            }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PrimaryAction(
+                                text = tr("打开验证页", "Open Verification Page"),
+                                modifier = Modifier.weight(1f),
+                                onClick = { onOpenUrl(deviceCode.verificationUrl) },
+                            )
+                            SecondaryAction(
+                                text = tr("取消", "Cancel"),
+                                onClick = onCancelDeviceCode,
+                            )
                         }
                     }
                 }
             }
-        }
 
-        // Official Rate Limits & Quotas card
-        ui.rateLimits?.let { limits ->
-            if (limits.primary != null || limits.secondary != null || limits.credits != null) {
-                item(key = "rate_limits") {
-                    RateLimitQuotaCard(limits = limits, palette = palette)
-                }
-            }
-        }
-
-        // Native Models list
-        item(key = "native_models_header") {
-            Text(
-                text = tr("可用原生模型（${ui.nativeModels.size}）", "Native Codex Models (${ui.nativeModels.size})"),
-                style = MaterialTheme.typography.labelMedium,
-                color = palette.inkSecondary,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-
-        if (ui.nativeModels.isEmpty()) {
-            item(key = "native_empty") {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = palette.surface,
-                    border = BorderStroke(1.dp, palette.border),
+            if (account == null) {
+                PrimaryAction(
+                    text = tr("使用 ChatGPT 账号登录（OAuth）", "Sign in with ChatGPT (OAuth)"),
+                    fullWidth = true,
+                    onClick = onChatGptLogin,
+                )
+                Row(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        text = tr(
-                            "登录 ChatGPT 或配置 OpenAI API Key 后，这里将实时展示官方 model/list 模型与推理档位。",
-                            "Sign in with ChatGPT or an OpenAI API Key to load official models and reasoning efforts.",
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.inkSecondary,
-                        modifier = Modifier.padding(16.dp),
+                    SecondaryAction(
+                        text = tr("设备码登录", "Device Code"),
+                        modifier = Modifier.weight(1f),
+                        onClick = onDeviceCodeLogin,
+                    )
+                    SecondaryAction(
+                        text = "OpenAI API Key",
+                        modifier = Modifier.weight(1f),
+                        onClick = onApiKeyClick,
                     )
                 }
             }
-        } else {
-            items(ui.nativeModels, key = { it.id }) { model ->
-                val isSelected = ui.activeModelId == model.model && ui.activeProviderId == "openai"
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (isSelected) palette.accentSoft else palette.surface,
-                    border = BorderStroke(1.dp, if (isSelected) palette.accent else palette.border),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onSelectModel(model) },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(text = model.label, style = MaterialTheme.typography.titleMedium, color = palette.ink)
-                                if (model.supportsVision) {
-                                    TagChip(text = tr("视觉", "Vision"), palette = palette)
-                                }
-                                if (model.isDefault) {
-                                    TagChip(text = tr("推荐", "Default"), palette = palette)
-                                }
-                            }
-                            if (model.description.isNotBlank()) {
-                                Text(
-                                    text = model.description,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = palette.inkSecondary,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Text(
-                                text = model.model,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.inkMuted,
-                            )
-                        }
-                        if (isSelected) {
-                            Icon(Lucide.Check, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
-                        }
-                    }
-                }
-            }
         }
     }
 }
 
 @Composable
-private fun RateLimitQuotaCard(limits: RateLimitSnapshot, palette: CodexPalette) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = palette.surface,
-        border = BorderStroke(1.dp, palette.border),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = tr("官方额度与速率限制", "Official Quotas & Rate Limits"),
-                style = MaterialTheme.typography.titleMedium,
-                color = palette.ink,
-            )
-            limits.primary?.let { win ->
-                QuotaRow(
-                    label = tr("5 小时窗口", "Primary Window"),
-                    usedPercent = win.usedPercent,
-                    palette = palette,
-                )
-            }
-            limits.secondary?.let { win ->
-                QuotaRow(
-                    label = tr("周额度窗口", "Weekly Window"),
-                    usedPercent = win.usedPercent,
-                    palette = palette,
-                )
-            }
-            limits.credits?.balance?.let { bal ->
-                Text(
-                    text = tr("可用余额：$bal", "Credits balance: $bal"),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = palette.inkSecondary,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun QuotaRow(label: String, usedPercent: Int, palette: CodexPalette) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(text = label, style = MaterialTheme.typography.labelMedium, color = palette.inkSecondary)
-            Text(text = "${usedPercent.coerceIn(0, 100)}%", style = MaterialTheme.typography.labelSmall, color = palette.ink)
-        }
-        LinearProgressIndicator(
-            progress = { (usedPercent.coerceIn(0, 100)) / 100f },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(999.dp)),
-            color = if (usedPercent >= 85) palette.danger else palette.accent,
-            trackColor = palette.surfaceRaised,
-        )
-    }
-}
-
-@Composable
-private fun ExtendedChannelView(
-    ui: CodexModelsController.ModelsUiState,
-    gwState: ChannelBRepository.GatewayState,
-    onAddPreset: (ChannelBProviderForm) -> Unit,
-    onEditProvider: (ChannelBProviderForm) -> Unit,
-    onDeleteProvider: (ChannelBProviderForm) -> Unit,
-    onActivateModel: (ChannelBProviderForm, String) -> Unit,
-    palette: CodexPalette,
+private fun AccountSessionsCard(
+    sessions: List<AccountSession>,
+    activeSessionId: String?,
+    onSwitch: (sessionId: String, accountId: String) -> Unit,
 ) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        // Isolated loopback SSE gateway status + quick presets
-        item(key = "gw_status") {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = palette.surface,
-                border = BorderStroke(1.dp, palette.border),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Lucide.Sparkles, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
-                            Text(
-                                text = tr("本地 /v1/responses SSE 翻译网关", "Loopback /v1/responses SSE Gateway"),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = palette.ink,
-                            )
-                        }
-                        TagChip(
-                            text = if (gwState.running && gwState.port != null) "127.0.0.1:${gwState.port}" else tr("按需待命", "On-Demand"),
-                            palette = palette,
-                        )
-                    }
-                    Text(
-                        text = tr(
-                            "凭据独立存储于 ~/.codex/channel-b/，自动探测端点并静默补全模型能力，保存后自动热同步至 config.toml。",
-                            "Isolated credentials in ~/.codex/channel-b/, live /models discovery with silent capability enrichment and automatic config.toml sync.",
+    val p = LocalCodexPalette.current
+    ModelsCard {
+        Column {
+            var rowCount = 0
+            sessions.forEach { sess ->
+                val isActiveSession = sess.isActive || sess.sessionId == activeSessionId
+                val workspaces = sess.workspaces.ifEmpty {
+                    listOf(
+                        app.codex.protocol.AccountSessionWorkspace(
+                            accountId = sess.selectedWorkspaceAccountId.orEmpty(),
+                            name = sess.displayName ?: sess.email ?: sess.sessionId.take(8),
                         ),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.inkSecondary,
                     )
+                }
+                workspaces.forEach { ws ->
+                    if (rowCount > 0) ModelsDivider(startIndent = ModelsCardPadding)
+                    rowCount++
+                    val selected = isActiveSession && (sess.selectedWorkspaceAccountId == null || sess.selectedWorkspaceAccountId == ws.accountId)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            .clickable(enabled = !selected) {
+                                onSwitch(sess.sessionId, ws.accountId)
+                            }
+                            .padding(horizontal = ModelsCardPadding, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Button(
-                            onClick = { onAddPreset(ChannelBProviderForm()) },
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
-                        ) {
-                            Icon(Lucide.Plus, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(tr("添加供应商", "Add Provider"))
-                        }
-                        PresetChip("Anthropic") {
-                            onAddPreset(
-                                ChannelBProviderForm(
-                                    id = "anthropic",
-                                    name = "Anthropic",
-                                    api = ChannelBApiProtocol.AnthropicMessages.wireId,
-                                    baseUrl = "https://api.anthropic.com",
+                        Icon(
+                            imageVector = Lucide.Users,
+                            contentDescription = null,
+                            tint = if (selected) p.accent else p.inkMuted,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = ws.name?.takeIf { it.isNotBlank() } ?: sess.displayName ?: sess.email ?: tr("个人工作区", "Personal Workspace"),
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                 ),
+                                color = p.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                        }
-                        PresetChip("Gemini") {
-                            onAddPreset(
-                                ChannelBProviderForm(
-                                    id = "gemini",
-                                    name = "Google Gemini",
-                                    api = ChannelBApiProtocol.GoogleGenerativeAI.wireId,
-                                    baseUrl = "https://generativelanguage.googleapis.com/v1beta",
-                                ),
-                            )
-                        }
-                        PresetChip("DeepSeek") {
-                            onAddPreset(
-                                ChannelBProviderForm(
-                                    id = "deepseek",
-                                    name = "DeepSeek",
-                                    api = ChannelBApiProtocol.OpenAICompletions.wireId,
-                                    baseUrl = "https://api.deepseek.com/v1",
-                                ),
-                            )
-                        }
-                        PresetChip("OpenRouter") {
-                            onAddPreset(
-                                ChannelBProviderForm(
-                                    id = "openrouter",
-                                    name = "OpenRouter",
-                                    api = ChannelBApiProtocol.OpenAICompletions.wireId,
-                                    baseUrl = "https://openrouter.ai/api/v1",
-                                ),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        if (ui.channelBProviders.isEmpty()) {
-            item(key = "cb_empty") {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = palette.surface,
-                    border = BorderStroke(1.dp, palette.border),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = tr(
-                            "尚未配置扩展供应商。点击上方预设或「添加供应商」，填入 Base URL 与 API Key 即可一键拉取全部模型并自动补全推理/视觉/上下文窗口能力。",
-                            "No extended providers yet. Tap a preset or Add Provider, enter Base URL and API Key, and probe /models with automatic capability enrichment.",
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.inkSecondary,
-                        modifier = Modifier.padding(16.dp),
-                    )
-                }
-            }
-        } else {
-            items(ui.channelBProviders, key = { it.id }) { prov ->
-                val proto = ChannelBApiProtocol.fromWire(prov.api)
-                val codexId = ChannelBRepository.codexProviderIdFor(prov.id)
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = palette.surface,
-                    border = BorderStroke(1.dp, palette.border),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(
-                                        text = prov.name.ifBlank { prov.id },
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = palette.ink,
-                                    )
-                                    TagChip(
-                                        text = if (proto.requiresGateway) tr("SSE 网关", "SSE Gateway") else tr("直连 Responses", "Direct"),
-                                        palette = palette,
-                                    )
-                                }
+                            val sub = listOfNotNull(
+                                sess.email?.takeIf { it.isNotBlank() },
+                                ws.kind?.takeIf { it.isNotBlank() },
+                            ).joinToString(" · ")
+                            if (sub.isNotBlank()) {
                                 Text(
-                                    text = "${proto.wireId} · ${prov.baseUrl}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.inkMuted,
+                                    text = sub,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = p.inkMuted,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            Row {
-                                IconButton(onClick = { onEditProvider(prov) }) {
-                                    Icon(Lucide.Pencil, contentDescription = tr("编辑", "Edit"), tint = palette.inkSecondary, modifier = Modifier.size(16.dp))
-                                }
-                                IconButton(onClick = { onDeleteProvider(prov) }) {
-                                    Icon(Lucide.Trash2, contentDescription = tr("删除", "Delete"), tint = palette.danger, modifier = Modifier.size(16.dp))
-                                }
-                            }
                         }
-
-                        if (prov.models.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                prov.models.forEach { m ->
-                                    val active = ui.activeProviderId == codexId && ui.activeModelId == m.id
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = if (active) palette.accentSoft else palette.surfaceRaised,
-                                        border = BorderStroke(1.dp, if (active) palette.accent else palette.border),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { onActivateModel(prov, m.id) },
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = m.displayName,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = palette.ink,
-                                                )
-                                                val meta = buildList {
-                                                    if (m.contextWindow.isNotBlank()) add("${m.contextWindow} ctx")
-                                                    if (m.reasoning) add(tr("推理", "Reasoning"))
-                                                    if (m.acceptsImages) add(tr("视觉", "Vision"))
-                                                }.joinToString(" · ")
-                                                if (meta.isNotEmpty()) {
-                                                    Text(text = meta, style = MaterialTheme.typography.labelSmall, color = palette.inkMuted)
-                                                }
-                                            }
-                                            if (active) {
-                                                Icon(Lucide.Check, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
-                                            } else {
-                                                Icon(Lucide.Cpu, contentDescription = null, tint = palette.inkMuted, modifier = Modifier.size(15.dp))
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                        if (selected) {
+                            TagPill(tr("当前", "Active"), tone = p.accent)
+                        } else {
+                            Text(
+                                text = tr("切换", "Switch"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = p.accent,
+                            )
                         }
                     }
                 }
@@ -812,28 +1093,261 @@ private fun ExtendedChannelView(
 }
 
 @Composable
-private fun PresetChip(label: String, onClick: () -> Unit) {
-    val palette = LocalCodexPalette.current
-    OutlinedButton(
-        onClick = onClick,
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-    ) {
-        Text(text = label, style = MaterialTheme.typography.labelMedium, color = palette.ink)
+private fun RateLimitsCard(
+    limits: RateLimitSnapshot,
+    resetCredits: RateLimitResetCreditsSummary?,
+    onConsumeResetCredit: (String?) -> Unit,
+) {
+    val p = LocalCodexPalette.current
+    ModelsCard {
+        Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            limits.primary?.let { w ->
+                val pct = w.usedPercent.coerceIn(0, 100)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(tr("短期窗口配额", "Primary Window"), style = MaterialTheme.typography.labelMedium, color = p.inkSecondary)
+                        Text(
+                            text = buildWindowQuotaLabel(pct, w.resetsAt),
+                            style = CodexTabularMonoStyle,
+                            color = if (pct >= 85) p.warning else p.ink,
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { pct / 100f },
+                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
+                        color = if (pct >= 85) p.warning else p.accent,
+                        trackColor = p.surfaceWell,
+                    )
+                }
+            }
+            limits.secondary?.let { w ->
+                val pct = w.usedPercent.coerceIn(0, 100)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(tr("周度窗口配额", "Weekly Window"), style = MaterialTheme.typography.labelMedium, color = p.inkSecondary)
+                        Text(
+                            text = buildWindowQuotaLabel(pct, w.resetsAt),
+                            style = CodexTabularMonoStyle,
+                            color = if (pct >= 85) p.warning else p.ink,
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { pct / 100f },
+                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
+                        color = if (pct >= 85) p.warning else p.success,
+                        trackColor = p.surfaceWell,
+                    )
+                }
+            }
+            limits.credits?.let { c ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(tr("官方额度余额", "Credits Balance"), style = MaterialTheme.typography.labelMedium, color = p.inkSecondary)
+                    Text(
+                        text = if (c.unlimited) tr("无限制", "Unlimited") else (c.balance ?: "—"),
+                        style = CodexTabularMonoStyle.copy(fontWeight = FontWeight.SemiBold),
+                        color = p.ink,
+                    )
+                }
+            }
+            if (limits.spendControlReached == true) {
+                Text(
+                    text = tr("已触及工作区消费上限，请联系管理员或切换账号。", "Workspace spend control limit reached."),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.warning,
+                )
+            }
+            val availCredits = resetCredits?.availableCount ?: 0L
+            if (availCredits > 0L) {
+                ModelsDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = tr("可用配额重置券：$availCredits", "Rate-Limit Reset Credits: $availCredits"),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                            color = p.ink,
+                        )
+                        Text(
+                            text = tr("可立即重置当前限额窗口", "Immediately resets the active usage window"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = p.inkMuted,
+                        )
+                    }
+                    FormActionChip(
+                        label = tr("立即使用", "Reset Now"),
+                        icon = Lucide.Zap,
+                        accent = true,
+                        onClick = {
+                            val firstId = resetCredits?.credits?.firstOrNull {
+                                it.status.equals("available", ignoreCase = true) || it.status.isBlank()
+                            }?.id?.takeIf { it.isNotBlank() }
+                            onConsumeResetCredit(firstId)
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun TagChip(text: String, palette: CodexPalette) {
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = palette.surfaceRaised,
-        border = BorderStroke(1.dp, palette.border),
+private fun TokenUsageStatsCard(usage: AccountTokenUsageResponse) {
+    val p = LocalCodexPalette.current
+    val s = usage.summary
+    ModelsCard {
+        Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                UsageMetricPill(
+                    label = tr("累计 Token", "Lifetime"),
+                    value = formatCompactTokens(s.lifetimeTokens ?: 0L),
+                    icon = Lucide.Activity,
+                    modifier = Modifier.weight(1f),
+                )
+                UsageMetricPill(
+                    label = tr("单日峰值", "Peak Day"),
+                    value = formatCompactTokens(s.peakDailyTokens ?: 0L),
+                    icon = Lucide.Zap,
+                    modifier = Modifier.weight(1f),
+                )
+                UsageMetricPill(
+                    label = tr("连续活跃", "Streak"),
+                    value = tr("${s.currentStreakDays ?: 0} 天", "${s.currentStreakDays ?: 0}d"),
+                    icon = Lucide.Flame,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            val recent = usage.dailyUsageBuckets.orEmpty().takeLast(7)
+            if (recent.isNotEmpty()) {
+                val maxTok = recent.maxOf { it.tokens }.coerceAtLeast(1L)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    recent.forEach { bucket ->
+                        val frac = (bucket.tokens.toFloat() / maxTok.toFloat()).coerceIn(0.08f, 1f)
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Bottom,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height((28f * frac).dp)
+                                    .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+                                    .background(if (bucket.tokens > 0L) p.accent.copy(alpha = 0.78f) else p.surfaceWell),
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = bucket.startDate.takeLast(2),
+                                style = CodexTabularMonoStyle.copy(fontSize = 9.5.sp),
+                                color = p.inkMuted,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UsageMetricPill(
+    label: String,
+    value: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalCodexPalette.current
+    val shape = RoundedCornerShape(10.dp)
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(p.surfaceWell)
+            .border(0.5.dp, p.border, shape)
+            .padding(horizontal = 9.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(icon, null, tint = p.accent, modifier = Modifier.size(11.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                color = p.inkMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = palette.inkSecondary,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+            text = value,
+            style = CodexTabularMonoStyle.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+            color = p.ink,
+            maxLines = 1,
         )
     }
+}
+
+@Composable
+private fun NativeProvidersStrip(
+    providers: List<ModelProviderSummary>,
+    activeProviderId: String,
+    onSelect: (String) -> Unit,
+) {
+    ModelsCard {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(ModelsCardPadding),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            providers.forEach { prov ->
+                CodexChip(
+                    text = prov.name.ifBlank { prov.id },
+                    selected = prov.id == activeProviderId,
+                    onClick = { onSelect(prov.id) },
+                )
+            }
+        }
+    }
+}
+
+private fun buildWindowQuotaLabel(usedPercent: Int, resetsAtEpochSec: Long?): String {
+    if (resetsAtEpochSec == null || resetsAtEpochSec <= 0L) return "$usedPercent%"
+    val nowSec = System.currentTimeMillis() / 1000L
+    val deltaSec = (resetsAtEpochSec - nowSec).coerceAtLeast(0L)
+    if (deltaSec == 0L) return "$usedPercent%"
+    val mins = deltaSec / 60L
+    val hours = mins / 60L
+    val remMins = mins % 60L
+    val resetHint = when {
+        hours >= 24L -> tr("${hours / 24L}天${hours % 24L}时后重置", "resets ${hours / 24L}d ${hours % 24L}h")
+        hours > 0L -> tr("${hours}时${remMins}分后重置", "resets ${hours}h ${remMins}m")
+        else -> tr("${mins.coerceAtLeast(1L)}分后重置", "resets ${mins.coerceAtLeast(1L)}m")
+    }
+    return "$usedPercent% · $resetHint"
+}
+
+private fun formatCompactTokens(tokens: Long): String = when {
+    tokens >= 1_000_000_000L -> String.format("%.1fB", tokens / 1_000_000_000.0)
+    tokens >= 1_000_000L -> String.format("%.1fM", tokens / 1_000_000.0)
+    tokens >= 1_000L -> String.format("%.1fK", tokens / 1_000.0)
+    else -> tokens.toString()
 }

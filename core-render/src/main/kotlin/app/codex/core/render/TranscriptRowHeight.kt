@@ -124,7 +124,7 @@ private const val REMEMBERED_ROW_HEIGHT_FRAMES = 12
  *   anything at all.
  */
 @Composable
-internal fun Modifier.rememberedRowHeight(
+fun Modifier.rememberedRowHeight(
     rowKey: String,
     contentReady: Boolean,
     hasMarkdown: Boolean = false,

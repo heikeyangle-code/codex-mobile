@@ -10,7 +10,7 @@ package app.codex.core.render
  *  4. Content growth, async markdown height settle, keyboard resize, or extension dock resize NEVER pause follow —
  *     they always issue a fresh pin to the true bottom.
  */
-internal class TailFollow(initiallyFollowing: Boolean = true) {
+class TailFollow(initiallyFollowing: Boolean = true) {
 
     var following: Boolean = initiallyFollowing
         private set
@@ -172,12 +172,12 @@ internal class TailFollow(initiallyFollowing: Boolean = true) {
     }
 }
 
-internal data class TailAnchor(val itemIndex: Int, val itemOffsetPx: Int) {
+data class TailAnchor(val itemIndex: Int, val itemOffsetPx: Int) {
     fun isBefore(other: TailAnchor): Boolean =
         itemIndex < other.itemIndex || (itemIndex == other.itemIndex && itemOffsetPx < other.itemOffsetPx)
 }
 
-internal data class TailViewport(
+data class TailViewport(
     val totalItems: Int,
     val firstVisibleIndex: Int,
     val firstVisibleOffsetPx: Int,
@@ -206,18 +206,18 @@ internal data class TailViewport(
     }
 }
 
-internal data class TailPin(val index: Int, val offsetPx: Int)
+data class TailPin(val index: Int, val offsetPx: Int)
 
-internal const val PIN_TO_END_PX = 1 shl 24
+const val PIN_TO_END_PX = 1 shl 24
 
-internal data class TailSnapshot(
+data class TailSnapshot(
     val transcriptRows: Int,
     val viewport: TailViewport,
     val poke: Long = 0L,
     val contentRevision: Long = 0L,
 )
 
-internal data class TailDecision(
+data class TailDecision(
     val following: Boolean,
     val unseenRows: Int,
     val pin: TailPin?,
@@ -256,7 +256,7 @@ internal fun countRowsAfterTailKey(rowKeys: List<String>, lastSeenTailKey: Strin
  * tall or short individual chat rows are (works equally well for a 4-screen-tall code block
  * and 1-line bubbles, and never flickers when streaming changes visible item count).
  */
-internal fun shouldShowScrollToTop(
+fun shouldShowScrollToTop(
     currentlyShown: Boolean,
     canScrollBackward: Boolean,
     firstVisibleIndex: Int,

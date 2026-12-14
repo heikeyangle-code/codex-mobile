@@ -1144,7 +1144,7 @@ class TermuxProvisioner(
                 paths.codexBinary.canExecute()
 
         internal fun expectedReadyStamp(revision: String, apkStamp: String): String =
-            "v2|$CODEX_TERMUX_TAG|$revision|$apkStamp"
+            "tx|$CODEX_TERMUX_TAG|$revision|$apkStamp"
 
         private fun readStampValue(stampFile: File): String? {
             if (!stampFile.isFile) return null

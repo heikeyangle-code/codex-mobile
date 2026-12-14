@@ -2,6 +2,8 @@ package app.codex.ui.workspace
 
 import android.content.Context
 import app.codex.core.i18n.tr
+import app.codex.core.render.DiffHunk
+import app.codex.core.render.DiffPatchBuilder
 import app.codex.core.runtime.RuntimePaths
 import app.codex.core.runtime.RuntimePreferences
 import app.codex.protocol.FuzzyFileSearchResult
@@ -20,8 +22,9 @@ import java.util.zip.ZipFile
 /**
  * Domain-scoped controller for Deck 2 (Immersive Engineering Workbench):
  * - Code Review Diff (Unstaged / Staged / Last Turn, Unified/Split, wrap, collapse tests,
- *   file/global Stage & Revert, and batched Inline Annotations sent straight to Codex)
- * - Files & Artifact Previewer (dual-system tree + ripgrep search + syntax viewer/editor + ZIP stream inspector)
+ *   file & hunk Stage/Revert, Git branch & commit bar, and editable Inline Annotations sent to Codex)
+ * - Files & Artifact Previewer (dual-system tree + ripgrep search + CRUD + syntax viewer/editor +
+ *   Markdown preview + image viewer + ZIP stream inspector)
  * - Native Multi-Tab 60fps PTY Terminal
  * - Lazy On-Demand In-App Browser & Visual Annotate / Adjust Tool
  */
@@ -29,7 +32,7 @@ class CodexWorkspaceController {
 
     enum class WorkspaceTab { Diff, Files, Terminal, Browser }
 
-    enum class DiffScope { Unstaged, Staged, LastTurn }
+    enum class DiffScope { Unstaged, Staged, LastTurn, Remote }
 
     data class DiffInlineAnnotation(
         val id: String,
@@ -45,6 +48,7 @@ class CodexWorkspaceController {
         val guestPath: String,
         val isDirectory: Boolean,
         val sizeBytes: Long,
+        val isRemote: Boolean = false,
     )
 
     data class WorkspaceUiState(
@@ -54,6 +58,7 @@ class CodexWorkspaceController {
         val wrapDiffLines: Boolean = false,
         val collapseTestFiles: Boolean = false,
         val splitDiffMode: Boolean = false,
+        val gitBranchName: String = "",
         val gitStatusSummary: String = "",
         val gitDiffText: String = "",
         val inlineAnnotations: List<DiffInlineAnnotation> = emptyList(),
@@ -64,6 +69,7 @@ class CodexWorkspaceController {
         val ripgrepResults: List<FuzzyFileSearchResult> = emptyList(),
         val selectedFile: FileEntry? = null,
         val selectedFileContent: String = "",
+        val selectedFileIsImage: Boolean = false,
         val zipEntries: List<String> = emptyList(),
         val highlightLineNumber: Int? = null,
         // Browser state
@@ -76,10 +82,17 @@ class CodexWorkspaceController {
         val errorMessage: String? = null,
     )
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    internal val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val _state = MutableStateFlow(WorkspaceUiState())
     val state: StateFlow<WorkspaceUiState> = _state.asStateFlow()
+
+    internal fun updateState(transform: (WorkspaceUiState) -> WorkspaceUiState) {
+        _state.value = transform(_state.value)
+    }
+
+    private fun isRemoteHost(): Boolean =
+        (CodexAppServerHost.shared.status.value as? CodexAppServerHost.HostStatus.Connected)?.isRemote == true
 
     fun clearBanner() {
         _state.value = _state.value.copy(statusMessage = null, errorMessage = null)
@@ -111,6 +124,12 @@ class CodexWorkspaceController {
 
     fun toggleSplitDiff() {
         _state.value = _state.value.copy(splitDiffMode = !_state.value.splitDiffMode)
+    }
+
+    fun setSplitDiffMode(enabled: Boolean) {
+        if (_state.value.splitDiffMode != enabled) {
+            _state.value = _state.value.copy(splitDiffMode = enabled)
+        }
     }
 
     fun addInlineAnnotation(filePath: String, lineNumber: Int?, lineSnippet: String, comment: String) {
@@ -161,10 +180,56 @@ class CodexWorkspaceController {
     fun revertFile(context: Context, relPath: String) =
         runGitAction(context, listOf("git", "checkout", "--", relPath), tr("已回滚 $relPath", "Reverted $relPath"))
 
+    fun stageHunk(context: Context, filePath: String, hunk: DiffHunk) =
+        applyHunkPatch(context, filePath, hunk, reverse = false)
+
+    fun revertHunk(context: Context, filePath: String, hunk: DiffHunk) =
+        applyHunkPatch(context, filePath, hunk, reverse = true)
+
+    fun commitStaged(context: Context, commitMessage: String) {
+        val clean = commitMessage.trim()
+        if (clean.isEmpty()) return
+        runGitAction(context, listOf("git", "commit", "-m", clean), tr("已提交：$clean", "Committed: $clean"))
+    }
+
+    private fun applyHunkPatch(context: Context, filePath: String, hunk: DiffHunk, reverse: Boolean) {
+        val client = CodexAppServerHost.shared.client ?: return
+        val cwd = activeCwd(context)
+        val layout = activeLayout(context)
+        controllerScope.launch {
+            val patchText = DiffPatchBuilder.buildSingleHunkPatch(filePath, hunk)
+            val tmpHost = withContext(Dispatchers.IO) {
+                val dir = File(layout.hostCodexHome, "tmp").apply { mkdirs() }
+                File(dir, "hunk-${System.currentTimeMillis()}.patch").apply {
+                    writeText(patchText, Charsets.UTF_8)
+                }
+            }
+            val tmpGuest = layout.hostToGuest(tmpHost)
+            val cmd = if (reverse) {
+                listOf("git", "apply", "-R", "--unidiff-zero", tmpGuest)
+            } else {
+                listOf("git", "apply", "--cached", "--unidiff-zero", tmpGuest)
+            }
+            runCatching { client.workspace.commandExec(cmd, cwd = cwd, timeoutMs = 10_000L) }
+                .onSuccess { res ->
+                    if (res.exitCode == 0) {
+                        _state.value = _state.value.copy(
+                            statusMessage = if (reverse) tr("已回滚该代码块", "Reverted hunk") else tr("已暂存该代码块", "Staged hunk"),
+                        )
+                        refreshGitDiff(context)
+                    } else {
+                        _state.value = _state.value.copy(errorMessage = res.stderr.ifBlank { "git apply exited ${res.exitCode}" })
+                    }
+                }
+                .onFailure { _state.value = _state.value.copy(errorMessage = it.message) }
+            withContext(Dispatchers.IO) { runCatching { tmpHost.delete() } }
+        }
+    }
+
     private fun runGitAction(context: Context, cmd: List<String>, okMessage: String) {
         val client = CodexAppServerHost.shared.client ?: return
         val cwd = activeCwd(context)
-        scope.launch {
+        controllerScope.launch {
             runCatching { client.workspace.commandExec(cmd, cwd = cwd, timeoutMs = 10_000L) }
                 .onSuccess { res ->
                     if (res.exitCode == 0) {
@@ -188,7 +253,19 @@ class CodexWorkspaceController {
             return
         }
         _state.value = _state.value.copy(loading = true, errorMessage = null)
-        scope.launch {
+        controllerScope.launch {
+            if (scopeMode == DiffScope.Remote) {
+                val remoteResp = runCatching { client.workspace.gitDiffToRemote(cwd) }.getOrNull()
+                _state.value = _state.value.copy(
+                    loading = false,
+                    gitDiffText = remoteResp?.diff.orEmpty(),
+                    statusMessage = remoteResp?.sha?.take(8)?.takeIf { it.isNotBlank() }?.let { "Remote HEAD $it" },
+                )
+                return@launch
+            }
+            val branchRes = runCatching {
+                client.workspace.commandExec(listOf("git", "rev-parse", "--abbrev-ref", "HEAD"), cwd = cwd, timeoutMs = 5_000L)
+            }.getOrNull()
             val statusRes = runCatching {
                 client.workspace.commandExec(listOf("git", "status", "--short"), cwd = cwd, timeoutMs = 8_000L)
             }.getOrNull()
@@ -199,31 +276,126 @@ class CodexWorkspaceController {
             val text = diffRes?.stdout?.takeIf { it.isNotBlank() } ?: if (scopeMode == DiffScope.Unstaged) turnDiff else ""
             _state.value = _state.value.copy(
                 loading = false,
+                gitBranchName = branchRes?.stdout?.trim().orEmpty(),
                 gitStatusSummary = statusRes?.stdout?.trim().orEmpty(),
                 gitDiffText = text,
             )
         }
     }
 
-    // --- Files & Artifact Previewer ---
+    // --- Files & Artifact Previewer (Local Fast-Path + Mode B/C Remote fs RPC) ---
 
     fun browseDefault(context: Context) {
+        if (isRemoteHost()) {
+            browseRemoteDir(activeCwd(context))
+            return
+        }
         val layout = activeLayout(context)
         val defaultDir = File(layout.hostProjectsRoot, "default").apply { mkdirs() }
         browseHostDir(context, defaultDir)
     }
 
     fun quickJump(context: Context, guestPath: String) {
+        if (isRemoteHost()) {
+            browseRemoteDir(guestPath)
+            return
+        }
         val layout = activeLayout(context)
         val host = layout.guestToHost(guestPath) ?: return
         browseHostDir(context, host)
     }
 
     fun navigateUp(context: Context) {
+        if (isRemoteHost()) {
+            val cur = _state.value.currentGuestDir.trimEnd('/')
+            val parent = cur.substringBeforeLast('/', "").ifBlank { "/" }
+            browseRemoteDir(parent)
+            return
+        }
         val layout = activeLayout(context)
         val currentHost = layout.guestToHost(_state.value.currentGuestDir) ?: return
         val parent = currentHost.parentFile ?: return
         browseHostDir(context, parent)
+    }
+
+    fun openDirEntry(context: Context, entry: FileEntry) {
+        if (entry.isRemote || isRemoteHost()) {
+            browseRemoteDir(entry.guestPath)
+        } else {
+            browseHostDir(context, entry.hostFile)
+        }
+    }
+
+    fun createNewFile(context: Context, name: String) {
+        val clean = name.trim().replace("/", "")
+        if (clean.isEmpty()) return
+        if (isRemoteHost()) {
+            createRemoteEntry(clean, isDir = false)
+            return
+        }
+        val layout = activeLayout(context)
+        val currentDir = layout.guestToHost(_state.value.currentGuestDir) ?: return
+        controllerScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val target = File(currentDir, clean)
+                    if (!target.exists()) target.createNewFile()
+                    target
+                }
+            }.onSuccess { target ->
+                _state.value = _state.value.copy(statusMessage = tr("已创建文件 $clean", "Created file $clean"))
+                browseHostDir(context, currentDir)
+                openFile(
+                    FileEntry(
+                        name = target.name,
+                        hostFile = target,
+                        guestPath = layout.hostToGuest(target),
+                        isDirectory = false,
+                        sizeBytes = 0L,
+                    ),
+                )
+            }.onFailure { _state.value = _state.value.copy(errorMessage = it.message) }
+        }
+    }
+
+    fun createNewFolder(context: Context, name: String) {
+        val clean = name.trim().replace("/", "")
+        if (clean.isEmpty()) return
+        if (isRemoteHost()) {
+            createRemoteEntry(clean, isDir = true)
+            return
+        }
+        val layout = activeLayout(context)
+        val currentDir = layout.guestToHost(_state.value.currentGuestDir) ?: return
+        controllerScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    File(currentDir, clean).mkdirs()
+                }
+            }.onSuccess {
+                _state.value = _state.value.copy(statusMessage = tr("已创建目录 $clean", "Created folder $clean"))
+                browseHostDir(context, currentDir)
+            }.onFailure { _state.value = _state.value.copy(errorMessage = it.message) }
+        }
+    }
+
+    fun deleteEntry(context: Context, entry: FileEntry) {
+        if (entry.isRemote || isRemoteHost()) {
+            deleteRemoteEntry(entry)
+            return
+        }
+        val layout = activeLayout(context)
+        val currentDir = layout.guestToHost(_state.value.currentGuestDir) ?: entry.hostFile.parentFile ?: return
+        controllerScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    entry.hostFile.deleteRecursively()
+                }
+            }.onSuccess {
+                _state.value = _state.value.copy(statusMessage = tr("已删除 ${entry.name}", "Deleted ${entry.name}"))
+                browseHostDir(context, currentDir)
+            }.onFailure { _state.value = _state.value.copy(errorMessage = it.message) }
+        }
     }
 
     fun searchRipgrep(context: Context, query: String) {
@@ -235,7 +407,7 @@ class CodexWorkspaceController {
         }
         val client = CodexAppServerHost.shared.client ?: return
         val root = activeCwd(context)
-        scope.launch {
+        controllerScope.launch {
             val hits = runCatching { client.workspace.fuzzyFileSearch(clean, listOf(root)) }
                 .getOrDefault(emptyList())
             _state.value = _state.value.copy(ripgrepResults = hits.take(25))
@@ -243,6 +415,20 @@ class CodexWorkspaceController {
     }
 
     fun openGuestPath(context: Context, guestPath: String, lineNumber: Int? = null) {
+        if (isRemoteHost()) {
+            openRemoteFile(
+                FileEntry(
+                    name = guestPath.substringAfterLast('/'),
+                    hostFile = File(guestPath),
+                    guestPath = guestPath,
+                    isDirectory = false,
+                    sizeBytes = 0L,
+                    isRemote = true,
+                ),
+                lineNumber = lineNumber,
+            )
+            return
+        }
         val layout = activeLayout(context)
         val host = layout.guestToHost(guestPath) ?: return
         if (host.isDirectory) {
@@ -263,8 +449,14 @@ class CodexWorkspaceController {
 
     fun browseHostDir(context: Context, dir: File) {
         val app = context.applicationContext
-        _state.value = _state.value.copy(loading = true, selectedFile = null, zipEntries = emptyList(), errorMessage = null)
-        scope.launch {
+        _state.value = _state.value.copy(
+            loading = true,
+            selectedFile = null,
+            selectedFileIsImage = false,
+            zipEntries = emptyList(),
+            errorMessage = null,
+        )
+        controllerScope.launch {
             val layout = activeLayout(app)
             val result = withContext(Dispatchers.IO) {
                 val safeDir = if (dir.isDirectory) dir else layout.hostHome
@@ -291,62 +483,30 @@ class CodexWorkspaceController {
 
     fun openFile(entry: FileEntry, lineNumber: Int? = null) {
         if (entry.isDirectory) return
-        _state.value = _state.value.copy(loading = true, highlightLineNumber = lineNumber, errorMessage = null)
-        scope.launch {
-            val isZip = entry.name.endsWith(".zip", ignoreCase = true) ||
-                entry.name.endsWith(".jar", ignoreCase = true) ||
-                entry.name.endsWith(".apk", ignoreCase = true)
-            if (isZip) {
-                val entries = withContext(Dispatchers.IO) {
-                    runCatching {
-                        ZipFile(entry.hostFile).use { zf ->
-                            zf.entries().asSequence().take(200).map { e ->
-                                val kb = (e.size / 1024L).coerceAtLeast(0L)
-                                "${e.name}  (${kb} KB)"
-                            }.toList()
-                        }
-                    }.getOrDefault(emptyList())
-                }
-                _state.value = _state.value.copy(
-                    selectedFile = entry,
-                    selectedFileContent = "",
-                    zipEntries = entries,
-                    loading = false,
-                )
-                return@launch
-            }
-            val content = withContext(Dispatchers.IO) {
-                runCatching {
-                    if (entry.sizeBytes > 512 * 1024L) {
-                        tr("文件大于 512 KB，仅展示前 128 KB。\n\n", "File exceeds 512 KB; showing first 128 KB.\n\n") +
-                            entry.hostFile.inputStream().use { inp ->
-                                val buf = ByteArray(128 * 1024)
-                                val n = inp.read(buf)
-                                if (n > 0) String(buf, 0, n, Charsets.UTF_8) else ""
-                            }
-                    } else {
-                        entry.hostFile.readText(Charsets.UTF_8)
-                    }
-                }.getOrElse { err ->
-                    tr("无法读取文件：${err.message}", "Failed to read file: ${err.message}")
-                }
-            }
-            _state.value = _state.value.copy(
-                selectedFile = entry,
-                selectedFileContent = content,
-                zipEntries = emptyList(),
-                loading = false,
-            )
+        if (entry.isRemote || isRemoteHost()) {
+            openRemoteFile(entry, lineNumber)
+            return
         }
+        openLocalFile(entry, lineNumber)
     }
 
     fun closeFile() {
-        _state.value = _state.value.copy(selectedFile = null, selectedFileContent = "", zipEntries = emptyList(), highlightLineNumber = null)
+        _state.value = _state.value.copy(
+            selectedFile = null,
+            selectedFileContent = "",
+            selectedFileIsImage = false,
+            zipEntries = emptyList(),
+            highlightLineNumber = null,
+        )
     }
 
     fun saveSelectedFile(newContent: String) {
         val entry = _state.value.selectedFile ?: return
-        scope.launch {
+        if (entry.isRemote || isRemoteHost()) {
+            saveRemoteFile(entry, newContent)
+            return
+        }
+        controllerScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) { entry.hostFile.writeText(newContent, Charsets.UTF_8) }
             }.onSuccess {
@@ -386,5 +546,11 @@ class CodexWorkspaceController {
 
     companion object {
         val shared: CodexWorkspaceController = CodexWorkspaceController()
+
+        private fun isImageFileName(name: String): Boolean {
+            val lower = name.lowercase()
+            return lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
+                lower.endsWith(".webp") || lower.endsWith(".gif") || lower.endsWith(".bmp")
+        }
     }
 }

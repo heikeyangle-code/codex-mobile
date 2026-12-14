@@ -1,6 +1,7 @@
 package app.codex.runtime
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.util.Log
 import app.codex.BuildConfig
 import app.codex.core.i18n.tr
@@ -12,10 +13,11 @@ import app.codex.core.runtime.GuestTreeReaper
 import app.codex.core.runtime.PersistentProcessSpawner
 import app.codex.core.runtime.ProrootLaunchHandle
 import app.codex.core.runtime.RuntimePaths
+import app.codex.core.runtime.RuntimePreferences
 import app.codex.core.runtime.termux.GuestSystem
 import app.codex.core.runtime.termux.TermuxEnvironment
 import app.codex.core.terminal.CodexEngineController
-import app.codex.core.terminal.CodexEngineService
+import app.codex.models.ChannelBRepository
 import app.codex.protocol.ClientInfo
 import app.codex.protocol.CodexClient
 import app.codex.protocol.CodexMethods
@@ -24,6 +26,9 @@ import app.codex.protocol.CodexSessionState
 import app.codex.protocol.CodexStateReducer
 import app.codex.protocol.CodexTransport
 import app.codex.protocol.InitializeCapabilities
+import app.codex.protocol.RpcErrorCodes
+import app.codex.protocol.RpcMessage
+import app.codex.protocol.ServerRequestKind
 import app.codex.protocol.StdioCodexTransport
 import app.codex.protocol.ThreadResumeParams
 import app.codex.protocol.WebSocketCodexTransport
@@ -33,16 +38,21 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
 import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.ServerSocket
 import java.net.Socket
 import java.security.SecureRandom
@@ -50,7 +60,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Process-wide host owning the live local `codex app-server` daemon across both
- * Ubuntu 24.04 (4-engine container via [PersistentProcessSpawner]) and Native Termux.
+ * Ubuntu 24.04 (4-engine container with automatic `selected -> Proot -> Proroot` fallback)
+ * and Native Termux, plus Mode B/C remote daemons.
  *
  * Transport policy:
  *  1. Primary: `ws://127.0.0.1:<ephemeral>` with `--ws-auth capability-token --ws-token-file <0600>`
@@ -70,6 +81,7 @@ class CodexAppServerHost {
             val transportMode: TransportMode,
             val wsUrl: String? = null,
             val isRemote: Boolean = false,
+            val activeEngine: GuestEngine? = null,
         ) : HostStatus
 
         data class Failed(
@@ -91,6 +103,9 @@ class CodexAppServerHost {
     var client: CodexClient? = null
         private set
 
+    val liveNotifications: SharedFlow<RpcMessage.Notification>?
+        get() = client?.rpc?.notifications
+
     private var serverProcess: Process? = null
     private var serverPid: Int = -1
     private var prorootHandle: ProrootLaunchHandle? = null
@@ -102,11 +117,14 @@ class CodexAppServerHost {
     private var activeBearerToken: String? = null
     private var isRemoteConnection: Boolean = false
     private val stderrTail = CopyOnWriteArrayList<String>()
+    @Volatile
+    private var lastEngineNotifSignature: Triple<CodexEngineController.Phase, String, Boolean>? = null
 
     private var lastContext: Context? = null
     private var lastPaths: RuntimePaths? = null
     private var lastSystem: GuestSystem = GuestSystem.Ubuntu
     private var lastEngine: GuestEngine = GuestEngine.Tawcroot
+    private var effectiveEngine: GuestEngine = GuestEngine.Tawcroot
 
     suspend fun start(
         context: Context,
@@ -115,7 +133,8 @@ class CodexAppServerHost {
         engine: GuestEngine,
     ): Result<CodexClient> = lifecycleMutex.withLock {
         stopLocked()
-        lastContext = context.applicationContext
+        val app = context.applicationContext
+        lastContext = app
         lastPaths = paths
         lastSystem = system
         lastEngine = engine
@@ -135,26 +154,52 @@ class CodexAppServerHost {
             File(layout.hostProjectsRoot, "default").mkdirs()
         }
 
-        _status.value = HostStatus.Starting(tr("正在启动 Codex App Server…", "Starting Codex App Server…"))
-
-        val wsAttempt = runCatching { startWebSocketDaemonLocked(paths, system, engine) }
-        if (wsAttempt.isSuccess) {
-            return Result.success(wsAttempt.getOrThrow())
-        }
-        Log.w(TAG, "WebSocket app-server start failed; falling back to stdio://", wsAttempt.exceptionOrNull())
-        stopLocked()
-
-        val stdioAttempt = runCatching { startStdioLocked(paths, system, engine) }
-        if (stdioAttempt.isSuccess) {
-            return Result.success(stdioAttempt.getOrThrow())
+        // Ordered engine candidates: on Ubuntu, automatically fall back to PRoot / Proroot
+        // if the user-selected engine (e.g. Tawcroot) fails on this device's kernel or binary.
+        val engineCandidates: List<GuestEngine> = when (system) {
+            GuestSystem.Termux -> listOf(engine)
+            GuestSystem.Ubuntu -> listOf(engine, GuestEngine.Proot, GuestEngine.Proroot)
+                .distinct()
+                .filter { isUbuntuEngineAvailable(paths, it) }
+                .ifEmpty { listOf(GuestEngine.Proot) }
         }
 
-        val failure = stdioAttempt.exceptionOrNull() ?: wsAttempt.exceptionOrNull()
-            ?: IllegalStateException("Failed to start codex app-server")
+        // Pre-warm Channel B gateway ONLY if config.toml already points at an active `cb_*` provider.
+        ChannelBRepository.ensureActiveGatewaySyncedForBoot(app, paths, system, engineCandidates.first())
+
+        var lastError: Throwable? = null
+        for ((idx, candidateEngine) in engineCandidates.withIndex()) {
+            effectiveEngine = candidateEngine
+            val engineTag = if (system == GuestSystem.Ubuntu) candidateEngine.name else "Termux"
+            _status.value = HostStatus.Starting(
+                if (idx == 0) {
+                    tr("正在启动 Codex App Server（$engineTag）…", "Starting Codex App Server ($engineTag)…")
+                } else {
+                    tr("正在自动回退至 $engineTag 启动 Codex…", "Falling back to $engineTag for Codex…")
+                },
+            )
+
+            val wsAttempt = runCatching { startWebSocketDaemonLocked(app, paths, system, candidateEngine) }
+            if (wsAttempt.isSuccess) {
+                return Result.success(wsAttempt.getOrThrow())
+            }
+            Log.w(TAG, "WebSocket app-server start failed on $engineTag; trying stdio://", wsAttempt.exceptionOrNull())
+            stopLocked()
+
+            val stdioAttempt = runCatching { startStdioLocked(app, paths, system, candidateEngine) }
+            if (stdioAttempt.isSuccess) {
+                return Result.success(stdioAttempt.getOrThrow())
+            }
+            Log.w(TAG, "stdio:// app-server start failed on $engineTag", stdioAttempt.exceptionOrNull())
+            lastError = stdioAttempt.exceptionOrNull() ?: wsAttempt.exceptionOrNull()
+            stopLocked()
+        }
+
+        val failure = lastError ?: IllegalStateException("Failed to start codex app-server")
         val tail = stderrTail.takeLast(30).joinToString("\n")
         CrashStore.recordEngineExit(
             paths = paths,
-            engineName = if (system == GuestSystem.Ubuntu) engine.name else "Termux",
+            engineName = if (system == GuestSystem.Ubuntu) effectiveEngine.name else "Termux",
             exitCode = runCatching { serverProcess?.exitValue() }.getOrNull(),
             state = "app-server-start-failed",
             stderrTail = tail,
@@ -164,6 +209,22 @@ class CodexAppServerHost {
             stderrTail = tail,
         )
         return Result.failure(failure)
+    }
+
+    /**
+     * Restart the currently configured local `codex app-server` (e.g. after major config changes).
+     */
+    suspend fun restartLocal(context: Context): Result<CodexClient> {
+        val app = context.applicationContext
+        val prefs = RuntimePreferences.get(app)
+        val system = prefs.selectedSystem
+        val engine = prefs.selectedEngine
+        val paths = lastPaths ?: RuntimePaths(
+            filesDir = app.filesDir,
+            nativeLibDir = File(app.applicationInfo.nativeLibraryDir),
+            systemOverride = system,
+        )
+        return start(app, paths, system, engine)
     }
 
     /**
@@ -191,6 +252,7 @@ class CodexAppServerHost {
             val transport = WebSocketCodexTransport(
                 wsUrl = cleanUrl,
                 bearerToken = activeBearerToken,
+                proxy = resolveAndroidSystemProxy(context, cleanUrl),
             )
             attachRpcClientLocked(
                 transport = transport,
@@ -210,7 +272,10 @@ class CodexAppServerHost {
      * re-spawning the local daemon if reaped, and performing authoritative reconciliation
      * (`thread/read` + `thread/resume` + `thread/queue/list` + `thread/goal/get`).
      */
-    suspend fun ensureConnected(activeThreadId: String? = _session.value.activeThreadId): Result<CodexClient> {
+    suspend fun ensureConnected(
+        activeThreadId: String? = _session.value.activeThreadId,
+        context: Context? = null,
+    ): Result<CodexClient> {
         val current = client
         val processAlive = isRemoteConnection || serverProcess?.isAlive == true
         if (current != null &&
@@ -226,8 +291,9 @@ class CodexAppServerHost {
         if (processAlive && wsUrl != null) {
             val reconnected = lifecycleMutex.withLock {
                 runCatching {
+                    val sysProxy = (context ?: lastContext)?.let { resolveAndroidSystemProxy(it, wsUrl) }
                     attachRpcClientLocked(
-                        transport = WebSocketCodexTransport(wsUrl = wsUrl, bearerToken = token),
+                        transport = WebSocketCodexTransport(wsUrl = wsUrl, bearerToken = token, proxy = sysProxy),
                         mode = if (isRemoteConnection) TransportMode.RemoteWebSocket else TransportMode.WebSocket,
                         wsUrl = wsUrl,
                     )
@@ -246,9 +312,28 @@ class CodexAppServerHost {
             return Result.failure(IllegalStateException(tr("远程 Codex 连接已断开", "Remote Codex daemon disconnected")))
         }
 
-        val ctx = lastContext ?: return Result.failure(IllegalStateException("CodexAppServerHost not configured"))
-        val paths = lastPaths ?: return Result.failure(IllegalStateException("CodexAppServerHost missing RuntimePaths"))
-        return start(ctx, paths, lastSystem, lastEngine).onSuccess { c ->
+        val ctx = (context ?: lastContext)?.applicationContext
+            ?: return Result.failure(
+                IllegalStateException(
+                    tr("运行环境正在准备中，请等待初始化完成…", "Codex runtime is still initializing — please wait a moment…"),
+                ),
+            )
+        val prefs = RuntimePreferences.get(ctx)
+        val system = prefs.selectedSystem
+        val engine = prefs.selectedEngine
+        val paths = lastPaths ?: RuntimePaths(
+            filesDir = ctx.filesDir,
+            nativeLibDir = File(ctx.applicationInfo.nativeLibraryDir),
+            systemOverride = system,
+        )
+        if (!paths.layoutFor(system).isCodexInstalled()) {
+            return Result.failure(
+                IllegalStateException(
+                    tr("Codex 运行时仍在解包，请等待完成后再发送。", "Codex runtime is still unpacking; wait until ready."),
+                ),
+            )
+        }
+        return start(ctx, paths, system, engine).onSuccess { c ->
             if (!activeThreadId.isNullOrBlank()) {
                 reconcileActiveThread(c, activeThreadId)
             }
@@ -258,17 +343,29 @@ class CodexAppServerHost {
     private suspend fun reconcileActiveThread(c: CodexClient, threadId: String) {
         runCatching {
             val resumed = c.threads.resume(ThreadResumeParams(threadId = threadId))
-            val authoritative = runCatching { c.threads.read(threadId, includeTurns = true).thread }
-                .getOrDefault(resumed.thread)
+            val authoritativeResp = runCatching { c.threads.read(threadId, includeTurns = true) }.getOrNull()
+            val authoritative = authoritativeResp?.thread ?: resumed.thread
             val queued = runCatching { c.workflow.queueList(threadId).data }.getOrDefault(emptyList())
             val goal = runCatching { c.workflow.goalGet(threadId) }.getOrNull()
-            _session.value = CodexStateReducer.onThreadHydrated(
-                state = _session.value,
-                thread = authoritative,
-                model = resumed.model,
-                modelProvider = resumed.modelProvider,
-                cwd = resumed.cwd,
-            ).copy(queuedTurns = queued, goal = goal)
+            _session.update { cur ->
+                val nextReadMap = if (authoritativeResp?.readState != null) {
+                    cur.readStateByThread + (threadId to authoritativeResp.readState!!)
+                } else {
+                    cur.readStateByThread
+                }
+                CodexStateReducer.onThreadHydrated(
+                    state = cur,
+                    thread = authoritative,
+                    model = resumed.model,
+                    modelProvider = resumed.modelProvider,
+                    cwd = resumed.cwd,
+                    turnsBackwardsCursor = resumed.turnsBackwardsCursor,
+                ).copy(
+                    queuedTurns = queued,
+                    goal = goal,
+                    readStateByThread = nextReadMap,
+                )
+            }
         }
     }
 
@@ -278,11 +375,74 @@ class CodexAppServerHost {
     }
 
     fun updateSession(transform: (CodexSessionState) -> CodexSessionState) {
-        _session.value = transform(_session.value)
-        syncEngineNotification(_session.value)
+        var latest = _session.value
+        _session.update { cur ->
+            val next = transform(cur)
+            latest = next
+            next
+        }
+        syncEngineNotification(latest)
+    }
+
+    /**
+     * Immediately reflect model / provider changes (from Channel A, Channel B, or Model Console)
+     * in live session state.
+     *
+     * Because upstream `codex` pins a thread's `modelProvider` at `thread/start`, switching
+     * across providers cleanly detaches the active thread ID so the next prompt starts on the
+     * newly selected provider immediately, while same-provider switches update in place.
+     */
+    fun applyActiveModelSelection(modelId: String, providerId: String) {
+        var prevThreadId: String? = null
+        var providerChanged = false
+        _session.update { prev ->
+            prevThreadId = prev.activeThreadId
+            providerChanged = !prev.activeModelProvider.isNullOrBlank() && prev.activeModelProvider != providerId
+            prev.copy(
+                activeModel = modelId,
+                activeModelProvider = providerId,
+                activeThreadId = if (providerChanged) null else prev.activeThreadId,
+                activeTurnId = if (providerChanged) null else prev.activeTurnId,
+                lastErrorMessage = null,
+            )
+        }
+        if (!providerChanged) {
+            val tid = prevThreadId ?: return
+            val c = client ?: return
+            scope.launch {
+                runCatching {
+                    c.workflow.updateThreadSettings(
+                        threadId = tid,
+                        settings = buildJsonObject {
+                            put("model", JsonPrimitive(modelId))
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    private fun resolveAndroidSystemProxy(context: Context, wsUrl: String): Proxy? {
+        if (wsUrl.startsWith("ws://127.0.0.1") || wsUrl.startsWith("ws://localhost")) return null
+        return runCatching {
+            val cm = context.getSystemService(ConnectivityManager::class.java) ?: return null
+            val info = cm.defaultProxy ?: return null
+            val host = info.host?.takeIf { it.isNotBlank() } ?: return null
+            val port = info.port
+            if (port <= 0) return null
+            Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port))
+        }.getOrNull()
+    }
+
+    private fun isUbuntuEngineAvailable(paths: RuntimePaths, engine: GuestEngine): Boolean = when (engine) {
+        GuestEngine.Tawcroot -> paths.missingTawcrootComponents().isEmpty()
+        GuestEngine.Proroot -> paths.missingProrootComponents().isEmpty()
+        GuestEngine.Proot -> paths.prootBinary().isFile && paths.prootLoader().isFile
+        GuestEngine.Chroot -> false
     }
 
     private suspend fun startWebSocketDaemonLocked(
+        context: Context,
         paths: RuntimePaths,
         system: GuestSystem,
         engine: GuestEngine,
@@ -312,10 +472,10 @@ class CodexAppServerHost {
             "--ws-token-file",
             guestTokenPath,
         )
-        spawnGuestProcessLocked(paths, system, engine, guestArgv)
+        spawnGuestProcessLocked(context, paths, system, engine, guestArgv)
 
         if (!awaitLoopbackPortReady(port, timeoutMs = 15_000L)) {
-            error("Timed out waiting for codex app-server WebSocket on 127.0.0.1:$port")
+            error("Timed out waiting for codex app-server WebSocket on 127.0.0.1:$port (${engine.name})")
         }
 
         activeWsUrl = listenUrl
@@ -325,6 +485,7 @@ class CodexAppServerHost {
     }
 
     private suspend fun startStdioLocked(
+        context: Context,
         paths: RuntimePaths,
         system: GuestSystem,
         engine: GuestEngine,
@@ -336,7 +497,7 @@ class CodexAppServerHost {
             "--listen",
             "stdio://",
         )
-        val proc = spawnGuestProcessLocked(paths, system, engine, guestArgv)
+        val proc = spawnGuestProcessLocked(context, paths, system, engine, guestArgv)
         val transport = StdioCodexTransport(
             input = proc.inputStream,
             output = proc.outputStream,
@@ -346,17 +507,19 @@ class CodexAppServerHost {
     }
 
     private fun spawnGuestProcessLocked(
+        context: Context,
         paths: RuntimePaths,
         system: GuestSystem,
         engine: GuestEngine,
         guestArgv: List<String>,
     ): Process {
         val layout = paths.layoutFor(system)
-        val extraEnv = mapOf(
-            "CODEX_HOME" to layout.guestCodexHome,
-            "HOME" to layout.guestHome,
-            "TERM" to "xterm-256color",
-        )
+        val extraEnv = buildMap {
+            put("CODEX_HOME", layout.guestCodexHome)
+            put("HOME", layout.guestHome)
+            put("TERM", "xterm-256color")
+            putAll(ChannelBRepository.resolveSystemProxyEnv(context))
+        }
         val builder = when (system) {
             GuestSystem.Termux -> {
                 val workDir = layout.hostProjectsRoot.apply { mkdirs() }
@@ -430,14 +593,16 @@ class CodexAppServerHost {
             ),
         )
         client = codexClient
-        _session.value = CodexStateReducer.onInitialized(_session.value, init)
+        _session.update { CodexStateReducer.onInitialized(it, init) }
         _status.value = HostStatus.Connected(
             userAgent = init.userAgent,
             codexHome = init.codexHome,
             transportMode = mode,
             wsUrl = wsUrl,
             isRemote = mode == TransportMode.RemoteWebSocket,
+            activeEngine = if (lastSystem == GuestSystem.Ubuntu && mode != TransportMode.RemoteWebSocket) effectiveEngine else null,
         )
+        lastEngineNotifSignature = null
         CodexEngineController.updateStatus {
             it.copy(
                 engineAttached = true,
@@ -448,24 +613,33 @@ class CodexAppServerHost {
         eventPumpJob?.cancel()
         eventPumpJob = scope.launch {
             rpc.notifications.collect { notif ->
-                val next = CodexStateReducer.onNotification(_session.value, notif)
-                _session.value = next
-                syncEngineNotification(next)
+                var latest = _session.value
+                _session.update { cur ->
+                    val reduced = CodexStateReducer.onNotification(cur, notif)
+                    latest = reduced
+                    reduced
+                }
+                syncEngineNotification(latest)
                 when (notif.method) {
                     CodexMethods.NOTIFY_THREAD_QUEUE_CHANGED -> {
-                        val tid = next.activeThreadId
+                        val tid = latest.activeThreadId
                         if (!tid.isNullOrBlank()) {
                             scope.launch {
                                 runCatching { codexClient.workflow.queueList(tid).data }.onSuccess { q ->
-                                    _session.value = _session.value.copy(queuedTurns = q)
+                                    _session.update { it.copy(queuedTurns = q) }
                                 }
                             }
                         }
                     }
 
+                    CodexMethods.ACCOUNT_LOGIN_COMPLETED,
+                    CodexMethods.ACCOUNT_UPDATED -> {
+                        scope.launch { hydrateAccountAndConfig(codexClient) }
+                    }
+
                     CodexMethods.NOTIFY_TURN_COMPLETED -> {
-                        val tid = next.activeThreadId
-                        val turnId = next.activeTurnId
+                        val tid = latest.activeThreadId
+                        val turnId = latest.activeTurnId
                         if (!tid.isNullOrBlank() && !turnId.isNullOrBlank()) {
                             scope.launch {
                                 runCatching { codexClient.workflow.requestPrediction(tid, turnId) }
@@ -479,13 +653,74 @@ class CodexAppServerHost {
         requestPumpJob?.cancel()
         requestPumpJob = scope.launch {
             rpc.serverRequests.collect { req ->
-                val next = CodexStateReducer.onServerRequest(_session.value, req)
-                _session.value = next
-                syncEngineNotification(next)
+                val kind = ServerRequestKind.fromMethod(req.method)
+                when (kind) {
+                    ServerRequestKind.ChatgptAuthTokensRefresh -> {
+                        // Refresh server-managed credentials if possible; otherwise reject cleanly so the turn never hangs.
+                        scope.launch {
+                            runCatching { codexClient.account.read(refreshToken = true) }
+                            runCatching {
+                                codexClient.rpc.rejectServerRequest(
+                                    req.id,
+                                    RpcErrorCodes.METHOD_NOT_FOUND,
+                                    "Client uses Codex-managed ChatGPT authentication",
+                                )
+                            }
+                        }
+                    }
+
+                    ServerRequestKind.AttestationGenerate -> {
+                        scope.launch {
+                            runCatching {
+                                codexClient.rpc.rejectServerRequest(
+                                    req.id,
+                                    RpcErrorCodes.METHOD_NOT_FOUND,
+                                    "Hardware attestation not enabled on this client",
+                                )
+                            }
+                        }
+                    }
+
+                    else -> {
+                        var latest = _session.value
+                        _session.update { cur ->
+                            val reduced = CodexStateReducer.onServerRequest(cur, req)
+                            latest = reduced
+                            reduced
+                        }
+                        syncEngineNotification(latest)
+                    }
+                }
             }
         }
 
+        scope.launch { hydrateAccountAndConfig(codexClient) }
+
         return codexClient
+    }
+
+    private suspend fun hydrateAccountAndConfig(codexClient: CodexClient) {
+        val acctResp = runCatching { codexClient.account.read(refreshToken = false) }.getOrNull()
+        val limitsResp = runCatching { codexClient.account.rateLimitsRead() }.getOrNull()
+        val cfgResp = runCatching { codexClient.config.read() }.getOrNull()
+        val loadedIds = runCatching { codexClient.threads.loadedList() }.getOrDefault(emptyList())
+        val rcStatus = runCatching { codexClient.ecosystem.remoteControlStatus() }.getOrNull()
+        val cfgModel = (cfgResp?.config?.get("model") as? JsonPrimitive)?.content
+        val cfgProvider = (cfgResp?.config?.get("model_provider") as? JsonPrimitive)?.content
+        _session.update { cur ->
+            val mergedStatuses = cur.threadStatusByThread.toMutableMap()
+            loadedIds.forEach { id -> mergedStatuses.putIfAbsent(id, "idle") }
+            cur.copy(
+                accountChecked = true,
+                account = acctResp?.account ?: cur.account,
+                requiresOpenaiAuth = acctResp?.requiresOpenaiAuth ?: cur.requiresOpenaiAuth,
+                rateLimits = limitsResp?.rateLimits ?: cur.rateLimits,
+                remoteControlStatus = rcStatus ?: cur.remoteControlStatus,
+                threadStatusByThread = mergedStatuses,
+                activeModel = cur.activeModel ?: cfgModel,
+                activeModelProvider = cur.activeModelProvider ?: cfgProvider,
+            )
+        }
     }
 
     private fun syncEngineNotification(state: CodexSessionState) {
@@ -505,15 +740,23 @@ class CodexAppServerHost {
                 else state.activeThreadName.orEmpty()
             else -> ""
         }
+        val indeterminate = phase == CodexEngineController.Phase.RunningTurn
+        val signature = Triple(phase, activeTurnLabel, indeterminate)
+        if (signature == lastEngineNotifSignature) return
+        val prevPhase = lastEngineNotifSignature?.first
+        lastEngineNotifSignature = signature
+
         CodexEngineController.updateStatus {
             it.copy(
                 phase = phase,
                 engineAttached = true,
                 detail = activeTurnLabel.ifBlank { it.detail },
-                indeterminate = phase == CodexEngineController.Phase.RunningTurn,
+                indeterminate = indeterminate,
             )
         }
-        if (phase == CodexEngineController.Phase.RunningTurn || phase == CodexEngineController.Phase.WaitingApproval) {
+        if ((phase == CodexEngineController.Phase.RunningTurn || phase == CodexEngineController.Phase.WaitingApproval) &&
+            prevPhase != phase
+        ) {
             lastContext?.let { ctx ->
                 runCatching { CodexEngineController.startForeground(ctx) }
             }

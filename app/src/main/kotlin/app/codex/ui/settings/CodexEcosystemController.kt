@@ -8,30 +8,39 @@ import app.codex.core.runtime.RuntimePreferences
 import app.codex.protocol.AppInfo
 import app.codex.protocol.ExperimentalFeature
 import app.codex.protocol.ExternalAgentConfigItem
+import app.codex.protocol.ExternalAgentImportHistory
 import app.codex.protocol.HookSummary
 import app.codex.protocol.McpServerStatus
+import app.codex.protocol.MemoryStatusInfo
+import app.codex.protocol.PluginDetailInfo
+import app.codex.protocol.PluginMarketplaceEntry
 import app.codex.protocol.PluginSummary
 import app.codex.protocol.RemoteClientInfo
 import app.codex.protocol.RemoteControlStatus
 import app.codex.protocol.RemotePairingInfo
+import app.codex.protocol.ServerDiagnosticsInfo
 import app.codex.protocol.SkillMetadata
+import app.codex.protocol.VoiceSettings
 import app.codex.runtime.CodexAppServerHost
 import app.codex.ui.models.CodexModelsController
 import app.codex.ui.theme.CodexThemePreset
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
  * Domain-scoped controller for Codex Ecosystem features (Skills, MCP Servers, Plugins,
- * Hooks, Apps, Experimental Features, Remote Control Pairing, Memory, External Configs)
- * and direct atomic `~/.codex/config.toml` editing.
+ * Marketplaces, Hooks, Apps, Experimental Features, Remote Control Pairing, Voice Settings,
+ * Memory, Diagnostics, Feedback, External Configs) and atomic `~/.codex/config.toml` editing.
  */
 class CodexEcosystemController {
 
@@ -39,7 +48,14 @@ class CodexEcosystemController {
         val loading: Boolean = false,
         val skills: List<SkillMetadata> = emptyList(),
         val mcpServers: List<McpServerStatus> = emptyList(),
+        val mcpInspectionTitle: String? = null,
+        val mcpInspectionOutput: String? = null,
         val plugins: List<PluginSummary> = emptyList(),
+        val marketplaces: List<PluginMarketplaceEntry> = emptyList(),
+        val pluginSearchQuery: String = "",
+        val pluginSearching: Boolean = false,
+        val pluginSearchResults: List<PluginSummary> = emptyList(),
+        val selectedPluginDetail: PluginDetailInfo? = null,
         val hooks: List<HookSummary> = emptyList(),
         val apps: List<AppInfo> = emptyList(),
         val experimentalFeatures: List<ExperimentalFeature> = emptyList(),
@@ -47,24 +63,28 @@ class CodexEcosystemController {
         val remotePairing: RemotePairingInfo? = null,
         val remoteClients: List<RemoteClientInfo> = emptyList(),
         val externalConfigs: List<ExternalAgentConfigItem> = emptyList(),
+        val importHistories: List<ExternalAgentImportHistory> = emptyList(),
+        val voiceSettings: VoiceSettings? = null,
+        val memoryStatus: MemoryStatusInfo? = null,
+        val diagnostics: ServerDiagnosticsInfo? = null,
         val configTomlPath: String = "",
         val configTomlContent: String = "",
         val statusMessage: String? = null,
         val errorMessage: String? = null,
     )
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    private val _state = MutableStateFlow(EcosystemUiState())
+    internal val _state = MutableStateFlow(EcosystemUiState())
     val state: StateFlow<EcosystemUiState> = _state.asStateFlow()
 
     fun clearBanner() {
-        _state.value = _state.value.copy(statusMessage = null, errorMessage = null)
+        _state.update { it.copy(statusMessage = null, errorMessage = null) }
     }
 
     fun refresh(context: Context) {
         val app = context.applicationContext
-        _state.value = _state.value.copy(loading = true, errorMessage = null)
+        _state.update { it.copy(loading = true, errorMessage = null) }
         scope.launch {
             val (cfgPath, cfgText) = withContext(Dispatchers.IO) {
                 val codexHome = activeCodexHome(app)
@@ -73,37 +93,53 @@ class CodexEcosystemController {
             }
             val client = CodexAppServerHost.shared.client
             if (client == null) {
-                _state.value = _state.value.copy(
-                    loading = false,
-                    configTomlPath = cfgPath,
-                    configTomlContent = cfgText,
-                )
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        configTomlPath = cfgPath,
+                        configTomlContent = cfgText,
+                    )
+                }
                 return@launch
             }
-            val skills = runCatching { client.ecosystem.skillsList() }.getOrDefault(emptyList())
-            val mcps = runCatching { client.ecosystem.mcpStatusList() }.getOrDefault(emptyList())
-            val plugins = runCatching { client.ecosystem.pluginsList() }.getOrDefault(emptyList())
-            val hooks = runCatching { client.remote.hooksList() }.getOrDefault(emptyList())
-            val apps = runCatching { client.ecosystem.appsList() }.getOrDefault(emptyList())
-            val exp = runCatching { client.models.experimentalFeaturesList().data }.getOrDefault(emptyList())
-            val rc = runCatching { client.ecosystem.remoteControlStatus() }.getOrNull()
-            val clients = runCatching { client.remote.remoteControlClientsList() }.getOrDefault(emptyList())
-            val external = runCatching { client.remote.detectExternalAgentConfigs() }.getOrDefault(emptyList())
+            coroutineScope {
+                val skillsDef = async { runCatching { client.ecosystem.skillsList() }.getOrDefault(emptyList()) }
+                val mcpsDef = async { runCatching { client.ecosystem.mcpStatusList() }.getOrDefault(emptyList()) }
+                val pluginsDef = async { runCatching { client.ecosystem.pluginsListFull() }.getOrNull() }
+                val hooksDef = async { runCatching { client.remote.hooksList() }.getOrDefault(emptyList()) }
+                val appsDef = async { runCatching { client.ecosystem.appsList() }.getOrDefault(emptyList()) }
+                val expDef = async { runCatching { client.models.experimentalFeaturesList().data }.getOrDefault(emptyList()) }
+                val rcDef = async { runCatching { client.ecosystem.remoteControlStatus() }.getOrNull() }
+                val clientsDef = async { runCatching { client.remote.remoteControlClientsList() }.getOrDefault(emptyList()) }
+                val externalDef = async { runCatching { client.remote.detectExternalAgentConfigs() }.getOrDefault(emptyList()) }
+                val histDef = async { runCatching { client.remote.readExternalAgentImportHistories() }.getOrDefault(emptyList()) }
+                val voiceDef = async { runCatching { client.remote.readVoiceSettings() }.getOrNull() }
+                val memDef = async { runCatching { client.threads.memoryStatusTyped() }.getOrNull() }
+                val diagDef = async { runCatching { client.remote.diagnosticsTyped() }.getOrNull() }
 
-            _state.value = _state.value.copy(
-                loading = false,
-                skills = skills,
-                mcpServers = mcps,
-                plugins = plugins,
-                hooks = hooks,
-                apps = apps,
-                experimentalFeatures = exp,
-                remoteControl = rc,
-                remoteClients = clients,
-                externalConfigs = external,
-                configTomlPath = cfgPath,
-                configTomlContent = cfgText,
-            )
+                val pluginResult = pluginsDef.await()
+                _state.update { cur ->
+                    cur.copy(
+                        loading = false,
+                        skills = skillsDef.await(),
+                        mcpServers = mcpsDef.await(),
+                        plugins = pluginResult?.allPlugins.orEmpty(),
+                        marketplaces = pluginResult?.marketplaces.orEmpty(),
+                        hooks = hooksDef.await(),
+                        apps = appsDef.await(),
+                        experimentalFeatures = expDef.await(),
+                        remoteControl = rcDef.await(),
+                        remoteClients = clientsDef.await(),
+                        externalConfigs = externalDef.await(),
+                        importHistories = histDef.await(),
+                        voiceSettings = voiceDef.await(),
+                        memoryStatus = memDef.await(),
+                        diagnostics = diagDef.await(),
+                        configTomlPath = cfgPath,
+                        configTomlContent = cfgText,
+                    )
+                }
+            }
         }
     }
 
@@ -112,7 +148,20 @@ class CodexEcosystemController {
         scope.launch {
             runCatching { client.ecosystem.setSkillEnabled(skill.path, !skill.enabled) }
                 .onSuccess { refresh(context) }
-                .onFailure { _state.value = _state.value.copy(errorMessage = it.message) }
+                .onFailure { err -> _state.update { it.copy(errorMessage = err.message) } }
+        }
+    }
+
+    fun setSkillExtraRoots(context: Context, rawPaths: String) {
+        val client = CodexAppServerHost.shared.client ?: return
+        val roots = rawPaths.lines().flatMap { it.split(",") }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        scope.launch {
+            runCatching { client.ecosystem.skillsExtraRootsSet(roots) }
+                .onSuccess {
+                    _state.update { it.copy(statusMessage = tr("已更新 Skills 扫描目录", "Updated extra skill roots")) }
+                    refresh(context)
+                }
+                .onFailure { err -> _state.update { it.copy(errorMessage = err.message) } }
         }
     }
 
@@ -121,10 +170,10 @@ class CodexEcosystemController {
         scope.launch {
             runCatching { client.ecosystem.mcpReload() }
                 .onSuccess {
-                    _state.value = _state.value.copy(statusMessage = tr("已重载全部 MCP 服务器", "Reloaded all MCP servers"))
+                    _state.update { it.copy(statusMessage = tr("已重载全部 MCP 服务器", "Reloaded all MCP servers")) }
                     refresh(context)
                 }
-                .onFailure { _state.value = _state.value.copy(errorMessage = it.message) }
+                .onFailure { err -> _state.update { it.copy(errorMessage = err.message) } }
         }
     }
 
@@ -139,7 +188,7 @@ class CodexEcosystemController {
                         refresh(context)
                     }
                 }
-                .onFailure { _state.value = _state.value.copy(errorMessage = it.message) }
+                .onFailure { err -> _state.update { it.copy(errorMessage = err.message) } }
         }
     }
 
@@ -148,7 +197,7 @@ class CodexEcosystemController {
         scope.launch {
             runCatching { client.models.setExperimentalFeature(feature.name, !feature.enabled) }
                 .onSuccess { refresh(context) }
-                .onFailure { _state.value = _state.value.copy(errorMessage = it.message) }
+                .onFailure { err -> _state.update { it.copy(errorMessage = err.message) } }
         }
     }
 
@@ -158,12 +207,14 @@ class CodexEcosystemController {
             runCatching {
                 if (enable) client.remote.remoteControlEnable() else client.remote.remoteControlDisable()
             }.onSuccess {
-                _state.value = _state.value.copy(
-                    statusMessage = if (enable) tr("已开启远程控制服务", "Remote Control enabled")
-                    else tr("已关闭远程控制服务", "Remote Control disabled"),
-                )
+                _state.update {
+                    it.copy(
+                        statusMessage = if (enable) tr("已开启远程控制服务", "Remote Control enabled")
+                        else tr("已关闭远程控制服务", "Remote Control disabled"),
+                    )
+                }
                 refresh(context)
-            }.onFailure { _state.value = _state.value.copy(errorMessage = it.message) }
+            }.onFailure { err -> _state.update { it.copy(errorMessage = err.message) } }
         }
     }
 
@@ -172,30 +223,69 @@ class CodexEcosystemController {
         scope.launch {
             runCatching { client.remote.remoteControlPairingStart(manualCode = true) }
                 .onSuccess { info ->
-                    _state.value = _state.value.copy(
-                        remotePairing = info,
-                        statusMessage = tr("已生成配对码", "Pairing code generated"),
+                    _state.update {
+                        it.copy(
+                            remotePairing = info,
+                            statusMessage = tr("已生成配对码", "Pairing code generated"),
+                        )
+                    }
+                }
+                .onFailure { err -> _state.update { it.copy(errorMessage = err.message) } }
+        }
+    }
+
+    fun checkRemotePairingStatus(context: Context) {
+        val client = CodexAppServerHost.shared.client ?: return
+        val pair = _state.value.remotePairing ?: return
+        scope.launch {
+            runCatching {
+                client.remote.remoteControlPairingStatus(
+                    pairingCode = pair.pairingCode,
+                    manualPairingCode = pair.manualPairingCode,
+                )
+            }.onSuccess { claimed ->
+                _state.update {
+                    it.copy(
+                        remotePairing = pair.copy(claimed = claimed),
+                        statusMessage = if (claimed) {
+                            tr("配对码已被远端设备认领", "Pairing code claimed by remote client")
+                        } else {
+                            tr("配对码等待认领中…", "Waiting for remote device to claim code…")
+                        },
                     )
                 }
-                .onFailure { _state.value = _state.value.copy(errorMessage = it.message) }
+                if (claimed) refresh(context)
+            }.onFailure { err -> _state.update { it.copy(errorMessage = err.message) } }
         }
     }
 
-    fun uninstallPlugin(context: Context, pluginId: String) {
+    fun revokeRemoteClient(context: Context, clientInfo: RemoteClientInfo) {
         val client = CodexAppServerHost.shared.client ?: return
+        val envId = clientInfo.environmentId.ifBlank { _state.value.remoteControl?.environmentId.orEmpty() }
+        if (envId.isBlank() || clientInfo.clientId.isBlank()) return
         scope.launch {
-            runCatching { client.remote.pluginUninstall(pluginId) }
-                .onSuccess { refresh(context) }
-                .onFailure { _state.value = _state.value.copy(errorMessage = it.message) }
+            runCatching { client.remote.remoteControlRevokeClient(envId, clientInfo.clientId) }
+                .onSuccess {
+                    _state.update { it.copy(statusMessage = tr("已撤销远端客户端访问权限", "Revoked remote client access")) }
+                    refresh(context)
+                }
+                .onFailure { err -> _state.update { it.copy(errorMessage = err.message) } }
         }
     }
 
-    fun resetMemory() {
+    fun selectVoice(voiceId: String) {
         val client = CodexAppServerHost.shared.client ?: return
         scope.launch {
-            runCatching { client.threads.memoryReset() }
-                .onSuccess { _state.value = _state.value.copy(statusMessage = tr("已重置 Codex 记忆库", "Codex memory store reset")) }
-                .onFailure { _state.value = _state.value.copy(errorMessage = it.message) }
+            runCatching { client.remote.writeVoiceSettings(voiceId) }
+                .onSuccess {
+                    _state.update { cur ->
+                        cur.copy(
+                            voiceSettings = cur.voiceSettings?.copy(selected = voiceId, voice = voiceId, enabled = true),
+                            statusMessage = tr("已切换语音音色：$voiceId", "Switched voice to $voiceId"),
+                        )
+                    }
+                }
+                .onFailure { err -> _state.update { it.copy(errorMessage = err.message) } }
         }
     }
 
@@ -222,17 +312,19 @@ class CodexEcosystemController {
                     }
                 }
             }.onSuccess {
-                _state.value = _state.value.copy(
-                    configTomlContent = content,
-                    statusMessage = tr("已保存 config.toml", "Saved config.toml"),
-                )
+                _state.update {
+                    it.copy(
+                        configTomlContent = content,
+                        statusMessage = tr("已保存 config.toml", "Saved config.toml"),
+                    )
+                }
             }.onFailure { err ->
-                _state.value = _state.value.copy(errorMessage = err.message)
+                _state.update { it.copy(errorMessage = err.message) }
             }
         }
     }
 
-    private fun activeCodexHome(context: Context): File = RuntimePaths(
+    internal fun activeCodexHome(context: Context): File = RuntimePaths(
         filesDir = context.applicationContext.filesDir,
         nativeLibDir = File(context.applicationContext.applicationInfo.nativeLibraryDir),
         systemOverride = RuntimePreferences.get(context.applicationContext).selectedSystem,

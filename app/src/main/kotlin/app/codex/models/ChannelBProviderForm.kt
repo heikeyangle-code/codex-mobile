@@ -366,9 +366,9 @@ data class ChannelBProviderForm(
                     k in MODEL_THINKING_LEVEL_SET &&
                         (v is JsonNull || (v is JsonPrimitive && v.isString && v.content.isNotBlank()))
                 }
-                val parsedThinkingMap = if (tMapIsPlain && tMapObj != null) {
+                val parsedThinkingMap = if (tMapIsPlain) {
                     orderedThinkingLevelMap(
-                        tMapObj.mapValues { (_, v) ->
+                        tMapObj!!.mapValues { (_, v) ->
                             when (v) {
                                 is JsonNull -> null
                                 is JsonPrimitive -> v.content.trim()
@@ -554,6 +554,75 @@ data class ChannelBProviderForm(
                 next
             }
             return EnrichBatchResult(updated, modelsTouched, fieldsFilled)
+        }
+
+        fun mergeProbedModels(existing: List<ModelForm>, incoming: List<ModelForm>): List<ModelForm> {
+            val kept = existing.filterNot { it.isBlankPlaceholder }.toMutableList()
+            val byId = kept.associateBy { it.id.trim().lowercase() }.toMutableMap()
+            for (item in incoming) {
+                val key = item.id.trim().lowercase()
+                if (key.isEmpty()) continue
+                val prev = byId[key]
+                if (prev == null) {
+                    kept.add(item)
+                    byId[key] = item
+                } else {
+                    val (enriched, _) = enrichModel(prev, item)
+                    val idx = kept.indexOfFirst { it.id.trim().lowercase() == key }
+                    if (idx >= 0) kept[idx] = enriched
+                    byId[key] = enriched
+                }
+            }
+            return kept
+        }
+
+        /** Strip line and block comments outside JSON string literals (JSONC). */
+        fun stripJsonComments(input: String): String {
+            val out = StringBuilder(input.length)
+            var i = 0
+            var inString = false
+            var escaped = false
+            while (i < input.length) {
+                val c = input[i]
+                if (inString) {
+                    out.append(c)
+                    if (escaped) {
+                        escaped = false
+                    } else if (c == '\\') {
+                        escaped = true
+                    } else if (c == '"') {
+                        inString = false
+                    }
+                    i++
+                    continue
+                }
+                if (c == '"') {
+                    inString = true
+                    out.append(c)
+                    i++
+                    continue
+                }
+                if (c == '/' && i + 1 < input.length) {
+                    val next = input[i + 1]
+                    if (next == '/') {
+                        i += 2
+                        while (i < input.length && input[i] != '\n') i++
+                        continue
+                    }
+                    if (next == '*') {
+                        i += 2
+                        while (i + 1 < input.length && !(input[i] == '*' && input[i + 1] == '/')) {
+                            if (input[i] == '\n') out.append('\n')
+                            i++
+                        }
+                        i = (i + 2).coerceAtMost(input.length)
+                        continue
+                    }
+                }
+                out.append(c)
+                i++
+            }
+            return out.toString()
         }
 
         private fun formatPrice(d: Double?): String {

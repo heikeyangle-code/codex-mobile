@@ -644,9 +644,16 @@ val LocalCodexPalette = compositionLocalOf {
     CodexPalette.resolve(CodexThemePreset.Codex, isDark = true)
 }
 
+/** Bundled JetBrains Mono font family (regular, medium, bold) for code, diffs, timers & badges. */
+val CodexMonoFontFamily: FontFamily = FontFamily(
+    androidx.compose.ui.text.font.Font(app.codex.R.font.jetbrains_mono_regular, FontWeight.Normal),
+    androidx.compose.ui.text.font.Font(app.codex.R.font.jetbrains_mono_medium, FontWeight.Medium),
+    androidx.compose.ui.text.font.Font(app.codex.R.font.jetbrains_mono_bold, FontWeight.Bold),
+)
+
 /** Tabular monospace style for timers, line numbers, token counters, and +N -M diff counters. */
 val CodexTabularMonoStyle = TextStyle(
-    fontFamily = FontFamily.Monospace,
+    fontFamily = CodexMonoFontFamily,
     fontWeight = FontWeight.Medium,
     fontSize = 11.5.sp,
     lineHeight = 16.sp,

@@ -1,14 +1,23 @@
 package app.codex.ui.workspace
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas as AndroidCanvas
+import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,56 +26,90 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import app.codex.core.i18n.tr
+import app.codex.core.runtime.RuntimePaths
+import app.codex.core.runtime.RuntimePreferences
 import app.codex.ui.effects.CodexHaptics
 import app.codex.ui.effects.codexSquircle
+import app.codex.ui.models.CodexInsetField
 import app.codex.ui.theme.CodexRadii
 import app.codex.ui.theme.CodexTabularMonoStyle
 import app.codex.ui.theme.LocalCodexPalette
+import com.composables.icons.lucide.ArrowDown
 import com.composables.icons.lucide.ArrowLeft
 import com.composables.icons.lucide.ArrowRight
+import com.composables.icons.lucide.ArrowUp
+import com.composables.icons.lucide.Bug
 import com.composables.icons.lucide.Crosshair
+import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Monitor
 import com.composables.icons.lucide.RefreshCw
+import com.composables.icons.lucide.Search
 import com.composables.icons.lucide.Send
 import com.composables.icons.lucide.Smartphone
 import com.composables.icons.lucide.X
-import com.composables.icons.lucide.Lucide
+import java.io.File
+import java.io.FileOutputStream
+import kotlin.math.roundToInt
 
 /**
  * Captured DOM inspection target produced by Deck 2's In-App Browser Annotate Mode.
  */
 data class BrowserPickedElement(
+    val number: Int,
     val url: String,
     val selector: String,
     val tag: String,
     val text: String,
     val computedFontSize: String,
     val computedColor: String,
+    val note: String = "",
+    val targetFontSize: String = computedFontSize,
+    val targetColor: String = computedColor,
+)
+
+private data class BrowserLogEntry(
+    val level: String,
+    val message: String,
 )
 
 private val ANNOTATE_BRIDGE_JS = """
@@ -74,10 +117,18 @@ private val ANNOTATE_BRIDGE_JS = """
   if (window.__codexAnnotateInstalled) return;
   window.__codexAnnotateInstalled = true;
   window.__codexAnnotateActive = false;
+  window.__codexBadgeCount = 0;
+
   var box = document.createElement('div');
   box.id = '__codex_annotate_box';
-  box.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483647;border:2px solid #339CFF;background:rgba(51,156,255,0.14);border-radius:6px;display:none;';
+  box.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #339CFF;background:rgba(51,156,255,0.14);border-radius:6px;display:none;';
   document.documentElement.appendChild(box);
+
+  window.__codexClearBadges = function() {
+    window.__codexBadgeCount = 0;
+    document.querySelectorAll('.__codex_num_badge').forEach(function(n){ n.remove(); });
+    box.style.display = 'none';
+  };
 
   function cssPath(el) {
     if (!el || el.nodeType !== 1) return '';
@@ -96,36 +147,50 @@ private val ANNOTATE_BRIDGE_JS = """
     return parts.join(' > ');
   }
 
-  document.addEventListener('click', function(ev) {
-    if (!window.__codexAnnotateActive) return;
-    ev.preventDefault();
-    ev.stopPropagation();
-    var el = ev.target;
-    if (!el || el.id === '__codex_annotate_box') return;
+  window.__codexPickAt = function(clientX, clientY, commitBadge) {
+    var el = document.elementFromPoint(clientX, clientY);
+    if (!el || el.id === '__codex_annotate_box' || el.classList.contains('__codex_num_badge')) return;
     var r = el.getBoundingClientRect();
     box.style.left = r.left + 'px';
     box.style.top = r.top + 'px';
     box.style.width = r.width + 'px';
     box.style.height = r.height + 'px';
     box.style.display = 'block';
-    var cs = window.getComputedStyle(el);
-    if (window.CodexAnnotateBridge) {
-      window.CodexAnnotateBridge.onElementPicked(
-        window.location.href,
-        cssPath(el),
-        el.tagName.toLowerCase(),
-        (el.innerText || '').trim().slice(0, 120),
-        cs.fontSize || '',
-        cs.color || ''
-      );
+    if (commitBadge) {
+      window.__codexBadgeCount = (window.__codexBadgeCount || 0) + 1;
+      var num = window.__codexBadgeCount;
+      var badge = document.createElement('div');
+      badge.className = '__codex_num_badge';
+      badge.textContent = String(num);
+      badge.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483647;width:22px;height:22px;border-radius:11px;background:#339CFF;color:#fff;font:700 12px/22px system-ui;text-align:center;box-shadow:0 2px 6px rgba(0,0,0,0.35);left:' + Math.max(2, r.left - 8) + 'px;top:' + Math.max(2, r.top - 8) + 'px;';
+      document.documentElement.appendChild(badge);
+      var cs = window.getComputedStyle(el);
+      if (window.CodexAnnotateBridge) {
+        window.CodexAnnotateBridge.onElementPicked(
+          num,
+          window.location.href,
+          cssPath(el),
+          el.tagName.toLowerCase(),
+          (el.innerText || '').trim().slice(0, 120),
+          cs.fontSize || '',
+          cs.color || ''
+        );
+      }
     }
+  };
+
+  document.addEventListener('click', function(ev) {
+    if (!window.__codexAnnotateActive) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    window.__codexPickAt(ev.clientX, ev.clientY, true);
   }, true);
 })();
 """.trimIndent()
 
 /**
- * Deck 2 Lazy On-Demand In-App Browser with Annotate & Adjust visual inspection bar.
- * WebView is created ONLY when this composable enters composition (0 WebView at cold start).
+ * Deck 2 Lazy On-Demand In-App Browser with compact URL bar, 2x Optical Magnifier Loupe,
+ * Multi-Pin Switcher, annotated screenshot attachment, Find in Page, and Console Log drawer.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -137,21 +202,67 @@ fun CodexBrowserAnnotatePane(
     onUrlChange: (String) -> Unit,
     onToggleAnnotate: () -> Unit,
     onToggleDesktopMode: () -> Unit,
+    onAttachScreenshotToChat: (String) -> Unit,
     onSendAnnotationToChat: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val p = LocalCodexPalette.current
+    val ctx = LocalContext.current
+    val density = LocalDensity.current
     var urlInput by remember(url) { mutableStateOf(url) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var picked by remember { mutableStateOf<BrowserPickedElement?>(null) }
+    val pickedList = remember { mutableStateListOf<BrowserPickedElement>() }
+    var activePickedIndex by remember { mutableIntStateOf(-1) }
     var adjustNote by remember { mutableStateOf("") }
     var targetFontSize by remember { mutableStateOf("") }
     var targetColor by remember { mutableStateOf("") }
 
+    var loupeTouchPos by remember { mutableStateOf<Offset?>(null) }
+    var loupeBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+    var showFindBar by remember { mutableStateOf(false) }
+    var findQuery by remember { mutableStateOf("") }
+    var showConsoleDrawer by remember { mutableStateOf(false) }
+    val consoleLogs = remember { mutableStateListOf<BrowserLogEntry>() }
+
+    fun saveActivePinDraft() {
+        if (activePickedIndex in pickedList.indices) {
+            val cur = pickedList[activePickedIndex]
+            pickedList[activePickedIndex] = cur.copy(
+                note = adjustNote.trim(),
+                targetFontSize = targetFontSize,
+                targetColor = targetColor,
+            )
+        }
+    }
+
+    fun selectPin(index: Int) {
+        if (index !in pickedList.indices) return
+        saveActivePinDraft()
+        activePickedIndex = index
+        val el = pickedList[index]
+        adjustNote = el.note
+        targetFontSize = el.targetFontSize
+        targetColor = el.targetColor
+    }
+
+    LaunchedEffect(url, webViewRef) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        val dest = normalizeUrl(url)
+        if (wv.url != dest) wv.loadUrl(dest)
+    }
+
     LaunchedEffect(annotateEnabled, webViewRef) {
         val wv = webViewRef ?: return@LaunchedEffect
         wv.evaluateJavascript(ANNOTATE_BRIDGE_JS, null)
-        wv.evaluateJavascript("window.__codexAnnotateActive = $annotateEnabled; if (!$annotateEnabled) { var b = document.getElementById('__codex_annotate_box'); if (b) b.style.display='none'; }", null)
+        wv.evaluateJavascript(
+            "window.__codexAnnotateActive = $annotateEnabled; if (!$annotateEnabled && window.__codexClearBadges) { window.__codexClearBadges(); }",
+            null,
+        )
+        if (!annotateEnabled) {
+            loupeTouchPos = null
+            loupeBitmap = null
+        }
     }
 
     LaunchedEffect(desktopMode, webViewRef) {
@@ -173,35 +284,63 @@ fun CodexBrowserAnnotatePane(
                 webViewRef?.destroy()
             }
             webViewRef = null
+            loupeBitmap = null
         }
     }
 
+    fun sendAllAnnotationsWithScreenshot() {
+        saveActivePinDraft()
+        val wv = webViewRef
+        val savedPng = if (wv != null && wv.width > 0 && wv.height > 0) {
+            captureWebViewScreenshotToCodex(ctx, wv)
+        } else null
+        if (savedPng != null) {
+            onAttachScreenshotToChat(savedPng)
+        }
+        val prompt = buildString {
+            appendLine("[Browser Visual Annotations (${pickedList.size})]")
+            pickedList.forEach { el ->
+                appendLine("${el.number}. <${el.tag}> `${el.selector}` (${el.url})")
+                if (el.text.isNotBlank()) appendLine("   Text: \"${el.text}\"")
+                if (el.targetFontSize != el.computedFontSize) appendLine("   Font size: ${el.computedFontSize} -> ${el.targetFontSize}")
+                if (el.targetColor != el.computedColor) appendLine("   Color: ${el.computedColor} -> ${el.targetColor}")
+                if (el.note.isNotBlank()) appendLine("   Note: ${el.note}")
+            }
+        }.trim()
+        haptics.approveConfirm()
+        onSendAnnotationToChat(prompt)
+        pickedList.clear()
+        activePickedIndex = -1
+        adjustNote = ""
+        webViewRef?.evaluateJavascript("if (window.__codexClearBadges) window.__codexClearBadges();", null)
+    }
+
     Column(modifier = modifier.fillMaxSize().background(p.bg)) {
-        // Browser Toolbar: Back / Forward / Reload / URL / Desktop Toggle / Annotate Toggle
+        // Compact Browser Toolbar (CodexInsetField fixes vertical clipping)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(p.surfaceWell)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            IconButton(onClick = { webViewRef?.goBack() }, modifier = Modifier.size(30.dp)) {
-                Icon(Lucide.ArrowLeft, null, tint = p.inkSecondary, modifier = Modifier.size(15.dp))
+            IconButton(onClick = { webViewRef?.goBack() }, modifier = Modifier.size(28.dp)) {
+                Icon(Lucide.ArrowLeft, null, tint = p.inkSecondary, modifier = Modifier.size(14.dp))
             }
-            IconButton(onClick = { webViewRef?.goForward() }, modifier = Modifier.size(30.dp)) {
-                Icon(Lucide.ArrowRight, null, tint = p.inkSecondary, modifier = Modifier.size(15.dp))
+            IconButton(onClick = { webViewRef?.goForward() }, modifier = Modifier.size(28.dp)) {
+                Icon(Lucide.ArrowRight, null, tint = p.inkSecondary, modifier = Modifier.size(14.dp))
             }
-            IconButton(onClick = { webViewRef?.reload() }, modifier = Modifier.size(30.dp)) {
-                Icon(Lucide.RefreshCw, null, tint = p.inkSecondary, modifier = Modifier.size(14.dp))
+            IconButton(onClick = { webViewRef?.reload() }, modifier = Modifier.size(28.dp)) {
+                Icon(Lucide.RefreshCw, null, tint = p.inkSecondary, modifier = Modifier.size(13.dp))
             }
 
-            OutlinedTextField(
+            CodexInsetField(
                 value = urlInput,
                 onValueChange = { urlInput = it },
-                singleLine = true,
-                textStyle = CodexTabularMonoStyle.copy(color = p.ink, fontSize = 11.5.sp),
-                placeholder = { Text("http://127.0.0.1:3000", color = p.inkMuted) },
+                placeholder = "http://127.0.0.1:3000",
+                minHeight = 34.dp,
+                clearable = true,
                 modifier = Modifier.weight(1f),
             )
 
@@ -214,17 +353,37 @@ fun CodexBrowserAnnotatePane(
                         onUrlChange(dest)
                         webViewRef?.loadUrl(dest)
                     }
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 8.dp, vertical = 7.dp),
             ) {
-                Text("Go", style = CodexTabularMonoStyle, color = p.ink)
+                Text("Go", style = CodexTabularMonoStyle.copy(fontSize = 11.sp), color = p.ink)
             }
 
-            IconButton(onClick = onToggleDesktopMode, modifier = Modifier.size(30.dp)) {
+            IconButton(onClick = { showFindBar = !showFindBar }, modifier = Modifier.size(28.dp)) {
+                Icon(Lucide.Search, null, tint = if (showFindBar) p.accent else p.inkSecondary, modifier = Modifier.size(14.dp))
+            }
+
+            Box(
+                modifier = Modifier
+                    .clip(codexSquircle(CodexRadii.Button))
+                    .background(if (consoleLogs.isNotEmpty()) p.dangerSoft else Color.Transparent)
+                    .clickable { showConsoleDrawer = !showConsoleDrawer }
+                    .padding(horizontal = 5.dp, vertical = 4.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Lucide.Bug, null, tint = if (consoleLogs.isNotEmpty()) p.danger else p.inkSecondary, modifier = Modifier.size(14.dp))
+                    if (consoleLogs.isNotEmpty()) {
+                        Spacer(Modifier.width(2.dp))
+                        Text(consoleLogs.size.toString(), style = CodexTabularMonoStyle.copy(fontSize = 10.sp), color = p.danger)
+                    }
+                }
+            }
+
+            IconButton(onClick = onToggleDesktopMode, modifier = Modifier.size(28.dp)) {
                 Icon(
                     imageVector = if (desktopMode) Lucide.Monitor else Lucide.Smartphone,
                     contentDescription = null,
                     tint = if (desktopMode) p.accent else p.inkSecondary,
-                    modifier = Modifier.size(15.dp),
+                    modifier = Modifier.size(14.dp),
                 )
             }
 
@@ -232,42 +391,81 @@ fun CodexBrowserAnnotatePane(
                 modifier = Modifier
                     .clip(codexSquircle(CodexRadii.Button))
                     .background(if (annotateEnabled) p.accentSoft else p.surfaceRaised)
-                    .border(0.75.dp, if (annotateEnabled) p.accent else p.border, codexSquircle(CodexRadii.Button))
+                    .border(0.5.dp, if (annotateEnabled) p.accent else p.border, codexSquircle(CodexRadii.Button))
                     .clickable {
                         haptics.swipeDetent(!annotateEnabled)
                         onToggleAnnotate()
                     }
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 7.dp, vertical = 6.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Lucide.Crosshair,
-                        null,
-                        tint = if (annotateEnabled) p.accent else p.inkSecondary,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = tr("批注", "Annotate"),
-                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
-                        color = if (annotateEnabled) p.accent else p.ink,
-                    )
+                Icon(Lucide.Crosshair, tr("批注", "Annotate"), tint = if (annotateEnabled) p.accent else p.inkSecondary, modifier = Modifier.size(14.dp))
+            }
+        }
+
+        // Find in Page Bar
+        AnimatedVisibility(visible = showFindBar) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(p.surface)
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                CodexInsetField(
+                    value = findQuery,
+                    onValueChange = {
+                        findQuery = it
+                        if (it.isBlank()) webViewRef?.clearMatches() else webViewRef?.findAllAsync(it)
+                    },
+                    placeholder = tr("页内查找…", "Find in page…"),
+                    minHeight = 34.dp,
+                    monospace = false,
+                    clearable = true,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = { webViewRef?.findNext(false) }, modifier = Modifier.size(28.dp)) {
+                    Icon(Lucide.ArrowUp, null, tint = p.inkSecondary, modifier = Modifier.size(14.dp))
+                }
+                IconButton(onClick = { webViewRef?.findNext(true) }, modifier = Modifier.size(28.dp)) {
+                    Icon(Lucide.ArrowDown, null, tint = p.inkSecondary, modifier = Modifier.size(14.dp))
+                }
+                IconButton(
+                    onClick = {
+                        showFindBar = false
+                        findQuery = ""
+                        webViewRef?.clearMatches()
+                    },
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(Lucide.X, null, tint = p.inkMuted, modifier = Modifier.size(14.dp))
                 }
             }
         }
 
-        // Lazy WebView surface
+        // Lazy WebView Surface + 2x Optical Magnifier Loupe Overlay
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             AndroidView(
-                factory = { ctx ->
-                    WebView(ctx).apply {
+                factory = { viewCtx ->
+                    WebView(viewCtx).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
-                        webChromeClient = WebChromeClient()
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
+                                if (cm != null && (cm.messageLevel() == ConsoleMessage.MessageLevel.ERROR || cm.messageLevel() == ConsoleMessage.MessageLevel.WARNING)) {
+                                    post {
+                                        if (consoleLogs.size > 60) consoleLogs.removeAt(0)
+                                        consoleLogs += BrowserLogEntry(cm.messageLevel().name, "${cm.message()} (${cm.sourceId().substringAfterLast('/')}:${cm.lineNumber()})")
+                                    }
+                                }
+                                return super.onConsoleMessage(cm)
+                            }
+                        }
                         addJavascriptInterface(
                             object {
                                 @JavascriptInterface
                                 fun onElementPicked(
+                                    num: Int,
                                     pageUrl: String,
                                     selector: String,
                                     tag: String,
@@ -277,7 +475,9 @@ fun CodexBrowserAnnotatePane(
                                 ) {
                                     post {
                                         haptics.loupeSnap()
-                                        picked = BrowserPickedElement(
+                                        saveActivePinDraft()
+                                        val el = BrowserPickedElement(
+                                            number = num,
                                             url = pageUrl,
                                             selector = selector,
                                             tag = tag,
@@ -285,8 +485,11 @@ fun CodexBrowserAnnotatePane(
                                             computedFontSize = fontSize,
                                             computedColor = color,
                                         )
+                                        pickedList += el
+                                        activePickedIndex = pickedList.lastIndex
                                         targetFontSize = fontSize
                                         targetColor = color
+                                        adjustNote = ""
                                     }
                                 }
                             },
@@ -301,6 +504,24 @@ fun CodexBrowserAnnotatePane(
                                 view?.evaluateJavascript(ANNOTATE_BRIDGE_JS, null)
                                 view?.evaluateJavascript("window.__codexAnnotateActive = $annotateEnabled;", null)
                             }
+
+                            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                                if (request != null && error != null) {
+                                    post {
+                                        if (consoleLogs.size > 60) consoleLogs.removeAt(0)
+                                        consoleLogs += BrowserLogEntry("NET", "${error.description} · ${request.url}")
+                                    }
+                                }
+                            }
+
+                            override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
+                                if (request != null && errorResponse != null) {
+                                    post {
+                                        if (consoleLogs.size > 60) consoleLogs.removeAt(0)
+                                        consoleLogs += BrowserLogEntry("HTTP ${errorResponse.statusCode}", request.url.toString())
+                                    }
+                                }
+                            }
                         }
                         loadUrl(normalizeUrl(url))
                         webViewRef = this
@@ -308,22 +529,194 @@ fun CodexBrowserAnnotatePane(
                 },
                 modifier = Modifier.fillMaxSize(),
             )
+
+            if (annotateEnabled) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(webViewRef) {
+                            detectDragGestures(
+                                onDragStart = { pos ->
+                                    loupeTouchPos = pos
+                                    val wv = webViewRef
+                                    if (wv != null && wv.width > 0 && wv.height > 0) {
+                                        loupeBitmap = runCatching {
+                                            Bitmap.createBitmap(wv.width, wv.height, Bitmap.Config.ARGB_8888).also { bmp ->
+                                                wv.draw(AndroidCanvas(bmp))
+                                            }
+                                        }.getOrNull()
+                                        val cssX = (pos.x / density.density).roundToInt()
+                                        val cssY = (pos.y / density.density).roundToInt()
+                                        wv.evaluateJavascript("if (window.__codexPickAt) window.__codexPickAt($cssX, $cssY, false);", null)
+                                    }
+                                },
+                                onDragEnd = {
+                                    val pos = loupeTouchPos
+                                    val wv = webViewRef
+                                    if (pos != null && wv != null) {
+                                        val cssX = (pos.x / density.density).roundToInt()
+                                        val cssY = (pos.y / density.density).roundToInt()
+                                        wv.evaluateJavascript("if (window.__codexPickAt) window.__codexPickAt($cssX, $cssY, true);", null)
+                                    }
+                                    loupeTouchPos = null
+                                    loupeBitmap = null
+                                },
+                                onDragCancel = {
+                                    loupeTouchPos = null
+                                    loupeBitmap = null
+                                },
+                                onDrag = { change, _ ->
+                                    val pos = change.position
+                                    loupeTouchPos = pos
+                                    val cssX = (pos.x / density.density).roundToInt()
+                                    val cssY = (pos.y / density.density).roundToInt()
+                                    webViewRef?.evaluateJavascript("if (window.__codexPickAt) window.__codexPickAt($cssX, $cssY, false);", null)
+                                },
+                            )
+                        },
+                )
+
+                val touch = loupeTouchPos
+                val snap = loupeBitmap
+                if (touch != null && snap != null) {
+                    val loupeDiameterDp = 112.dp
+                    val loupePx = with(density) { loupeDiameterDp.roundToPx() }
+                    val liftPx = with(density) { 96.dp.roundToPx() }
+                    val offsetX = (touch.x.roundToInt() - loupePx / 2).coerceAtLeast(8)
+                    val offsetY = (touch.y.roundToInt() - loupePx / 2 - liftPx).coerceAtLeast(8)
+
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(offsetX, offsetY) }
+                            .size(loupeDiameterDp)
+                            .clip(CircleShape)
+                            .background(p.surfaceElevated)
+                            .border(2.dp, p.accent, CircleShape),
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val srcSize = (loupePx / 2).coerceAtLeast(16)
+                            val srcX = (touch.x.roundToInt() - srcSize / 2).coerceIn(0, (snap.width - srcSize).coerceAtLeast(0))
+                            val srcY = (touch.y.roundToInt() - srcSize / 2).coerceIn(0, (snap.height - srcSize).coerceAtLeast(0))
+                            drawImage(
+                                image = snap.asImageBitmap(),
+                                srcOffset = IntOffset(srcX, srcY),
+                                srcSize = IntSize(
+                                    srcSize.coerceAtMost(snap.width - srcX).coerceAtLeast(1),
+                                    srcSize.coerceAtMost(snap.height - srcY).coerceAtLeast(1),
+                                ),
+                                dstOffset = IntOffset.Zero,
+                                dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+                            )
+                            val cx = size.width / 2f
+                            val cy = size.height / 2f
+                            drawLine(Color(0xFF339CFF), Offset(cx - 12f, cy), Offset(cx + 12f, cy), strokeWidth = 2f)
+                            drawLine(Color(0xFF339CFF), Offset(cx, cy - 12f), Offset(cx, cy + 12f), strokeWidth = 2f)
+                        }
+                    }
+                }
+            }
         }
 
-        // Adjust & Annotate Bottom Drawer when an element is picked
-        AnimatedVisibility(visible = picked != null) {
-            picked?.let { el ->
+        // Console & Network Error Log Mini-Drawer (with Clear + Send to Codex)
+        AnimatedVisibility(visible = showConsoleDrawer) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(p.surfaceElevated)
+                    .border(0.5.dp, p.danger.copy(alpha = 0.35f))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = tr("控制台与网络错误 (${consoleLogs.size})", "Console & Network Errors (${consoleLogs.size})"),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = p.danger,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (consoleLogs.isNotEmpty()) {
+                        Text(
+                            text = tr("清空", "Clear"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = p.inkMuted,
+                            modifier = Modifier
+                                .clip(codexSquircle(CodexRadii.Button))
+                                .clickable { consoleLogs.clear() }
+                                .padding(horizontal = 6.dp, vertical = 3.dp),
+                        )
+                        Text(
+                            text = tr("送给 Codex", "Send to Codex"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = p.accent,
+                            modifier = Modifier
+                                .clip(codexSquircle(CodexRadii.Button))
+                                .background(p.accentSoft)
+                                .clickable {
+                                    val report = buildString {
+                                        appendLine("[Browser Console & Network Errors on $url]")
+                                        consoleLogs.takeLast(15).forEach { log ->
+                                            appendLine("- [${log.level}] ${log.message}")
+                                        }
+                                    }.trim()
+                                    onSendAnnotationToChat(report)
+                                    showConsoleDrawer = false
+                                }
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                    Icon(Lucide.X, null, tint = p.inkMuted, modifier = Modifier.size(15.dp).clickable { showConsoleDrawer = false })
+                }
+                if (consoleLogs.isEmpty()) {
+                    Text(tr("暂无控制台或网络报错", "No console or network errors captured"), style = MaterialTheme.typography.bodySmall, color = p.inkMuted)
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 120.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        consoleLogs.takeLast(20).forEach { entry ->
+                            Text("[${entry.level}] ${entry.message}", style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp), color = p.inkSecondary)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Multi-Element Adjust & Annotate Bottom Drawer with Pin Switcher
+        AnimatedVisibility(visible = pickedList.isNotEmpty()) {
+            val active = pickedList.getOrNull(activePickedIndex) ?: pickedList.lastOrNull()
+            if (active != null) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(p.surfaceElevated)
-                        .border(0.75.dp, p.accent.copy(alpha = 0.45f))
+                        .border(0.5.dp, p.accent.copy(alpha = 0.45f))
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        pickedList.forEachIndexed { idx, el ->
+                            val isSel = idx == activePickedIndex
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isSel) p.accent else p.surfaceWell)
+                                    .border(0.5.dp, if (isSel) p.accent else p.border, CircleShape)
+                                    .clickable { selectPin(idx) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = el.number.toString(),
+                                    style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
+                                    color = if (isSel) Color.White else p.inkSecondary,
+                                )
+                            }
+                        }
                         Text(
-                            text = "${el.tag} · ${el.selector}",
+                            text = "${active.tag} · ${active.selector}",
                             style = CodexTabularMonoStyle,
                             color = p.accent,
                             maxLines = 1,
@@ -334,22 +727,26 @@ fun CodexBrowserAnnotatePane(
                             Lucide.X,
                             null,
                             tint = p.inkMuted,
-                            modifier = Modifier.size(16.dp).clickable { picked = null },
+                            modifier = Modifier.size(16.dp).clickable {
+                                pickedList.clear()
+                                activePickedIndex = -1
+                                webViewRef?.evaluateJavascript("if (window.__codexClearBadges) window.__codexClearBadges();", null)
+                            },
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
+                        CodexInsetField(
                             value = targetFontSize,
                             onValueChange = { targetFontSize = it },
-                            label = { Text(tr("字号目标", "Font size")) },
-                            singleLine = true,
+                            placeholder = tr("字号目标 (如 16px)", "Font size"),
+                            minHeight = 36.dp,
                             modifier = Modifier.weight(1f),
                         )
-                        OutlinedTextField(
+                        CodexInsetField(
                             value = targetColor,
                             onValueChange = { targetColor = it },
-                            label = { Text(tr("颜色目标", "Color")) },
-                            singleLine = true,
+                            placeholder = tr("颜色目标", "Color"),
+                            minHeight = 36.dp,
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -357,35 +754,22 @@ fun CodexBrowserAnnotatePane(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        OutlinedTextField(
+                        CodexInsetField(
                             value = adjustNote,
                             onValueChange = { adjustNote = it },
-                            placeholder = { Text(tr("输入给 Codex 的视觉修改意见…", "Describe visual fix for Codex…"), color = p.inkMuted) },
-                            singleLine = true,
+                            placeholder = tr("视觉修改意见（自动附带截图）…", "Visual note (attaches screenshot)…"),
+                            minHeight = 38.dp,
+                            monospace = false,
                             modifier = Modifier.weight(1f),
                         )
                         Button(
-                            onClick = {
-                                val prompt = buildString {
-                                    appendLine("[Browser Annotate Target]")
-                                    appendLine("URL: ${el.url}")
-                                    appendLine("Selector: `${el.selector}` (<${el.tag}>)")
-                                    if (el.text.isNotBlank()) appendLine("Text: \"${el.text}\"")
-                                    if (targetFontSize != el.computedFontSize) appendLine("Adjust font-size: ${el.computedFontSize} -> $targetFontSize")
-                                    if (targetColor != el.computedColor) appendLine("Adjust color: ${el.computedColor} -> $targetColor")
-                                    if (adjustNote.isNotBlank()) appendLine("Note: ${adjustNote.trim()}")
-                                }.trim()
-                                haptics.approveConfirm()
-                                onSendAnnotationToChat(prompt)
-                                picked = null
-                                adjustNote = ""
-                            },
+                            onClick = { sendAllAnnotationsWithScreenshot() },
                             colors = ButtonDefaults.buttonColors(containerColor = p.ctaBg, contentColor = p.ctaInk),
                             shape = codexSquircle(CodexRadii.Button),
                         ) {
                             Icon(Lucide.Send, null, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(tr("送入对话", "Send"))
+                            Text(tr("发送", "Send"))
                         }
                     }
                 }
@@ -393,6 +777,25 @@ fun CodexBrowserAnnotatePane(
         }
     }
 }
+
+private fun captureWebViewScreenshotToCodex(context: Context, webView: WebView): String? = runCatching {
+    val bmp = Bitmap.createBitmap(webView.width, webView.height, Bitmap.Config.ARGB_8888)
+    webView.draw(AndroidCanvas(bmp))
+    val app = context.applicationContext
+    val paths = RuntimePaths(
+        filesDir = app.filesDir,
+        nativeLibDir = File(app.applicationInfo.nativeLibraryDir),
+        systemOverride = RuntimePreferences.get(app).selectedSystem,
+    )
+    val layout = paths.layout()
+    val attachDir = File(layout.hostCodexHome, "attachments").apply { mkdirs() }
+    val outFile = File(attachDir, "browser-annotate-${System.currentTimeMillis()}.png")
+    FileOutputStream(outFile).use { fos ->
+        bmp.compress(Bitmap.CompressFormat.PNG, 92, fos)
+    }
+    bmp.recycle()
+    layout.hostToGuest(outFile)
+}.getOrNull()
 
 private fun normalizeUrl(raw: String): String {
     val clean = raw.trim()

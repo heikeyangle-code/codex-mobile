@@ -10,20 +10,19 @@ import app.codex.protocol.AskForApproval
 import app.codex.protocol.CodexFaultTolerance
 import app.codex.protocol.CodexSessionState
 import app.codex.protocol.CodexStateReducer
-import app.codex.protocol.CommandExecutionApprovalDecision
-import app.codex.protocol.FileChangeApprovalDecision
+import app.codex.protocol.CollaborationMode
+import app.codex.protocol.CollaborationModeKind
+import app.codex.protocol.CollaborationModeMask
+import app.codex.protocol.CollaborationModeSettings
 import app.codex.protocol.FuzzyFileSearchResult
-import app.codex.protocol.McpElicitationAction
+import app.codex.protocol.ModelProviderCapabilities
 import app.codex.protocol.NetworkAccess
-import app.codex.protocol.PermissionGrantScope
-import app.codex.protocol.QueuedSubmission
+import app.codex.protocol.PermissionProfileSummary
 import app.codex.protocol.ReasoningEffort
-import app.codex.protocol.RequestId
 import app.codex.protocol.ReviewStartParams
 import app.codex.protocol.SandboxPolicy
 import app.codex.protocol.ServiceTier
 import app.codex.protocol.SkillMetadata
-import app.codex.protocol.ThreadGoalStatus
 import app.codex.protocol.ThreadListParams
 import app.codex.protocol.ThreadRecord
 import app.codex.protocol.ThreadResumeParams
@@ -38,16 +37,15 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.File
 
 /**
  * Domain-scoped controller orchestrating Codex conversations, composer controls,
- * Queue/Steer/Goal/Prediction workflows, slash commands, and interactive approvals.
+ * Queue/Steer/Goal/Prediction workflows, slash/shell commands, and interactive approvals.
  */
 class CodexChatController {
 
@@ -56,6 +54,7 @@ class CodexChatController {
         val showArchived: Boolean = false,
         val searchQuery: String = "",
         val loadingThreads: Boolean = false,
+        val loadingEarlierTurns: Boolean = false,
         val effort: ReasoningEffort = ReasoningEffort.Medium,
         val persistentMode: Boolean = false,
         val planMode: Boolean = false,
@@ -68,6 +67,12 @@ class CodexChatController {
         val selectedSkills: List<SkillMetadata> = emptyList(),
         val fileSuggestions: List<FuzzyFileSearchResult> = emptyList(),
         val availableSkills: List<SkillMetadata> = emptyList(),
+        val collaborationModes: List<CollaborationModeMask> = emptyList(),
+        val selectedCollaborationMode: String? = null,
+        val permissionProfiles: List<PermissionProfileSummary> = emptyList(),
+        val providerCapabilities: ModelProviderCapabilities? = null,
+        val threadMemorySummary: String? = null,
+        val threadMemoryEnabled: Boolean = true,
         val pendingDraftInjection: String? = null,
         val statusMessage: String? = null,
         val errorMessage: String? = null,
@@ -83,106 +88,140 @@ class CodexChatController {
 
     val session: StateFlow<CodexSessionState> get() = CodexAppServerHost.shared.session
 
+    internal fun updateUi(transform: (ChatUiState) -> ChatUiState) {
+        _ui.update(transform)
+    }
+
     fun clearAlerts() {
-        _ui.value = _ui.value.copy(statusMessage = null, errorMessage = null)
+        _ui.update { it.copy(statusMessage = null, errorMessage = null) }
     }
 
     internal fun setError(msg: String?) {
-        _ui.value = _ui.value.copy(errorMessage = msg)
+        _ui.update { it.copy(errorMessage = msg) }
     }
 
     internal fun setStatus(msg: String?) {
-        _ui.value = _ui.value.copy(statusMessage = msg)
+        _ui.update { it.copy(statusMessage = msg) }
     }
 
     internal fun setQueuePaused(paused: Boolean) {
-        _ui.value = _ui.value.copy(queuePausedByInterrupt = paused)
+        _ui.update { it.copy(queuePausedByInterrupt = paused) }
     }
 
     fun consumeDraftInjection(): String? {
         val cur = _ui.value.pendingDraftInjection ?: return null
-        _ui.value = _ui.value.copy(pendingDraftInjection = null)
+        _ui.update { it.copy(pendingDraftInjection = null) }
         return cur
     }
 
     fun injectIntoDraft(text: String) {
         if (text.isBlank()) return
-        val existing = _ui.value.pendingDraftInjection
-        val merged = if (existing.isNullOrBlank()) text else "$existing\n$text"
-        _ui.value = _ui.value.copy(pendingDraftInjection = merged)
+        _ui.update { cur ->
+            val existing = cur.pendingDraftInjection
+            val merged = if (existing.isNullOrBlank()) text else "$existing\n$text"
+            cur.copy(pendingDraftInjection = merged)
+        }
     }
 
     fun setEffort(effort: ReasoningEffort) {
         if (effort == ReasoningEffort.Persistent) {
-            _ui.value = _ui.value.copy(persistentMode = true)
+            _ui.update { it.copy(persistentMode = true) }
         } else {
-            _ui.value = _ui.value.copy(effort = effort, persistentMode = false)
+            _ui.update { it.copy(effort = effort, persistentMode = false) }
         }
+        syncActiveTurnSettings()
     }
 
     fun togglePersistentMode() {
-        _ui.value = _ui.value.copy(persistentMode = !_ui.value.persistentMode)
+        _ui.update { it.copy(persistentMode = !it.persistentMode) }
+        syncActiveTurnSettings()
     }
 
     fun togglePlanMode() {
-        _ui.value = _ui.value.copy(planMode = !_ui.value.planMode)
+        _ui.update { it.copy(planMode = !it.planMode) }
+    }
+
+    fun setPlanMode(enabled: Boolean) {
+        _ui.update { it.copy(planMode = enabled) }
+    }
+
+    fun selectCollaborationMode(name: String?) {
+        _ui.update {
+            it.copy(
+                selectedCollaborationMode = name,
+                planMode = name.equals("plan", ignoreCase = true),
+            )
+        }
     }
 
     fun setServiceTier(tier: ServiceTier?) {
-        _ui.value = _ui.value.copy(serviceTier = tier)
+        _ui.update { it.copy(serviceTier = tier) }
+        syncActiveTurnSettings()
     }
 
     fun cycleServiceTier() {
-        val next = when (_ui.value.serviceTier) {
-            null -> ServiceTier.Fast
-            ServiceTier.Fast -> ServiceTier.Flex
-            ServiceTier.Flex -> null
+        _ui.update { cur ->
+            val next = when (cur.serviceTier) {
+                null -> ServiceTier.Fast
+                ServiceTier.Fast -> ServiceTier.Flex
+                ServiceTier.Flex -> null
+            }
+            cur.copy(serviceTier = next)
         }
-        _ui.value = _ui.value.copy(serviceTier = next)
+        syncActiveTurnSettings()
     }
 
     fun cycleApprovalMode() {
-        val cur = _ui.value
-        val (nextPolicy, nextReviewer) = when {
-            cur.approvalPolicy == AskForApproval.OnRequest && cur.approvalsReviewer == ApprovalsReviewer.User ->
-                AskForApproval.OnRequest to ApprovalsReviewer.AutoReview
-            cur.approvalPolicy == AskForApproval.OnRequest && cur.approvalsReviewer == ApprovalsReviewer.AutoReview ->
-                AskForApproval.Never to ApprovalsReviewer.User
-            else ->
-                AskForApproval.OnRequest to ApprovalsReviewer.User
+        _ui.update { cur ->
+            val (nextPolicy, nextReviewer) = when {
+                cur.approvalPolicy == AskForApproval.OnRequest && cur.approvalsReviewer == ApprovalsReviewer.User ->
+                    AskForApproval.OnRequest to ApprovalsReviewer.AutoReview
+                cur.approvalPolicy == AskForApproval.OnRequest && cur.approvalsReviewer == ApprovalsReviewer.AutoReview ->
+                    AskForApproval.Never to ApprovalsReviewer.User
+                else ->
+                    AskForApproval.OnRequest to ApprovalsReviewer.User
+            }
+            cur.copy(approvalPolicy = nextPolicy, approvalsReviewer = nextReviewer)
         }
-        _ui.value = cur.copy(approvalPolicy = nextPolicy, approvalsReviewer = nextReviewer)
+        syncActiveTurnSettings()
     }
 
     fun addMentionedFile(name: String, path: String) {
-        if (_ui.value.mentionedFiles.any { it.second == path }) return
-        _ui.value = _ui.value.copy(mentionedFiles = _ui.value.mentionedFiles + (name to path))
+        _ui.update { cur ->
+            if (cur.mentionedFiles.any { it.second == path }) cur
+            else cur.copy(mentionedFiles = cur.mentionedFiles + (name to path))
+        }
     }
 
     fun removeMentionedFile(path: String) {
-        _ui.value = _ui.value.copy(mentionedFiles = _ui.value.mentionedFiles.filterNot { it.second == path })
+        _ui.update { cur -> cur.copy(mentionedFiles = cur.mentionedFiles.filterNot { it.second == path }) }
     }
 
     fun toggleSkillAttachment(skill: SkillMetadata) {
-        val exists = _ui.value.selectedSkills.any { it.path == skill.path }
-        val next = if (exists) _ui.value.selectedSkills.filterNot { it.path == skill.path }
-        else _ui.value.selectedSkills + skill
-        _ui.value = _ui.value.copy(selectedSkills = next)
+        _ui.update { cur ->
+            val exists = cur.selectedSkills.any { it.path == skill.path }
+            val next = if (exists) cur.selectedSkills.filterNot { it.path == skill.path } else cur.selectedSkills + skill
+            cur.copy(selectedSkills = next)
+        }
     }
 
     fun addAttachedImage(path: String) {
-        if (path.isBlank() || path in _ui.value.attachedImagePaths) return
+        if (path.isBlank()) return
         val file = File(path)
-        if (file.isFile && CodexFaultTolerance.exceedsInlineFrameBudget(file.length())) {
-            _ui.value = _ui.value.copy(
-                statusMessage = tr("附件超过 12 MiB，将按本地路径引用安全发送", "Attachment > 12 MiB; referencing safely by local path"),
+        val note = if (file.isFile && CodexFaultTolerance.exceedsInlineFrameBudget(file.length())) {
+            tr("附件超过 12 MiB，将按本地路径引用安全发送", "Attachment > 12 MiB; referencing safely by local path")
+        } else null
+        _ui.update { cur ->
+            if (path in cur.attachedImagePaths) cur
+            else cur.copy(
+                attachedImagePaths = cur.attachedImagePaths + path,
+                statusMessage = note ?: cur.statusMessage,
             )
         }
-        _ui.value = _ui.value.copy(attachedImagePaths = _ui.value.attachedImagePaths + path)
     }
 
     fun removeAttachedImage(path: String) {
-        _ui.value = _ui.value.copy(attachedImagePaths = _ui.value.attachedImagePaths - path)
+        _ui.update { cur -> cur.copy(attachedImagePaths = cur.attachedImagePaths - path) }
     }
 
     fun dismissPrediction() {
@@ -193,40 +232,48 @@ class CodexChatController {
         archived: Boolean = _ui.value.showArchived,
         searchQuery: String = _ui.value.searchQuery,
     ) {
-        _ui.value = _ui.value.copy(showArchived = archived, searchQuery = searchQuery, loadingThreads = true)
+        _ui.update { it.copy(showArchived = archived, searchQuery = searchQuery, loadingThreads = true) }
         val client = CodexAppServerHost.shared.client ?: run {
-            _ui.value = _ui.value.copy(loadingThreads = false)
+            _ui.update { it.copy(loadingThreads = false) }
             return
         }
         controllerScope.launch {
             runCatching {
                 client.threads.list(
                     ThreadListParams(
-                        limit = 50,
+                        limit = 60,
                         archived = archived,
                         searchTerm = searchQuery.trim().takeIf { it.isNotEmpty() },
                     ),
                 )
             }.onSuccess { resp ->
-                _ui.value = _ui.value.copy(threads = resp.data, loadingThreads = false)
+                _ui.update { it.copy(threads = resp.data, loadingThreads = false) }
             }.onFailure { err ->
-                _ui.value = _ui.value.copy(loadingThreads = false, errorMessage = err.message)
+                _ui.update { it.copy(loadingThreads = false, errorMessage = err.message) }
             }
         }
     }
 
-    fun startNewThread(context: Context, cwdOverride: String? = null) {
+    fun startNewThread(
+        context: Context,
+        cwdOverride: String? = null,
+        projectIdOverride: String? = null,
+    ) {
         val cwd = cwdOverride ?: defaultGuestWorkspace(context)
         controllerScope.launch {
-            val client = CodexAppServerHost.shared.ensureConnected(activeThreadId = null).getOrElse { err ->
-                _ui.value = _ui.value.copy(errorMessage = err.message)
+            val client = CodexAppServerHost.shared.ensureConnected(activeThreadId = null, context = context).getOrElse { err ->
+                _ui.update { it.copy(errorMessage = err.message) }
                 return@launch
             }
             val cfg = _ui.value
+            val cur = session.value
             runCatching {
                 client.threads.start(
                     ThreadStartParams(
+                        model = cur.activeModel,
+                        modelProvider = cur.activeModelProvider,
                         cwd = cwd,
+                        projectId = projectIdOverride,
                         approvalPolicy = cfg.approvalPolicy,
                         approvalsReviewer = cfg.approvalsReviewer,
                         serviceTier = cfg.serviceTier,
@@ -234,7 +281,7 @@ class CodexChatController {
                 )
             }.onSuccess { resp ->
                 CodexMemoryTrimmer.onThreadReplaced()
-                _ui.value = _ui.value.copy(queuePausedByInterrupt = false)
+                _ui.update { it.copy(queuePausedByInterrupt = false, threadMemorySummary = null) }
                 CodexAppServerHost.shared.updateSession { state ->
                     CodexStateReducer.onThreadHydrated(
                         state = state,
@@ -246,7 +293,7 @@ class CodexChatController {
                 }
                 refreshThreads()
             }.onFailure { err ->
-                _ui.value = _ui.value.copy(errorMessage = err.message)
+                _ui.update { it.copy(errorMessage = err.message) }
             }
         }
     }
@@ -254,7 +301,7 @@ class CodexChatController {
     fun openThread(threadId: String) {
         controllerScope.launch {
             val client = CodexAppServerHost.shared.ensureConnected(activeThreadId = null).getOrElse { err ->
-                _ui.value = _ui.value.copy(errorMessage = err.message)
+                _ui.update { it.copy(errorMessage = err.message) }
                 return@launch
             }
             runCatching {
@@ -263,7 +310,7 @@ class CodexChatController {
                 CodexMemoryTrimmer.onThreadReplaced()
                 val queued = runCatching { client.workflow.queueList(threadId).data }.getOrDefault(emptyList())
                 val goal = runCatching { client.workflow.goalGet(threadId) }.getOrNull()
-                _ui.value = _ui.value.copy(queuePausedByInterrupt = false)
+                _ui.update { it.copy(queuePausedByInterrupt = false, threadMemorySummary = null) }
                 CodexAppServerHost.shared.updateSession { state ->
                     CodexStateReducer.onThreadHydrated(
                         state = state,
@@ -271,49 +318,54 @@ class CodexChatController {
                         model = resp.model,
                         modelProvider = resp.modelProvider,
                         cwd = resp.cwd,
+                        turnsBackwardsCursor = resp.turnsBackwardsCursor,
                     ).copy(queuedTurns = queued, goal = goal)
                 }
                 CodexSidebarController.shared.markThreadRead(threadId)
             }.onFailure { err ->
-                _ui.value = _ui.value.copy(errorMessage = err.message)
+                _ui.update { it.copy(errorMessage = err.message) }
             }
         }
     }
 
-    fun sendOrQueuePrompt(context: Context, promptText: String, forceSteer: Boolean = false) {
+    /**
+     * Sends, steers, queues, or runs a slash / `!shell` command.
+     * Invokes [onAccepted] and clears attachments ONLY once the request is accepted so
+     * connection or RPC failures never lose the user's draft!
+     */
+    fun sendOrQueuePrompt(
+        context: Context,
+        promptText: String,
+        forceSteer: Boolean = false,
+        onAccepted: () -> Unit = {},
+    ) {
         val clean = promptText.trim()
         val cfg = _ui.value
         if (clean.isEmpty() && cfg.attachedImagePaths.isEmpty()) return
 
-        // Handle built-in Codex slash commands immediately.
-        if (clean.startsWith("/") && cfg.attachedImagePaths.isEmpty()) {
-            if (handleSlashCommand(context, clean)) return
+        if (clean.startsWith("!") && clean.length > 1 && cfg.attachedImagePaths.isEmpty()) {
+            runShellShortcut(context, clean.removePrefix("!").trim(), onAccepted)
+            return
         }
 
-        val finalPrompt = if (cfg.planMode && !clean.startsWith("/plan")) {
-            "[Plan Mode] $clean"
-        } else {
-            clean
+        if (clean.startsWith("/") && cfg.attachedImagePaths.isEmpty()) {
+            if (handleSlashCommand(context, clean)) {
+                onAccepted()
+                return
+            }
         }
 
         val inputs = buildList<UserInput> {
-            if (finalPrompt.isNotEmpty()) add(UserInput.Text(finalPrompt))
+            if (clean.isNotEmpty()) add(UserInput.Text(clean))
             cfg.attachedImagePaths.forEach { img -> add(UserInput.LocalImage(path = img)) }
             cfg.selectedSkills.forEach { sk -> add(UserInput.Skill(name = sk.name, path = sk.path)) }
             cfg.mentionedFiles.forEach { (n, p) -> add(UserInput.Mention(name = n, path = p)) }
         }
-        _ui.value = cfg.copy(
-            attachedImagePaths = emptyList(),
-            mentionedFiles = emptyList(),
-            selectedSkills = emptyList(),
-            queuePausedByInterrupt = false,
-            errorMessage = null,
-        )
-        dismissPrediction()
+        _ui.update { it.copy(errorMessage = null) }
 
         controllerScope.launch {
-            val client = CodexAppServerHost.shared.ensureConnected().getOrElse { err ->
-                _ui.value = _ui.value.copy(errorMessage = err.message)
+            val client = CodexAppServerHost.shared.ensureConnected(context = context).getOrElse { err ->
+                _ui.update { it.copy(errorMessage = err.message) }
                 return@launch
             }
             val currentSession = session.value
@@ -321,6 +373,8 @@ class CodexChatController {
                 val started = runCatching {
                     client.threads.start(
                         ThreadStartParams(
+                            model = currentSession.activeModel,
+                            modelProvider = currentSession.activeModelProvider,
                             cwd = defaultGuestWorkspace(context),
                             approvalPolicy = cfg.approvalPolicy,
                             approvalsReviewer = cfg.approvalsReviewer,
@@ -328,7 +382,7 @@ class CodexChatController {
                         ),
                     )
                 }.getOrElse { err ->
-                    _ui.value = _ui.value.copy(errorMessage = err.message)
+                    _ui.update { it.copy(errorMessage = err.message) }
                     return@launch
                 }
                 CodexAppServerHost.shared.updateSession { s ->
@@ -344,8 +398,21 @@ class CodexChatController {
                 started.thread.id
             }
 
+            val clearComposerAttachments = {
+                _ui.update {
+                    it.copy(
+                        attachedImagePaths = emptyList(),
+                        mentionedFiles = emptyList(),
+                        selectedSkills = emptyList(),
+                        queuePausedByInterrupt = false,
+                    )
+                }
+                dismissPrediction()
+                onAccepted()
+            }
+
             if (currentSession.turnInFlight && !currentSession.activeTurnId.isNullOrBlank()) {
-                if (forceSteer) {
+                val accepted = if (forceSteer) {
                     val steerAttempt = runCatching {
                         client.turns.steer(
                             TurnSteerParams(
@@ -355,15 +422,16 @@ class CodexChatController {
                             ),
                         )
                     }
-                    // Fault tolerance: if Steer fails/stalls mid-turn, safely fall back to Queue!
-                    if (steerAttempt.isFailure) {
-                        runCatching { client.workflow.queueAdd(threadId, inputs) }
+                    if (steerAttempt.isSuccess) true
+                    else runCatching {
+                        client.workflow.queueAdd(threadId, inputs)
                         refreshQueue(threadId)
-                    }
+                    }.isSuccess
                 } else {
                     val queueAttempt = runCatching { client.workflow.queueAdd(threadId, inputs) }
                     if (queueAttempt.isSuccess) {
                         refreshQueue(threadId)
+                        true
                     } else {
                         runCatching {
                             client.turns.steer(
@@ -374,11 +442,24 @@ class CodexChatController {
                                 ),
                             )
                         }.onFailure { err ->
-                            _ui.value = _ui.value.copy(errorMessage = err.message)
-                        }
+                            _ui.update { it.copy(errorMessage = err.message) }
+                        }.isSuccess
                     }
                 }
+                if (accepted) clearComposerAttachments()
             } else {
+                val activeModel = session.value.activeModel
+                val collabMode = if (cfg.planMode && !activeModel.isNullOrBlank()) {
+                    CollaborationMode(
+                        mode = CollaborationModeKind.Plan,
+                        settings = CollaborationModeSettings(
+                            model = activeModel,
+                            reasoningEffort = cfg.effectiveEffort,
+                        ),
+                    )
+                } else {
+                    null
+                }
                 runCatching {
                     client.turns.start(
                         TurnStartParams(
@@ -388,55 +469,18 @@ class CodexChatController {
                             approvalPolicy = cfg.approvalPolicy,
                             approvalsReviewer = cfg.approvalsReviewer,
                             sandboxPolicy = SandboxPolicy.ExternalSandbox(NetworkAccess.Enabled),
+                            model = activeModel,
                             effort = cfg.effectiveEffort,
                             serviceTier = cfg.serviceTier,
+                            collaborationMode = collabMode,
                         ),
                     )
+                }.onSuccess {
+                    clearComposerAttachments()
                 }.onFailure { err ->
-                    _ui.value = _ui.value.copy(errorMessage = err.message)
+                    _ui.update { it.copy(errorMessage = err.message) }
                 }
             }
-        }
-    }
-
-    private fun handleSlashCommand(context: Context, raw: String): Boolean {
-        val parts = raw.split(" ", limit = 2)
-        val cmd = parts[0].lowercase()
-        val arg = parts.getOrNull(1)?.trim().orEmpty()
-        return when (cmd) {
-            "/new" -> {
-                startNewThread(context)
-                true
-            }
-            "/review" -> {
-                startUncommittedCodeReview()
-                true
-            }
-            "/compact" -> {
-                compactActiveThread()
-                true
-            }
-            "/plan" -> {
-                togglePlanMode()
-                _ui.value = _ui.value.copy(
-                    statusMessage = if (_ui.value.planMode) tr("已开启 Plan 模式", "Plan mode enabled")
-                    else tr("已关闭 Plan 模式", "Plan mode disabled"),
-                )
-                true
-            }
-            "/persistent" -> {
-                togglePersistentMode()
-                _ui.value = _ui.value.copy(
-                    statusMessage = if (_ui.value.persistentMode) tr("已启用 Persistent (∞) 持久模式", "Persistent (∞) mode enabled")
-                    else tr("已关闭 Persistent 模式", "Persistent mode disabled"),
-                )
-                true
-            }
-            "/goal" -> {
-                if (arg.isNotBlank()) setGoal(arg) else clearGoal()
-                true
-            }
-            else -> false
         }
     }
 
@@ -449,113 +493,14 @@ class CodexChatController {
             runCatching { client.turns.interrupt(tid, turnId) }
                 .onSuccess {
                     if (s.queuedTurns.isNotEmpty()) {
-                        _ui.value = _ui.value.copy(queuePausedByInterrupt = true)
+                        _ui.update { it.copy(queuePausedByInterrupt = true) }
                     }
                 }
-                .onFailure { _ui.value = _ui.value.copy(errorMessage = it.message) }
+                .onFailure { err -> _ui.update { it.copy(errorMessage = err.message) } }
         }
     }
 
-    fun startUncommittedCodeReview() {
-        val tid = session.value.activeThreadId ?: return
-        val client = CodexAppServerHost.shared.client ?: return
-        controllerScope.launch {
-            runCatching {
-                client.turns.reviewStart(
-                    ReviewStartParams(
-                        threadId = tid,
-                        target = buildJsonObject { put("type", "uncommittedChanges") },
-                        delivery = "inline",
-                    ),
-                )
-            }.onSuccess {
-                _ui.value = _ui.value.copy(statusMessage = tr("已启动本地变更代码审查", "Started code review on uncommitted changes"))
-            }.onFailure {
-                _ui.value = _ui.value.copy(errorMessage = it.message)
-            }
-        }
-    }
-
-    fun compactActiveThread() {
-        val tid = session.value.activeThreadId ?: return
-        val client = CodexAppServerHost.shared.client ?: return
-        controllerScope.launch {
-            runCatching { client.threads.compactStart(tid) }
-                .onSuccess { _ui.value = _ui.value.copy(statusMessage = tr("正在压缩会话上下文…", "Compacting thread context…")) }
-                .onFailure { _ui.value = _ui.value.copy(errorMessage = it.message) }
-        }
-    }
-
-    fun renameThread(threadId: String, newName: String) {
-        val clean = newName.trim()
-        if (clean.isEmpty()) return
-        val client = CodexAppServerHost.shared.client ?: return
-        controllerScope.launch {
-            runCatching { client.threads.rename(threadId, clean) }
-                .onSuccess { refreshThreads() }
-                .onFailure { _ui.value = _ui.value.copy(errorMessage = it.message) }
-        }
-    }
-
-    fun forkThread(threadId: String) {
-        val client = CodexAppServerHost.shared.client ?: return
-        controllerScope.launch {
-            runCatching { client.threads.fork(threadId) }
-                .onSuccess { resp ->
-                    CodexMemoryTrimmer.onThreadReplaced()
-                    CodexAppServerHost.shared.updateSession { s ->
-                        CodexStateReducer.onThreadHydrated(s, resp.thread, resp.model, resp.modelProvider, resp.cwd)
-                    }
-                    refreshThreads()
-                }
-                .onFailure { _ui.value = _ui.value.copy(errorMessage = it.message) }
-        }
-    }
-
-    fun archiveThread(threadId: String, archive: Boolean) {
-        val client = CodexAppServerHost.shared.client ?: return
-        controllerScope.launch {
-            runCatching {
-                if (archive) client.threads.archive(threadId) else client.threads.unarchive(threadId)
-            }.onSuccess { refreshThreads() }
-                .onFailure { _ui.value = _ui.value.copy(errorMessage = it.message) }
-        }
-    }
-
-    fun deleteThread(threadId: String) {
-        val client = CodexAppServerHost.shared.client ?: return
-        controllerScope.launch {
-            runCatching { client.threads.delete(threadId) }
-                .onSuccess {
-                    if (session.value.activeThreadId == threadId) {
-                        CodexMemoryTrimmer.onThreadReplaced()
-                        CodexAppServerHost.shared.updateSession { it.copy(activeThreadId = null, items = emptyList()) }
-                    }
-                    refreshThreads()
-                }
-                .onFailure { _ui.value = _ui.value.copy(errorMessage = it.message) }
-        }
-    }
-
-    fun searchFilesForMention(context: Context, query: String) {
-        val client = CodexAppServerHost.shared.client ?: return
-        val root = session.value.activeCwd ?: defaultGuestWorkspace(context)
-        controllerScope.launch {
-            runCatching { client.workspace.fuzzyFileSearch(query, listOf(root)) }
-                .onSuccess { results -> _ui.value = _ui.value.copy(fileSuggestions = results.take(18)) }
-        }
-    }
-
-    fun loadSkillsForComposer(context: Context) {
-        val client = CodexAppServerHost.shared.client ?: return
-        val root = session.value.activeCwd ?: defaultGuestWorkspace(context)
-        controllerScope.launch {
-            runCatching { client.ecosystem.skillsList(listOf(root)) }
-                .onSuccess { skills -> _ui.value = _ui.value.copy(availableSkills = skills.filter { it.enabled }) }
-        }
-    }
-
-    private fun defaultGuestWorkspace(context: Context): String {
+    internal fun defaultGuestWorkspace(context: Context): String {
         val app = context.applicationContext
         val paths = RuntimePaths(
             filesDir = app.filesDir,

@@ -18,17 +18,16 @@ import kotlinx.serialization.json.put
 import java.util.UUID
 
 /**
- * Extended domain RPC facades verified against upstream `openai/codex` `rust-v0.177.4`:
+ * Extended domain RPC facades verified 1:1 against upstream `openai/codex` `rust-v0.177.4`:
  * - Queue & Steer (`thread/queue/...`)
  * - Composer Ghost Predictions (`thread/prediction/request`)
  * - Long-Running Goals (`thread/goal/...`)
  * - Optimistic-Lock ReadState (`thread/readState/update`)
- * - Paginated Turns & Deferred Images (`thread/turns/list`, `thread/images/read`)
- * - Live Streaming Search (`thread/search`, `thread/search/stream`, `thread/search/stream/cancel`)
+ * - Paginated Turns (`thread/turns/list`)
+ * - Live Streaming Search (`thread/search`, `thread/search/stream`, `thread/search/cancel`, `thread/search/stream/cancel`)
  * - Background Terminals (`thread/backgroundTerminals/...`)
  * - Projects & Thread Sections (`project/...`, `threadSection/...`, `thread/section/move`)
- * - Native FS & Ripgrep Sessions (`fs/...`, `fuzzyFileSearch/session...`)
- * - Remote Control Pairing, Hooks, Plugin Search/Install, External Agent Config, Voice Settings
+ * - Remote Control Pairing/Status/Clients, Hooks, Plugin Search/Install, External Agent Config, Voice Settings, Feedback, Diagnostics, User Verification
  */
 class ThreadWorkflowClient(private val rpc: CodexRpcClient) {
 
@@ -58,6 +57,23 @@ class ThreadWorkflowClient(private val rpc: CodexRpcClient) {
         },
     )
 
+    suspend fun queueUpdate(
+        threadId: String,
+        queuedSubmissionId: String,
+        input: List<UserInput>,
+    ): QueuedSubmission? {
+        val raw = rpc.requestRaw(
+            method = CodexMethods.THREAD_QUEUE_UPDATE,
+            params = buildJsonObject {
+                put("threadId", threadId)
+                put("queuedSubmissionId", queuedSubmissionId)
+                put("input", CodexWireCodec.json.encodeToJsonElement(ListSerializer(UserInput.serializer()), input))
+            },
+        )
+        val elem = raw.jsonObject["queuedSubmission"] ?: return null
+        return runCatching { CodexWireCodec.json.decodeFromJsonElement(QueuedSubmission.serializer(), elem) }.getOrNull()
+    }
+
     suspend fun queueDelete(threadId: String, queuedSubmissionId: String) {
         rpc.requestRaw(
             method = CodexMethods.THREAD_QUEUE_DELETE,
@@ -78,10 +94,13 @@ class ThreadWorkflowClient(private val rpc: CodexRpcClient) {
         )
     }
 
-    suspend fun queueStart(threadId: String): JsonElement =
+    suspend fun queueStart(threadId: String, queuedSubmissionId: String? = null): JsonElement =
         rpc.requestRaw(
             method = CodexMethods.THREAD_QUEUE_START,
-            params = buildJsonObject { put("threadId", threadId) },
+            params = buildJsonObject {
+                put("threadId", threadId)
+                if (queuedSubmissionId != null) put("queuedSubmissionId", queuedSubmissionId)
+            },
         )
 
     // --- Composer Predictions ---
@@ -111,6 +130,7 @@ class ThreadWorkflowClient(private val rpc: CodexRpcClient) {
         threadId: String,
         objective: String? = null,
         status: ThreadGoalStatus? = null,
+        tokenBudget: Long? = null,
         origin: ThreadGoalMutationOrigin = ThreadGoalMutationOrigin.User,
     ): ThreadGoal? {
         val raw = rpc.requestRaw(
@@ -122,6 +142,7 @@ class ThreadWorkflowClient(private val rpc: CodexRpcClient) {
                 if (status != null) {
                     put("status", CodexWireCodec.json.encodeToJsonElement(ThreadGoalStatus.serializer(), status))
                 }
+                if (tokenBudget != null) put("tokenBudget", tokenBudget)
             },
         )
         val goalElem = raw.jsonObject["goal"] ?: return null
@@ -159,67 +180,119 @@ class ThreadWorkflowClient(private val rpc: CodexRpcClient) {
         return runCatching { CodexWireCodec.json.decodeFromJsonElement(ThreadReadState.serializer(), rs) }.getOrNull()
     }
 
-    // --- Paginated Turns & Deferred Images ---
+    // --- Paginated Turns (`thread/turns/list`) ---
     suspend fun turnsList(
         threadId: String,
-        deferImages: Boolean = true,
         cursor: String? = null,
-        limit: Int? = null,
-    ): JsonObject = rpc.requestRaw(
-        method = CodexMethods.THREAD_TURNS_LIST,
-        params = buildJsonObject {
-            put("threadId", threadId)
-            put("deferImages", deferImages)
-            if (cursor != null) put("cursor", cursor)
-            if (limit != null) put("limit", limit)
-        },
-    ).jsonObject
-
-    suspend fun readDeferredImage(
-        threadId: String,
-        turnId: String,
-        itemId: String,
-        index: Int = 0,
-        sourceKey: String? = null,
-    ): JsonObject = rpc.requestRaw(
-        method = CodexMethods.THREAD_IMAGES_READ,
-        params = buildJsonObject {
-            put("threadId", threadId)
-            put("turnId", turnId)
-            put("itemId", itemId)
-            put("index", index)
-            if (sourceKey != null) put("sourceKey", sourceKey)
-        },
-    ).jsonObject
-
-    // --- Thread Search (Direct & Streaming) ---
-    suspend fun searchThreads(
-        query: String,
-        limit: Int = 30,
-        cursor: String? = null,
-    ): List<ThreadRecord> {
+        limit: Int? = 20,
+        sortDirection: String = "desc",
+        itemsView: String = "full",
+    ): ThreadTurnsPage {
         val raw = rpc.requestRaw(
-            method = CodexMethods.THREAD_SEARCH,
+            method = CodexMethods.THREAD_TURNS_LIST,
             params = buildJsonObject {
-                put("query", query)
-                put("limit", limit)
+                put("threadId", threadId)
                 if (cursor != null) put("cursor", cursor)
+                if (limit != null) put("limit", limit)
+                put("sortDirection", sortDirection)
+                put("itemsView", itemsView)
             },
-        )
-        val arr = raw.jsonObject["data"] as? JsonArray
-            ?: raw.jsonObject["results"] as? JsonArray
-            ?: return emptyList()
-        return arr.mapNotNull { elem ->
-            val threadElem = (elem as? JsonObject)?.get("thread") ?: elem
-            runCatching { CodexWireCodec.json.decodeFromJsonElement(ThreadRecord.serializer(), threadElem) }.getOrNull()
+        ).jsonObject
+        val arr = raw["data"] as? JsonArray ?: JsonArray(emptyList())
+        val turns = arr.mapNotNull { el ->
+            runCatching { CodexWireCodec.json.decodeFromJsonElement(TurnRecord.serializer(), el) }.getOrNull()
         }
+        return ThreadTurnsPage(
+            turns = turns,
+            nextCursor = raw["nextCursor"]?.jsonPrimitive?.contentOrNull,
+            backwardsCursor = raw["backwardsCursor"]?.jsonPrimitive?.contentOrNull,
+        )
     }
 
-    suspend fun cancelStreamSearch(searchId: String) {
+    // --- Thread Search (Direct & Streaming; exact upstream `searchTerm` & `requestId`) ---
+    suspend fun searchThreads(
+        searchTerm: String,
+        limit: Int = 30,
+        cursor: String? = null,
+        archived: Boolean? = null,
+    ): List<ThreadRecord> = searchThreadsWithSnippets(
+        searchTerm = searchTerm,
+        limit = limit,
+        cursor = cursor,
+        archived = archived,
+    ).map { it.thread }
+
+    suspend fun searchThreadsWithSnippets(
+        searchTerm: String,
+        limit: Int = 30,
+        cursor: String? = null,
+        archived: Boolean? = null,
+        requestId: RequestId? = null,
+    ): List<ThreadSearchHit> {
+        val raw = rpc.requestRawWithId(
+            id = requestId,
+            method = CodexMethods.THREAD_SEARCH,
+            params = buildJsonObject {
+                put("searchTerm", searchTerm)
+                put("limit", limit)
+                if (cursor != null) put("cursor", cursor)
+                if (archived != null) put("archived", archived)
+            },
+        )
+        return decodeThreadSearchHits(raw.jsonObject)
+    }
+
+    suspend fun searchThreadsStream(
+        searchTerm: String,
+        requestId: RequestId,
+        limit: Int = 30,
+        cursor: String? = null,
+        archived: Boolean? = null,
+    ): List<ThreadSearchHit> {
+        val raw = rpc.requestRawWithId(
+            id = requestId,
+            method = CodexMethods.THREAD_SEARCH_STREAM,
+            params = buildJsonObject {
+                put("searchTerm", searchTerm)
+                put("limit", limit)
+                if (cursor != null) put("cursor", cursor)
+                if (archived != null) put("archived", archived)
+            },
+        )
+        return decodeThreadSearchHits(raw.jsonObject)
+    }
+
+    suspend fun cancelSearch(requestId: RequestId) {
+        rpc.requestRaw(
+            method = CodexMethods.THREAD_SEARCH_CANCEL,
+            params = buildJsonObject {
+                put("requestId", CodexWireCodec.json.encodeToJsonElement(RequestId.serializer(), requestId))
+            },
+        )
+    }
+
+    suspend fun cancelStreamSearch(requestId: RequestId) {
         rpc.requestRaw(
             method = CodexMethods.THREAD_SEARCH_STREAM_CANCEL,
-            params = buildJsonObject { put("searchId", searchId) },
+            params = buildJsonObject {
+                put("requestId", CodexWireCodec.json.encodeToJsonElement(RequestId.serializer(), requestId))
+            },
         )
+    }
+
+    private fun decodeThreadSearchHits(obj: JsonObject): List<ThreadSearchHit> {
+        val arr = obj["data"] as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { elem ->
+            val o = elem as? JsonObject ?: return@mapNotNull null
+            val threadElem = o["thread"] ?: o
+            val thread = runCatching {
+                CodexWireCodec.json.decodeFromJsonElement(ThreadRecord.serializer(), threadElem)
+            }.getOrNull() ?: return@mapNotNull null
+            ThreadSearchHit(
+                thread = thread,
+                snippet = o["snippet"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            )
+        }
     }
 
     // --- Background Terminals & Guardian Override & Settings ---
@@ -266,10 +339,13 @@ class ThreadWorkflowClient(private val rpc: CodexRpcClient) {
 }
 
 class ProjectsClient(private val rpc: CodexRpcClient) {
-    suspend fun list(limit: Int = 100): List<ProjectRecord> {
+    suspend fun list(limit: Int = 100, sortKey: String? = null): List<ProjectRecord> {
         val raw = rpc.requestRaw(
             method = CodexMethods.PROJECT_LIST,
-            params = buildJsonObject { put("limit", limit) },
+            params = buildJsonObject {
+                put("limit", limit)
+                if (sortKey != null) put("sortKey", sortKey)
+            },
         )
         val arr = raw.jsonObject["data"] as? JsonArray ?: return emptyList()
         return arr.mapNotNull { elem ->
@@ -277,9 +353,16 @@ class ProjectsClient(private val rpc: CodexRpcClient) {
         }
     }
 
+    suspend fun read(projectId: String): ProjectRecord? {
+        val raw = rpc.requestRaw(CodexMethods.PROJECT_READ, buildJsonObject { put("projectId", projectId) })
+        val elem = raw.jsonObject["project"] ?: raw
+        return runCatching { CodexWireCodec.json.decodeFromJsonElement(ProjectRecord.serializer(), elem) }.getOrNull()
+    }
+
     suspend fun create(
         name: String,
         roots: List<ProjectRoot>,
+        metadata: Map<String, String>? = null,
         idempotencyKey: String = UUID.randomUUID().toString(),
     ): ProjectRecord? {
         val raw = rpc.requestRaw(
@@ -287,6 +370,28 @@ class ProjectsClient(private val rpc: CodexRpcClient) {
             params = buildJsonObject {
                 put("name", name)
                 put("roots", CodexWireCodec.json.encodeToJsonElement(ListSerializer(ProjectRoot.serializer()), roots))
+                if (metadata != null) {
+                    put("metadata", buildJsonObject { metadata.forEach { (k, v) -> put(k, v) } })
+                }
+                put("idempotencyKey", idempotencyKey)
+            },
+        )
+        val projElem = raw.jsonObject["project"] ?: raw
+        return runCatching { CodexWireCodec.json.decodeFromJsonElement(ProjectRecord.serializer(), projElem) }.getOrNull()
+    }
+
+    suspend fun importProject(
+        name: String,
+        roots: List<ProjectRoot>,
+        threads: List<String>? = null,
+        idempotencyKey: String = UUID.randomUUID().toString(),
+    ): ProjectRecord? {
+        val raw = rpc.requestRaw(
+            method = CodexMethods.PROJECT_IMPORT,
+            params = buildJsonObject {
+                put("name", name)
+                put("roots", CodexWireCodec.json.encodeToJsonElement(ListSerializer(ProjectRoot.serializer()), roots))
+                if (threads != null) put("threads", buildJsonArray { threads.forEach { add(JsonPrimitive(it)) } })
                 put("idempotencyKey", idempotencyKey)
             },
         )
@@ -298,6 +403,7 @@ class ProjectsClient(private val rpc: CodexRpcClient) {
         projectId: String,
         name: String? = null,
         roots: List<ProjectRoot>? = null,
+        metadata: Map<String, String>? = null,
     ): ProjectRecord? {
         val raw = rpc.requestRaw(
             method = CodexMethods.PROJECT_UPDATE,
@@ -307,10 +413,23 @@ class ProjectsClient(private val rpc: CodexRpcClient) {
                 if (roots != null) {
                     put("roots", CodexWireCodec.json.encodeToJsonElement(ListSerializer(ProjectRoot.serializer()), roots))
                 }
+                if (metadata != null) {
+                    put("metadata", buildJsonObject { metadata.forEach { (k, v) -> put(k, v) } })
+                }
             },
         )
         val projElem = raw.jsonObject["project"] ?: raw
         return runCatching { CodexWireCodec.json.decodeFromJsonElement(ProjectRecord.serializer(), projElem) }.getOrNull()
+    }
+
+    suspend fun move(projectId: String, beforeProjectId: String? = null) {
+        rpc.requestRaw(
+            method = CodexMethods.PROJECT_MOVE,
+            params = buildJsonObject {
+                put("projectId", projectId)
+                if (beforeProjectId != null) put("beforeProjectId", beforeProjectId) else put("beforeProjectId", JsonNull)
+            },
+        )
     }
 
     suspend fun delete(projectId: String) {
@@ -331,21 +450,57 @@ class ProjectsClient(private val rpc: CodexRpcClient) {
         }
     }
 
-    suspend fun createSection(name: String): ThreadSectionRecord? {
+    suspend fun createSection(name: String, appearance: ThreadSectionAppearance? = null): ThreadSectionRecord? {
         val raw = rpc.requestRaw(
             method = CodexMethods.THREAD_SECTION_CREATE,
-            params = buildJsonObject { put("name", name) },
+            params = buildJsonObject {
+                put("name", name)
+                if (appearance != null) {
+                    put("appearance", CodexWireCodec.json.encodeToJsonElement(ThreadSectionAppearance.serializer(), appearance))
+                }
+            },
         )
         val sec = raw.jsonObject["section"] ?: raw
         return runCatching { CodexWireCodec.json.decodeFromJsonElement(ThreadSectionRecord.serializer(), sec) }.getOrNull()
     }
 
-    suspend fun moveThreadToSection(threadId: String, sectionId: String?) {
+    suspend fun updateSection(
+        sectionId: String,
+        name: String,
+        appearance: ThreadSectionAppearance? = null,
+    ): ThreadSectionRecord? {
+        val raw = rpc.requestRaw(
+            method = CodexMethods.THREAD_SECTION_UPDATE,
+            params = buildJsonObject {
+                put("sectionId", sectionId)
+                put("name", name)
+                if (appearance != null) {
+                    put("appearance", CodexWireCodec.json.encodeToJsonElement(ThreadSectionAppearance.serializer(), appearance))
+                }
+            },
+        )
+        val sec = raw.jsonObject["section"] ?: raw
+        return runCatching { CodexWireCodec.json.decodeFromJsonElement(ThreadSectionRecord.serializer(), sec) }.getOrNull()
+    }
+
+    suspend fun deleteSection(sectionId: String) {
+        rpc.requestRaw(
+            method = CodexMethods.THREAD_SECTION_DELETE,
+            params = buildJsonObject { put("sectionId", sectionId) },
+        )
+    }
+
+    suspend fun moveThreadToSection(
+        threadId: String,
+        sectionId: String?,
+        beforeThreadId: String? = null,
+    ) {
         rpc.requestRaw(
             method = CodexMethods.THREAD_SECTION_MOVE,
             params = buildJsonObject {
                 put("threadId", threadId)
                 if (sectionId != null) put("sectionId", sectionId) else put("sectionId", JsonNull)
+                if (beforeThreadId != null) put("beforeThreadId", beforeThreadId)
             },
         )
     }
@@ -363,6 +518,10 @@ class RemoteAndSystemClient(private val rpc: CodexRpcClient) {
         }
     }
 
+    /**
+     * Parses upstream `HooksListResponse`:
+     * `{ data: [{ cwd, hooks: [{ key, eventName, handlerType, command?, server?, tool?, matcher, sourcePath, source, enabled, isManaged, trustStatus }] }] }`.
+     */
     suspend fun hooksList(cwds: List<String> = emptyList(), threadId: String? = null): List<HookSummary> {
         val raw = rpc.requestRaw(
             method = CodexMethods.HOOKS_LIST,
@@ -374,36 +533,90 @@ class RemoteAndSystemClient(private val rpc: CodexRpcClient) {
                 }
             },
         )
-        val arr = raw.jsonObject["data"] as? JsonArray
-            ?: raw.jsonObject["hooks"] as? JsonArray
-            ?: return emptyList()
-        return arr.mapNotNull { elem ->
-            runCatching { CodexWireCodec.json.decodeFromJsonElement(HookSummary.serializer(), elem) }.getOrNull()
+        val dataArr = raw.jsonObject["data"] as? JsonArray ?: return emptyList()
+        val result = mutableListOf<HookSummary>()
+        for (entryElem in dataArr) {
+            val entryObj = entryElem as? JsonObject ?: continue
+            val entryCwd = entryObj["cwd"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val nestedHooks = entryObj["hooks"] as? JsonArray
+            if (nestedHooks != null) {
+                for (hElem in nestedHooks) {
+                    val hObj = hElem as? JsonObject ?: continue
+                    val handlerType = hObj["handlerType"]?.jsonPrimitive?.contentOrNull ?: "command"
+                    val cmd = hObj["command"]?.jsonPrimitive?.contentOrNull
+                        ?: listOfNotNull(
+                            hObj["server"]?.jsonPrimitive?.contentOrNull,
+                            hObj["tool"]?.jsonPrimitive?.contentOrNull,
+                        ).joinToString("/")
+                    val key = hObj["key"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    result.add(
+                        HookSummary(
+                            key = key,
+                            name = key.ifBlank { hObj["name"]?.jsonPrimitive?.contentOrNull.orEmpty() },
+                            event = hObj["eventName"]?.jsonPrimitive?.contentOrNull
+                                ?: hObj["event"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            handlerType = handlerType,
+                            command = cmd,
+                            matcher = hObj["matcher"]?.jsonPrimitive?.contentOrNull,
+                            source = hObj["source"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            sourcePath = hObj["sourcePath"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            cwd = entryCwd,
+                            enabled = hObj["enabled"]?.jsonPrimitive?.booleanOrNull ?: true,
+                            isManaged = hObj["isManaged"]?.jsonPrimitive?.booleanOrNull ?: false,
+                            trustStatus = hObj["trustStatus"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        ),
+                    )
+                }
+            } else {
+                // Legacy flat fallback
+                runCatching { CodexWireCodec.json.decodeFromJsonElement(HookSummary.serializer(), entryObj) }
+                    .onSuccess { result.add(it) }
+            }
         }
+        return result
     }
 
-    suspend fun pluginSearch(searchTerm: String, limit: Int = 30): List<PluginSummary> {
+    /**
+     * Parses upstream `PluginSearchResponse`:
+     * `{ data: [{ plugin: PluginSummary, marketplaceName, marketplacePath }] }`.
+     */
+    suspend fun pluginSearch(searchTerm: String, limit: Int = 30, scope: String? = null): List<PluginSummary> {
         val raw = rpc.requestRaw(
             method = CodexMethods.PLUGIN_SEARCH,
             params = buildJsonObject {
                 put("searchTerm", searchTerm)
                 put("limit", limit)
+                if (scope != null) put("scope", scope)
             },
         )
         val arr = raw.jsonObject["data"] as? JsonArray ?: return emptyList()
         return arr.mapNotNull { elem ->
-            runCatching { CodexWireCodec.json.decodeFromJsonElement(PluginSummary.serializer(), elem) }.getOrNull()
+            val o = elem as? JsonObject ?: return@mapNotNull null
+            val nested = o["plugin"] as? JsonObject
+            if (nested != null) {
+                parsePluginSummary(
+                    obj = nested,
+                    marketplaceName = o["marketplaceName"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    marketplacePath = o["marketplacePath"]?.jsonPrimitive?.contentOrNull,
+                )
+            } else {
+                parsePluginSummary(o, "", null)
+            }
         }
     }
 
-    suspend fun pluginInstall(pluginName: String, remoteMarketplaceName: String? = null): JsonElement =
-        rpc.requestRaw(
-            method = CodexMethods.PLUGIN_INSTALL,
-            params = buildJsonObject {
-                put("pluginName", pluginName)
-                if (remoteMarketplaceName != null) put("remoteMarketplaceName", remoteMarketplaceName)
-            },
-        )
+    suspend fun pluginInstall(
+        pluginName: String,
+        marketplacePath: String? = null,
+        remoteMarketplaceName: String? = null,
+    ): JsonElement = rpc.requestRaw(
+        method = CodexMethods.PLUGIN_INSTALL,
+        params = buildJsonObject {
+            put("pluginName", pluginName)
+            if (marketplacePath != null) put("marketplacePath", marketplacePath)
+            if (remoteMarketplaceName != null) put("remoteMarketplaceName", remoteMarketplaceName)
+        },
+    )
 
     suspend fun pluginUninstall(pluginId: String): JsonElement =
         rpc.requestRaw(
@@ -411,11 +624,21 @@ class RemoteAndSystemClient(private val rpc: CodexRpcClient) {
             params = buildJsonObject { put("pluginId", pluginId) },
         )
 
-    suspend fun remoteControlEnable(): JsonElement =
-        rpc.requestRaw(CodexMethods.REMOTE_CONTROL_ENABLE, JsonObject(emptyMap()))
+    suspend fun remoteControlEnable(ephemeral: Boolean = false): RemoteControlStatus {
+        val raw = rpc.requestRaw(
+            method = CodexMethods.REMOTE_CONTROL_ENABLE,
+            params = if (ephemeral) buildJsonObject { put("ephemeral", true) } else JsonObject(emptyMap()),
+        )
+        return CodexWireCodec.json.decodeFromJsonElement(RemoteControlStatus.serializer(), raw)
+    }
 
-    suspend fun remoteControlDisable(): JsonElement =
-        rpc.requestRaw(CodexMethods.REMOTE_CONTROL_DISABLE, JsonObject(emptyMap()))
+    suspend fun remoteControlDisable(ephemeral: Boolean = false): RemoteControlStatus {
+        val raw = rpc.requestRaw(
+            method = CodexMethods.REMOTE_CONTROL_DISABLE,
+            params = if (ephemeral) buildJsonObject { put("ephemeral", true) } else JsonObject(emptyMap()),
+        )
+        return CodexWireCodec.json.decodeFromJsonElement(RemoteControlStatus.serializer(), raw)
+    }
 
     suspend fun remoteControlPairingStart(manualCode: Boolean = true): RemotePairingInfo {
         val raw = rpc.requestRaw(
@@ -424,22 +647,53 @@ class RemoteAndSystemClient(private val rpc: CodexRpcClient) {
         )
         val obj = raw.jsonObject
         return RemotePairingInfo(
-            pairingCode = obj["pairingCode"]?.jsonPrimitive?.contentOrNull
-                ?: obj["code"]?.jsonPrimitive?.contentOrNull,
-            pairingUrl = obj["pairingUrl"]?.jsonPrimitive?.contentOrNull
-                ?: obj["url"]?.jsonPrimitive?.contentOrNull,
+            pairingCode = obj["pairingCode"]?.jsonPrimitive?.contentOrNull,
+            manualPairingCode = obj["manualPairingCode"]?.jsonPrimitive?.contentOrNull,
+            environmentId = obj["environmentId"]?.jsonPrimitive?.contentOrNull,
+            pairingUrl = obj["pairingUrl"]?.jsonPrimitive?.contentOrNull,
             expiresAt = obj["expiresAt"]?.jsonPrimitive?.longOrNull,
             status = obj["status"]?.jsonPrimitive?.contentOrNull.orEmpty(),
         )
     }
 
-    suspend fun remoteControlClientsList(): List<RemoteClientInfo> {
-        val raw = rpc.requestRaw(CodexMethods.REMOTE_CONTROL_CLIENT_LIST, JsonObject(emptyMap()))
-        val arr = raw.jsonObject["data"] as? JsonArray
-            ?: raw.jsonObject["clients"] as? JsonArray
-            ?: return emptyList()
+    suspend fun remoteControlPairingStatus(
+        pairingCode: String? = null,
+        manualPairingCode: String? = null,
+    ): Boolean {
+        val raw = rpc.requestRaw(
+            method = CodexMethods.REMOTE_CONTROL_PAIRING_STATUS,
+            params = buildJsonObject {
+                if (pairingCode != null) put("pairingCode", pairingCode)
+                if (manualPairingCode != null) put("manualPairingCode", manualPairingCode)
+            },
+        )
+        return raw.jsonObject["claimed"]?.jsonPrimitive?.booleanOrNull ?: false
+    }
+
+    /**
+     * Upstream `RemoteControlClientsListParams` requires `environmentId`.
+     * When omitted, automatically resolves it from `remoteControl/status/read`.
+     */
+    suspend fun remoteControlClientsList(environmentId: String? = null, limit: Int? = 50): List<RemoteClientInfo> {
+        val envId = environmentId?.takeIf { it.isNotBlank() } ?: run {
+            val statusRaw = runCatching {
+                rpc.requestRaw(CodexMethods.REMOTE_CONTROL_STATUS_READ, JsonObject(emptyMap()))
+            }.getOrNull()
+            statusRaw?.jsonObject?.get("environmentId")?.jsonPrimitive?.contentOrNull
+        } ?: return emptyList()
+        val raw = rpc.requestRaw(
+            method = CodexMethods.REMOTE_CONTROL_CLIENT_LIST,
+            params = buildJsonObject {
+                put("environmentId", envId)
+                if (limit != null) put("limit", limit)
+            },
+        )
+        val arr = raw.jsonObject["data"] as? JsonArray ?: return emptyList()
         return arr.mapNotNull { elem ->
-            runCatching { CodexWireCodec.json.decodeFromJsonElement(RemoteClientInfo.serializer(), elem) }.getOrNull()
+            runCatching {
+                CodexWireCodec.json.decodeFromJsonElement(RemoteClientInfo.serializer(), elem)
+                    .copy(environmentId = envId)
+            }.getOrNull()
         }
     }
 
@@ -453,32 +707,200 @@ class RemoteAndSystemClient(private val rpc: CodexRpcClient) {
         )
     }
 
-    suspend fun detectExternalAgentConfigs(): List<ExternalAgentConfigItem> {
-        val raw = rpc.requestRaw(CodexMethods.EXTERNAL_AGENT_CONFIG_DETECT, JsonObject(emptyMap()))
-        val arr = raw.jsonObject["items"] as? JsonArray
-            ?: raw.jsonObject["data"] as? JsonArray
-            ?: return emptyList()
+    suspend fun detectExternalAgentConfigs(
+        includeHome: Boolean = true,
+        cwds: List<String>? = null,
+        migrationSource: String? = null,
+    ): List<ExternalAgentConfigItem> {
+        val raw = rpc.requestRaw(
+            method = CodexMethods.EXTERNAL_AGENT_CONFIG_DETECT,
+            params = buildJsonObject {
+                put("includeHome", includeHome)
+                if (!cwds.isNullOrEmpty()) {
+                    put("cwds", buildJsonArray { cwds.forEach { add(JsonPrimitive(it)) } })
+                }
+                if (migrationSource != null) put("migrationSource", migrationSource)
+            },
+        )
+        val arr = raw.jsonObject["items"] as? JsonArray ?: return emptyList()
         return arr.mapNotNull { elem ->
-            runCatching { CodexWireCodec.json.decodeFromJsonElement(ExternalAgentConfigItem.serializer(), elem) }.getOrNull()
+            val o = elem as? JsonObject ?: return@mapNotNull null
+            runCatching {
+                CodexWireCodec.json.decodeFromJsonElement(ExternalAgentConfigItem.serializer(), o)
+                    .copy(rawJson = o)
+            }.getOrNull()
         }
     }
 
-    suspend fun readVoiceSettings(): VoiceSettings {
-        val raw = rpc.requestRaw(CodexMethods.ACCOUNT_VOICE_SETTINGS_READ, JsonObject(emptyMap()))
+    suspend fun importExternalAgentConfigs(
+        items: List<ExternalAgentConfigItem>,
+        source: String = "codex-android",
+        migrationSource: String? = null,
+    ): String {
+        val raw = rpc.requestRaw(
+            method = CodexMethods.EXTERNAL_AGENT_CONFIG_IMPORT,
+            params = buildJsonObject {
+                put(
+                    "migrationItems",
+                    buildJsonArray {
+                        items.forEach { item ->
+                            if (item.rawJson.isNotEmpty()) {
+                                add(item.rawJson)
+                            } else {
+                                add(
+                                    buildJsonObject {
+                                        put("itemType", item.itemType)
+                                        put("description", item.description)
+                                        if (item.cwd != null) put("cwd", item.cwd)
+                                        if (item.details != null) put("details", item.details)
+                                    },
+                                )
+                            }
+                        }
+                    },
+                )
+                put("source", source)
+                if (migrationSource != null) put("migrationSource", migrationSource)
+            },
+        )
+        return raw.jsonObject["importId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    }
+
+    suspend fun readExternalAgentImportHistories(): List<ExternalAgentImportHistory> {
+        val raw = rpc.requestRaw(CodexMethods.EXTERNAL_AGENT_CONFIG_READ_HISTORIES, JsonObject(emptyMap()))
+        val arr = raw.jsonObject["data"] as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { elem ->
+            val o = elem as? JsonObject ?: return@mapNotNull null
+            ExternalAgentImportHistory(
+                importId = o["importId"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                providerId = o["providerId"]?.jsonPrimitive?.contentOrNull,
+                completedAtMs = o["completedAtMs"]?.jsonPrimitive?.longOrNull ?: 0L,
+                successCount = (o["successes"] as? JsonArray)?.size ?: 0,
+                failureCount = (o["failures"] as? JsonArray)?.size ?: 0,
+            )
+        }
+    }
+
+    /**
+     * Exact upstream `AccountVoiceSettingsReadResponse`: `{ selected, voices: [{ voice, name, description, accent, previewUrl }] }`.
+     */
+    suspend fun readVoiceSettings(spokenLanguage: String? = null): VoiceSettings {
+        val raw = rpc.requestRaw(
+            method = CodexMethods.ACCOUNT_VOICE_SETTINGS_READ,
+            params = if (spokenLanguage != null) buildJsonObject { put("spokenLanguage", spokenLanguage) } else JsonObject(emptyMap()),
+        )
         val obj = raw.jsonObject
+        val selected = obj["selected"]?.jsonPrimitive?.contentOrNull
+            ?: obj["voice"]?.jsonPrimitive?.contentOrNull
+            ?: ""
+        val voices = (obj["voices"] as? JsonArray)?.mapNotNull { el ->
+            runCatching { CodexWireCodec.json.decodeFromJsonElement(AccountVoiceOption.serializer(), el) }.getOrNull()
+        }.orEmpty()
         return VoiceSettings(
-            enabled = obj["enabled"]?.jsonPrimitive?.booleanOrNull ?: false,
-            voice = obj["voice"]?.jsonPrimitive?.contentOrNull,
+            selected = selected,
+            voices = voices,
+            enabled = selected.isNotBlank() || (obj["enabled"]?.jsonPrimitive?.booleanOrNull == true),
+            voice = selected.ifBlank { null },
             raw = obj,
         )
     }
 
-    suspend fun writeVoiceSettings(enabled: Boolean, voice: String? = null) {
+    /**
+     * Exact upstream `AccountVoiceSettingsWriteParams`: `{ "voice": "<voiceId>" }`.
+     */
+    suspend fun writeVoiceSettings(voice: String) {
         rpc.requestRaw(
             method = CodexMethods.ACCOUNT_VOICE_SETTINGS_WRITE,
+            params = buildJsonObject { put("voice", voice) },
+        )
+    }
+
+    suspend fun diagnosticsTyped(): ServerDiagnosticsInfo {
+        val raw = rpc.requestRaw(CodexMethods.SERVER_DIAGNOSTICS, JsonObject(emptyMap())).jsonObject
+        val proc = raw["process"] as? JsonObject
+        val gauges = (raw["gauges"] as? JsonArray)?.mapNotNull { el ->
+            runCatching { CodexWireCodec.json.decodeFromJsonElement(ServerDiagnosticsGauge.serializer(), el) }.getOrNull()
+        }.orEmpty()
+        return ServerDiagnosticsInfo(
+            pid = proc?.get("id")?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0,
+            residentMemoryBytes = proc?.get("residentMemoryBytes")?.jsonPrimitive?.longOrNull,
+            physicalFootprintBytes = proc?.get("physicalFootprintBytes")?.jsonPrimitive?.longOrNull,
+            gauges = gauges,
+        )
+    }
+
+    suspend fun feedbackUpload(
+        classification: String,
+        reason: String? = null,
+        threadId: String? = null,
+        includeLogs: Boolean = false,
+        tags: Map<String, String>? = null,
+    ): FeedbackUploadResponse {
+        val raw = rpc.requestRaw(
+            method = CodexMethods.FEEDBACK_UPLOAD,
             params = buildJsonObject {
-                put("enabled", enabled)
-                if (voice != null) put("voice", voice)
+                put("classification", classification)
+                if (reason != null) put("reason", reason)
+                if (threadId != null) put("threadId", threadId)
+                put("includeLogs", includeLogs)
+                if (!tags.isNullOrEmpty()) {
+                    put("tags", buildJsonObject { tags.forEach { (k, v) -> put(k, v) } })
+                }
+            },
+        )
+        return CodexWireCodec.json.decodeFromJsonElement(FeedbackUploadResponse.serializer(), raw)
+    }
+
+    suspend fun feedbackSave(
+        classification: String,
+        savePath: String,
+        reason: String? = null,
+        threadId: String? = null,
+        includeLogs: Boolean = false,
+    ): FeedbackSaveResponse {
+        val raw = rpc.requestRaw(
+            method = CodexMethods.FEEDBACK_SAVE,
+            params = buildJsonObject {
+                put("classification", classification)
+                put("savePath", savePath)
+                if (reason != null) put("reason", reason)
+                if (threadId != null) put("threadId", threadId)
+                put("includeLogs", includeLogs)
+            },
+        )
+        return CodexWireCodec.json.decodeFromJsonElement(FeedbackSaveResponse.serializer(), raw)
+    }
+
+    suspend fun userVerificationStatus(): JsonObject =
+        rpc.requestRaw(CodexMethods.USER_VERIFICATION_STATUS, JsonObject(emptyMap())).jsonObject
+
+    suspend fun userVerificationEnroll(): JsonObject =
+        rpc.requestRaw(CodexMethods.USER_VERIFICATION_ENROLL, JsonObject(emptyMap())).jsonObject
+
+    suspend fun userVerificationDelete() {
+        rpc.requestRaw(CodexMethods.USER_VERIFICATION_DELETE, JsonObject(emptyMap()))
+    }
+
+    suspend fun userVerificationVerify(
+        challenge: String,
+        title: String,
+        description: String,
+        requestId: RequestId? = null,
+    ): JsonObject = rpc.requestRawWithId(
+        id = requestId,
+        method = CodexMethods.USER_VERIFICATION_VERIFY,
+        params = buildJsonObject {
+            put("challenge", challenge)
+            put("title", title)
+            put("description", description)
+        },
+    ).jsonObject
+
+    suspend fun userVerificationCancel(requestId: RequestId) {
+        rpc.requestRaw(
+            method = CodexMethods.USER_VERIFICATION_CANCEL,
+            params = buildJsonObject {
+                put("requestId", CodexWireCodec.json.encodeToJsonElement(RequestId.serializer(), requestId))
             },
         )
     }

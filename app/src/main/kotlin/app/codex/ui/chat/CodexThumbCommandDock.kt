@@ -6,7 +6,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,16 +30,13 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -55,8 +51,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -71,18 +65,19 @@ import app.codex.protocol.AskForApproval
 import app.codex.protocol.CodexSessionState
 import app.codex.protocol.QueuedSubmission
 import app.codex.protocol.ReasoningEffort
-import app.codex.protocol.ServiceTier
 import app.codex.protocol.ThreadGoalStatus
 import app.codex.ui.effects.CodexHaptics
 import app.codex.ui.effects.CodexVisualCapabilities
 import app.codex.ui.effects.CodexWavyProgressBar
 import app.codex.ui.effects.codexGlassSurface
 import app.codex.ui.effects.codexSquircle
+import app.codex.ui.models.CodexInsetField
 import app.codex.ui.theme.CodexRadii
 import app.codex.ui.theme.CodexTabularMonoStyle
 import app.codex.ui.theme.LocalCodexPalette
 import com.composables.icons.lucide.ArrowUp
 import com.composables.icons.lucide.AtSign
+import com.composables.icons.lucide.AudioLines
 import com.composables.icons.lucide.Check
 import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.ChevronUp
@@ -96,6 +91,7 @@ import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Mic
 import com.composables.icons.lucide.MicOff
 import com.composables.icons.lucide.Pause
+import com.composables.icons.lucide.Pencil
 import com.composables.icons.lucide.Play
 import com.composables.icons.lucide.Shield
 import com.composables.icons.lucide.ShieldCheck
@@ -106,25 +102,22 @@ import com.composables.icons.lucide.X
 import com.composables.icons.lucide.Zap
 import dev.chrisbanes.haze.HazeState
 import java.io.File
-import kotlin.math.roundToInt
 
-private val STEPPED_EFFORTS = listOf(
-    ReasoningEffort.None,
-    ReasoningEffort.Minimal,
-    ReasoningEffort.Low,
-    ReasoningEffort.Medium,
-    ReasoningEffort.High,
-    ReasoningEffort.XHigh,
-    ReasoningEffort.Max,
-    ReasoningEffort.Ultra,
-)
+private const val LONG_PASTE_THRESHOLD_CHARS = 1500
+
+private sealed interface InlineTrigger {
+    data class Slash(val prefix: String) : InlineTrigger
+    data class Mention(val tokenStart: Int, val query: String) : InlineTrigger
+    data class Skill(val tokenStart: Int, val query: String) : InlineTrigger
+}
 
 /**
  * 3-Layer Floating Liquid Glass Thumb Command Dock anchored at bottom of Deck 1:
- *  - Layer 3 (Top): Live Goal / Plan progress strip & Swipe-to-Steer Queue bar
- *  - Layer 2 (Middle): Precision capability pills (Model+Effort/∞ Console, Sandbox/Guardian, Plan, /, @, $)
- *  - Layer 1 (Bottom): Concentric 18dp Compose 1.13 TextFieldState input, Ghost Prediction accept,
- *    Live Dictation waveform, Embedded Photo Picker, and monochrome CTA Send/Stop button.
+ *  - Inline Floating Autocomplete Tray for `/commands`, `@files`, and `$skills`
+ *  - Layer 3 (Top): Live Goal / Plan progress strip & Swipe-to-Steer / Edit / Reorder Queue bar
+ *  - Layer 2 (Middle): Precision capability pills (Model+Effort/∞, Context %, Sandbox/Guardian, Plan, Realtime Voice, /, @, $)
+ *  - Layer 1 (Bottom): Concentric 18dp Compose TextFieldState input, >1500-char Paste Auto-Collapse,
+ *    Tap/Swipe-Right Ghost Prediction accept, Live Dictation waveform, Embedded Photo Picker, and CTA Send/Stop.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -139,6 +132,7 @@ fun CodexThumbCommandDock(
     onSend: () -> Unit,
     onInterrupt: () -> Unit,
     onOpenModelsScreen: () -> Unit,
+    onOpenRealtimeVoice: () -> Unit = {},
     controller: CodexChatController,
     modifier: Modifier = Modifier,
 ) {
@@ -150,6 +144,22 @@ fun CodexThumbCommandDock(
     var showMentionSheet by remember { mutableStateOf(false) }
     var showSkillSheet by remember { mutableStateOf(false) }
     var showPlanChecklist by remember { mutableStateOf(false) }
+    var editingQueueItem by remember { mutableStateOf<QueuedSubmission?>(null) }
+    var editQueueDraft by remember { mutableStateOf("") }
+
+    val slashCatalog = remember {
+        listOf(
+            "/plan" to tr("切换规划模式（先产出可执行计划）", "Toggle Plan Mode"),
+            "/goal " to tr("设定长时自主运行目标", "Set a long-running Goal"),
+            "/persistent" to tr("切换 Persistent (∞) 零 Token 休眠模式", "Toggle Persistent (∞) mode"),
+            "/review" to tr("对当前未提交更改发起代码审查", "Review uncommitted workspace changes"),
+            "/compact" to tr("压缩当前会话上下文", "Compact conversation context"),
+            "/memory" to tr("刷新当前线程记忆摘要", "Refresh thread memory summary"),
+            "/status" to tr("查看当前模型与 Token 用量状态", "Show active model & token status"),
+            "/new" to tr("开启全新线程", "Start a new thread"),
+            "!git status" to tr("直接运行终端快捷命令（!前缀）", "Run shell command directly (! prefix)"),
+        )
+    }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -171,6 +181,33 @@ fun CodexThumbCommandDock(
         }
     }
 
+    // Auto-collapse pasted text blocks > 1,500 characters into a `@Pasted text.txt` file attachment
+    val draftText = textFieldState.text.toString()
+    var lastDraftLen by remember { mutableStateOf(0) }
+    LaunchedEffect(draftText) {
+        val delta = draftText.length - lastDraftLen
+        if (delta > LONG_PASTE_THRESHOLD_CHARS && draftText.length > LONG_PASTE_THRESHOLD_CHARS) {
+            val savedPath = writePastedTextToCodexAttachment(ctx, draftText)
+            if (savedPath != null) {
+                val fileName = File(savedPath).name
+                controller.addMentionedFile(fileName, savedPath)
+                textFieldState.clearText()
+                controller.setStatus(tr("长文本已自动折叠为附件 @$fileName", "Long paste attached as @$fileName"))
+            }
+        }
+        lastDraftLen = textFieldState.text.length
+    }
+
+    // Detect live inline `/`, `@`, or `$` trigger at end of composer text
+    val inlineTrigger = remember(draftText) { detectInlineTrigger(draftText) }
+    LaunchedEffect(inlineTrigger) {
+        when (inlineTrigger) {
+            is InlineTrigger.Mention -> controller.searchFilesForMention(ctx, inlineTrigger.query)
+            is InlineTrigger.Skill -> if (ui.availableSkills.isEmpty()) controller.loadSkillsForComposer(ctx)
+            else -> Unit
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -178,6 +215,93 @@ fun CodexThumbCommandDock(
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        // --- Inline Floating `/`, `@`, `$` Autocomplete Tray ---
+        when (val trig = inlineTrigger) {
+            is InlineTrigger.Slash -> {
+                val matches = slashCatalog.filter { it.first.startsWith(trig.prefix, ignoreCase = true) }
+                if (matches.isNotEmpty()) {
+                    InlineAutocompleteCard(hazeState = hazeState, capabilities = capabilities) {
+                        matches.take(5).forEach { (cmd, desc) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(codexSquircle(CodexRadii.Button))
+                                    .clickable {
+                                        if (cmd.endsWith(" ")) {
+                                            textFieldState.setTextAndPlaceCursorAtEnd(cmd)
+                                        } else {
+                                            textFieldState.clearText()
+                                            controller.sendOrQueuePrompt(ctx, cmd)
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(cmd.trim(), style = CodexTabularMonoStyle.copy(fontSize = 12.sp), color = p.accent)
+                                Spacer(Modifier.width(10.dp))
+                                Text(desc, style = MaterialTheme.typography.bodySmall, color = p.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+            is InlineTrigger.Mention -> {
+                if (ui.fileSuggestions.isNotEmpty()) {
+                    InlineAutocompleteCard(hazeState = hazeState, capabilities = capabilities) {
+                        ui.fileSuggestions.take(5).forEach { res ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(codexSquircle(CodexRadii.Button))
+                                    .clickable {
+                                        val name = res.fileName.ifBlank { res.path.substringAfterLast('/') }
+                                        controller.addMentionedFile(name, res.path)
+                                        val stripped = draftText.substring(0, trig.tokenStart).trimEnd()
+                                        textFieldState.setTextAndPlaceCursorAtEnd(if (stripped.isEmpty()) "" else "$stripped ")
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Lucide.FileCode2, null, tint = p.accent, modifier = Modifier.size(13.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(res.path, style = CodexTabularMonoStyle.copy(fontSize = 11.5.sp), color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+            is InlineTrigger.Skill -> {
+                val hits = ui.availableSkills.filter {
+                    trig.query.isBlank() || it.name.contains(trig.query, ignoreCase = true)
+                }
+                if (hits.isNotEmpty()) {
+                    InlineAutocompleteCard(hazeState = hazeState, capabilities = capabilities) {
+                        hits.take(5).forEach { sk ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(codexSquircle(CodexRadii.Button))
+                                    .clickable {
+                                        controller.toggleSkillAttachment(sk)
+                                        val stripped = draftText.substring(0, trig.tokenStart).trimEnd()
+                                        textFieldState.setTextAndPlaceCursorAtEnd(if (stripped.isEmpty()) "" else "$stripped ")
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("$${sk.name}", style = CodexTabularMonoStyle.copy(fontSize = 12.sp), color = p.accent)
+                                if (sk.description.isNotBlank()) {
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(sk.description, style = MaterialTheme.typography.bodySmall, color = p.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            null -> Unit
+        }
+
         // --- Layer 3A: Live Goal / Plan Progress Strip (expands UPWARDS cleanly) ---
         val plan = session.plan
         val goal = session.goal
@@ -339,11 +463,24 @@ fun CodexThumbCommandDock(
             }
         }
 
-        session.queuedTurns.forEach { queued ->
+        session.queuedTurns.forEachIndexed { idx, queued ->
             QueuedSwipeChip(
                 item = queued,
+                canMoveUp = idx > 0,
                 haptics = haptics,
                 onSteer = { controller.steerQueuedItem(queued) },
+                onMoveUp = {
+                    val ids = session.queuedTurns.map { it.id }.toMutableList()
+                    if (idx > 0 && idx < ids.size) {
+                        val moved = ids.removeAt(idx)
+                        ids.add(idx - 1, moved)
+                        controller.reorderQueuedItems(ids)
+                    }
+                },
+                onEdit = {
+                    editingQueueItem = queued
+                    editQueueDraft = queued.previewText
+                },
                 onRemove = { controller.removeQueuedItem(queued.id) },
             )
         }
@@ -374,10 +511,11 @@ fun CodexThumbCommandDock(
             ) {
                 val modelLabel = session.activeModel?.substringAfterLast('/') ?: tr("模型", "Model")
                 val effortTag = if (ui.persistentMode) "∞" else effortShortLabel(ui.effort)
+                val ctxPct = session.tokenUsage?.contextUsedPercent?.toInt()?.takeIf { it > 0 }
                 DockPill(
                     icon = if (ui.persistentMode) Lucide.Infinity else Lucide.Cpu,
-                    label = "$modelLabel · $effortTag",
-                    highlighted = ui.persistentMode,
+                    label = if (ctxPct != null) "$modelLabel · $effortTag · $ctxPct%" else "$modelLabel · $effortTag",
+                    highlighted = ui.persistentMode || (ctxPct != null && ctxPct >= 80),
                     onClick = { showModelConsole = true },
                 )
 
@@ -385,9 +523,9 @@ fun CodexThumbCommandDock(
                     ui.approvalPolicy == AskForApproval.Never ->
                         Triple(Lucide.Zap, tr("全自动", "Full Auto"), true)
                     ui.approvalsReviewer == ApprovalsReviewer.AutoReview ->
-                        Triple(Lucide.ShieldCheck, tr("Guardian 审查", "Guardian"), true)
+                        Triple(Lucide.ShieldCheck, tr("Guardian", "Guardian"), true)
                     else ->
-                        Triple(Lucide.Shield, tr("按需审批", "Ask"), false)
+                        Triple(Lucide.Shield, tr("审批", "Ask"), false)
                 }
                 DockPill(
                     icon = approvalIcon,
@@ -401,7 +539,7 @@ fun CodexThumbCommandDock(
 
                 DockPill(
                     icon = Lucide.ListChecks,
-                    label = tr("Plan", "Plan"),
+                    label = "Plan",
                     highlighted = ui.planMode,
                     onClick = {
                         haptics.sliderTick(1)
@@ -409,6 +547,11 @@ fun CodexThumbCommandDock(
                     },
                 )
 
+                DockIconPill(
+                    icon = Lucide.AudioLines,
+                    highlighted = session.realtimeSession?.active == true,
+                    onClick = onOpenRealtimeVoice,
+                )
                 DockIconPill(icon = Lucide.Slash, onClick = { showSlashSheet = true })
                 DockIconPill(
                     icon = Lucide.AtSign,
@@ -456,16 +599,31 @@ fun CodexThumbCommandDock(
                 }
             }
 
-            // Ghost Prediction Chip (only when input is empty and prediction is ready)
+            // Ghost Prediction Chip (Tap OR Swipe-Right to accept)
             val prediction = session.prediction
             if (prediction != null && textFieldState.text.isEmpty() && !session.turnInFlight) {
+                var ghostDragX by remember(prediction.text) { mutableFloatStateOf(0f) }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 4.dp)
                         .clip(codexSquircle(CodexRadii.Panel))
-                        .background(p.surfaceWell)
+                        .background(if (ghostDragX > 48f) p.accentSoft else p.surfaceWell)
                         .border(0.75.dp, p.borderLight, codexSquircle(CodexRadii.Panel))
+                        .pointerInput(prediction.text) {
+                            detectHorizontalDragGestures(
+                                onDragEnd = {
+                                    if (ghostDragX > 64f) {
+                                        haptics.swipeDetent(true)
+                                        textFieldState.setTextAndPlaceCursorAtEnd(prediction.text)
+                                        controller.dismissPrediction()
+                                    }
+                                    ghostDragX = 0f
+                                },
+                                onDragCancel = { ghostDragX = 0f },
+                                onHorizontalDrag = { _, delta -> if (delta > 0f) ghostDragX += delta },
+                            )
+                        }
                         .clickable {
                             haptics.swipeDetent(true)
                             textFieldState.setTextAndPlaceCursorAtEnd(prediction.text)
@@ -486,7 +644,7 @@ fun CodexThumbCommandDock(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = tr("采纳", "Accept"),
+                        text = tr("右滑 / 采纳", "Swipe / Accept"),
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = p.accent,
                     )
@@ -598,7 +756,7 @@ fun CodexThumbCommandDock(
 
                 Spacer(Modifier.width(4.dp))
 
-                val hasInput = textFieldState.text.isNotBlank() || ui.attachedImagePaths.isNotEmpty()
+                val hasInput = textFieldState.text.isNotBlank() || ui.attachedImagePaths.isNotEmpty() || ui.mentionedFiles.isNotEmpty()
                 val showStop = session.turnInFlight && !hasInput
                 Box(
                     modifier = Modifier
@@ -637,19 +795,19 @@ fun CodexThumbCommandDock(
         }
     }
 
-    // --- Precision Model & Stepped Reasoning Console Sheet ---
+    // --- Precision Model Switcher, Tactile Effort Detents, Persistent & Service Tier Console ---
     if (showModelConsole) {
-        ModelPrecisionConsoleSheet(
+        CodexModelConsoleSheet(
             session = session,
-            ui = ui,
+            chatUi = ui,
             haptics = haptics,
-            onSetEffort = { controller.setEffort(it) },
+            onSelectEffort = { controller.setEffort(it) },
             onTogglePersistent = {
                 haptics.persistentLock()
                 controller.togglePersistentMode()
             },
-            onSetTier = { controller.setServiceTier(it) },
-            onOpenModelsScreen = {
+            onSelectServiceTier = { controller.setServiceTier(it) },
+            onOpenFullModelsHub = {
                 showModelConsole = false
                 onOpenModelsScreen()
             },
@@ -663,21 +821,13 @@ fun CodexThumbCommandDock(
             onDismissRequest = { showSlashSheet = false },
             containerColor = p.surfaceElevated,
         ) {
-            val commands = listOf(
-                "/plan" to tr("切换规划模式（先产出可执行计划）", "Toggle Plan Mode"),
-                "/goal " to tr("设定长时自主运行目标", "Set a long-running Goal"),
-                "/persistent" to tr("切换 Persistent (∞) 零 Token 休眠模式", "Toggle Persistent (∞) mode"),
-                "/review" to tr("对当前未提交更改发起代码审查", "Review uncommitted workspace changes"),
-                "/compact" to tr("压缩当前会话上下文", "Compact conversation context"),
-                "/new" to tr("开启全新线程", "Start a new thread"),
-            )
             Column(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(tr("Codex 斜杠命令", "Codex Slash Commands"), style = MaterialTheme.typography.titleMedium, color = p.ink)
                 Spacer(Modifier.height(4.dp))
-                commands.forEach { (cmd, desc) ->
+                slashCatalog.forEach { (cmd, desc) ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -715,14 +865,14 @@ fun CodexThumbCommandDock(
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Text(tr("引用工作区文件 (@)", "Mention Workspace File (@)"), style = MaterialTheme.typography.titleMedium, color = p.ink)
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
+                CodexInsetField(
                     value = query,
                     onValueChange = {
                         query = it
                         controller.searchFilesForMention(ctx, it)
                     },
-                    placeholder = { Text(tr("输入文件名模糊检索…", "Fuzzy search files…"), color = p.inkMuted) },
-                    singleLine = true,
+                    placeholder = tr("输入文件名模糊检索…", "Fuzzy search files…"),
+                    clearable = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(10.dp))
@@ -785,13 +935,93 @@ fun CodexThumbCommandDock(
             }
         }
     }
+
+    editingQueueItem?.let { qItem ->
+        AlertDialog(
+            onDismissRequest = { editingQueueItem = null },
+            containerColor = p.surfaceElevated,
+            title = { Text(tr("编辑排队消息", "Edit Queued Message"), color = p.ink) },
+            text = {
+                CodexInsetField(
+                    value = editQueueDraft,
+                    onValueChange = { editQueueDraft = it },
+                    placeholder = tr("修改排队指令内容…", "Edit queued instruction…"),
+                    singleLine = false,
+                    minHeight = 76.dp,
+                    monospace = false,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = editQueueDraft.isNotBlank(),
+                    onClick = {
+                        controller.editQueuedItem(qItem.id, editQueueDraft)
+                        editingQueueItem = null
+                    },
+                ) {
+                    Text(tr("保存", "Save"), color = p.accent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingQueueItem = null }) {
+                    Text(tr("取消", "Cancel"), color = p.inkSecondary)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun InlineAutocompleteCard(
+    hazeState: HazeState?,
+    capabilities: CodexVisualCapabilities,
+    content: @Composable () -> Unit,
+) {
+    val p = LocalCodexPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .codexGlassSurface(
+                hazeState = hazeState,
+                capabilities = capabilities,
+                radius = CodexRadii.Card,
+                tintColor = p.surfaceElevated.copy(alpha = 0.94f),
+                opaqueFallbackColor = p.surfaceElevated,
+                isDark = p.isDark,
+            )
+            .padding(6.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        content()
+    }
+}
+
+private fun detectInlineTrigger(text: String): InlineTrigger? {
+    if (text.isEmpty() || text.endsWith("\n")) return null
+    val trimmedStart = text.trimStart()
+    if (trimmedStart.startsWith("/") && !trimmedStart.contains(' ') && !trimmedStart.contains('\n')) {
+        return InlineTrigger.Slash(trimmedStart)
+    }
+    val lastSpace = text.lastIndexOfAny(charArrayOf(' ', '\n', '\t'))
+    val tokenStart = lastSpace + 1
+    val token = text.substring(tokenStart)
+    if (token.startsWith("@") && token.length >= 1) {
+        return InlineTrigger.Mention(tokenStart = tokenStart, query = token.removePrefix("@"))
+    }
+    if (token.startsWith("$") && token.length >= 1) {
+        return InlineTrigger.Skill(tokenStart = tokenStart, query = token.removePrefix("$"))
+    }
+    return null
 }
 
 @Composable
 private fun QueuedSwipeChip(
     item: QueuedSubmission,
+    canMoveUp: Boolean,
     haptics: CodexHaptics,
     onSteer: () -> Unit,
+    onMoveUp: () -> Unit,
+    onEdit: () -> Unit,
     onRemove: () -> Unit,
 ) {
     val p = LocalCodexPalette.current
@@ -811,7 +1041,7 @@ private fun QueuedSwipeChip(
                 },
                 shape,
             )
-            .border(0.75.dp, p.border, shape)
+            .border(0.5.dp, p.border, shape)
             .pointerInput(item.id) {
                 detectHorizontalDragGestures(
                     onDragEnd = {
@@ -837,9 +1067,9 @@ private fun QueuedSwipeChip(
             }
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Icon(Lucide.CornerDownRight, null, tint = p.accent, modifier = Modifier.size(13.dp))
-        Spacer(Modifier.width(7.dp))
         Text(
             text = item.previewText.ifBlank { tr("排队消息", "Queued message") },
             style = MaterialTheme.typography.bodyMedium,
@@ -848,10 +1078,23 @@ private fun QueuedSwipeChip(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        Spacer(Modifier.width(6.dp))
+        if (canMoveUp) {
+            Icon(
+                imageVector = Lucide.ChevronUp,
+                contentDescription = tr("上移", "Move up"),
+                tint = p.inkSecondary,
+                modifier = Modifier.size(15.dp).clickable(onClick = onMoveUp),
+            )
+        }
+        Icon(
+            imageVector = Lucide.Pencil,
+            contentDescription = tr("编辑", "Edit"),
+            tint = p.inkSecondary,
+            modifier = Modifier.size(13.dp).clickable(onClick = onEdit),
+        )
         Text(
             text = tr("插队", "Steer"),
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 11.sp),
             color = p.accent,
             modifier = Modifier
                 .clip(codexSquircle(CodexRadii.Button))
@@ -860,9 +1103,8 @@ private fun QueuedSwipeChip(
                     haptics.swipeDetent(true)
                     onSteer()
                 }
-                .padding(horizontal = 8.dp, vertical = 3.dp),
+                .padding(horizontal = 7.dp, vertical = 3.dp),
         )
-        Spacer(Modifier.width(4.dp))
         Icon(
             imageVector = Lucide.X,
             contentDescription = null,
@@ -871,174 +1113,6 @@ private fun QueuedSwipeChip(
                 .size(15.dp)
                 .clickable(onClick = onRemove),
         )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ModelPrecisionConsoleSheet(
-    session: CodexSessionState,
-    ui: CodexChatController.ChatUiState,
-    haptics: CodexHaptics,
-    onSetEffort: (ReasoningEffort) -> Unit,
-    onTogglePersistent: () -> Unit,
-    onSetTier: (ServiceTier?) -> Unit,
-    onOpenModelsScreen: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val p = LocalCodexPalette.current
-    val initialIdx = STEPPED_EFFORTS.indexOf(ui.effort).coerceAtLeast(0)
-    var sliderIdx by remember(ui.effort) { mutableFloatStateOf(initialIdx.toFloat()) }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = p.surfaceElevated,
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            // Active model header + circular token gauge
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = session.activeModel ?: tr("默认 Codex 模型", "Default Codex Model"),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = p.ink,
-                    )
-                    Text(
-                        text = session.activeModelProvider ?: "openai",
-                        style = CodexTabularMonoStyle,
-                        color = p.inkMuted,
-                    )
-                }
-                session.tokenUsage?.contextUsedPercent?.let { pct ->
-                    TokenRingGauge(
-                        percent = pct,
-                        label = "${(pct * 100).roundToInt()}%",
-                    )
-                    Spacer(Modifier.width(10.dp))
-                }
-                TextButton(onClick = onOpenModelsScreen) {
-                    Text(tr("全部模型", "All Models"), color = p.accent)
-                }
-            }
-
-            HorizontalDivider(color = p.borderLight)
-
-            // Stepped Reasoning Depth Slider (Instant -> Ultra) with increasing haptics
-            Column {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(tr("推理深度", "Reasoning Depth"), style = MaterialTheme.typography.labelMedium, color = p.inkSecondary)
-                    Text(
-                        text = if (ui.persistentMode) tr("Persistent (已锁定 ∞)", "Persistent (Locked ∞)")
-                        else effortFullLabel(STEPPED_EFFORTS[sliderIdx.roundToInt().coerceIn(0, STEPPED_EFFORTS.lastIndex)]),
-                        style = CodexTabularMonoStyle,
-                        color = p.accent,
-                    )
-                }
-                Slider(
-                    value = sliderIdx,
-                    onValueChange = { raw ->
-                        val snapped = raw.roundToInt().coerceIn(0, STEPPED_EFFORTS.lastIndex)
-                        if (snapped != sliderIdx.roundToInt()) {
-                            haptics.sliderTick(snapped)
-                            onSetEffort(STEPPED_EFFORTS[snapped])
-                        }
-                        sliderIdx = snapped.toFloat()
-                    },
-                    enabled = !ui.persistentMode,
-                    valueRange = 0f..(STEPPED_EFFORTS.lastIndex.toFloat()),
-                    steps = STEPPED_EFFORTS.size - 2,
-                    colors = SliderDefaults.colors(
-                        thumbColor = p.ctaBg,
-                        activeTrackColor = p.accent,
-                        inactiveTrackColor = p.borderStrong,
-                    ),
-                )
-            }
-
-            // Infinity Persistent Mode Lock
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(codexSquircle(CodexRadii.Panel))
-                    .background(p.surface)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Lucide.Infinity, null, tint = p.info, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(tr("Persistent 模式 (∞)", "Persistent Mode (∞)"), style = MaterialTheme.typography.labelMedium, color = p.ink)
-                    Text(
-                        text = tr("长任务自动零 Token 休眠并按事件唤醒", "Rests at 0 tokens between events & auto-wakes"),
-                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
-                        color = p.inkMuted,
-                    )
-                }
-                Switch(checked = ui.persistentMode, onCheckedChange = { onTogglePersistent() })
-            }
-
-            // Service Tier selector (Standard / Fast / Flex)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val tiers = listOf(
-                    null to tr("标准", "Standard"),
-                    ServiceTier.Fast to tr("极速 Fast", "Fast"),
-                    ServiceTier.Flex to tr("弹性 Flex", "Flex"),
-                )
-                tiers.forEach { (tier, label) ->
-                    val selected = ui.serviceTier == tier
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(codexSquircle(CodexRadii.Button))
-                            .background(if (selected) p.accentSoft else p.surface)
-                            .border(0.75.dp, if (selected) p.accent else p.border, codexSquircle(CodexRadii.Button))
-                            .clickable {
-                                haptics.sliderTick(1)
-                                onSetTier(tier)
-                            }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(label, style = MaterialTheme.typography.labelMedium, color = if (selected) p.accent else p.ink)
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(14.dp))
-        }
-    }
-}
-
-@Composable
-private fun TokenRingGauge(percent: Float, label: String) {
-    val p = LocalCodexPalette.current
-    val ringColor = when {
-        percent > 0.85f -> p.danger
-        percent > 0.65f -> p.warning
-        else -> p.accent
-    }
-    Box(modifier = Modifier.size(34.dp), contentAlignment = Alignment.Center) {
-        Canvas(modifier = Modifier.size(34.dp)) {
-            val stroke = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
-            drawArc(color = p.borderStrong, startAngle = 0f, sweepAngle = 360f, useCenter = false, style = stroke)
-            drawArc(
-                color = ringColor,
-                startAngle = -90f,
-                sweepAngle = 360f * percent.coerceIn(0f, 1f),
-                useCenter = false,
-                style = stroke,
-            )
-        }
-        Text(label, style = CodexTabularMonoStyle.copy(fontSize = 9.sp), color = p.ink)
     }
 }
 
@@ -1072,7 +1146,7 @@ private fun DockPill(
         modifier = Modifier
             .clip(shape)
             .background(if (highlighted) p.accentSoft else p.surfaceRaised, shape)
-            .border(0.75.dp, if (highlighted) p.accent.copy(alpha = 0.5f) else p.border, shape)
+            .border(0.5.dp, if (highlighted) p.accent.copy(alpha = 0.5f) else p.border, shape)
             .clickable(onClick = onClick)
             .padding(horizontal = 9.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1091,6 +1165,7 @@ private fun DockPill(
 @Composable
 private fun DockIconPill(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
+    highlighted: Boolean = false,
     onClick: () -> Unit,
 ) {
     val p = LocalCodexPalette.current
@@ -1098,13 +1173,13 @@ private fun DockIconPill(
     Box(
         modifier = Modifier
             .clip(shape)
-            .background(p.surfaceRaised, shape)
-            .border(0.75.dp, p.border, shape)
+            .background(if (highlighted) p.accentSoft else p.surfaceRaised, shape)
+            .border(0.5.dp, if (highlighted) p.accent.copy(alpha = 0.5f) else p.border, shape)
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 5.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, null, tint = p.inkSecondary, modifier = Modifier.size(13.dp))
+        Icon(icon, null, tint = if (highlighted) p.accent else p.inkSecondary, modifier = Modifier.size(13.dp))
     }
 }
 
@@ -1137,18 +1212,6 @@ private fun effortShortLabel(e: ReasoningEffort): String = when (e) {
     ReasoningEffort.Persistent -> "∞"
 }
 
-private fun effortFullLabel(e: ReasoningEffort): String = when (e) {
-    ReasoningEffort.None -> "Instant"
-    ReasoningEffort.Minimal -> "Light"
-    ReasoningEffort.Low -> "Low"
-    ReasoningEffort.Medium -> "Medium"
-    ReasoningEffort.High -> "High"
-    ReasoningEffort.XHigh -> "Extra High"
-    ReasoningEffort.Max -> "Max"
-    ReasoningEffort.Ultra -> "Ultra"
-    ReasoningEffort.Persistent -> "Persistent (∞)"
-}
-
 private fun formatGoalSeconds(seconds: Long): String {
     val h = seconds / 3600L
     val m = (seconds % 3600L) / 60L
@@ -1174,6 +1237,22 @@ private fun copyPickedImageToCodexAttachments(context: Context, uri: Uri): Strin
         app.contentResolver.openInputStream(uri)?.use { input ->
             target.outputStream().use { out -> input.copyTo(out) }
         } ?: return null
+        layout.hostToGuest(target)
+    }.getOrNull()
+}
+
+private fun writePastedTextToCodexAttachment(context: Context, content: String): String? {
+    return runCatching {
+        val app = context.applicationContext
+        val paths = RuntimePaths(
+            filesDir = app.filesDir,
+            nativeLibDir = File(app.applicationInfo.nativeLibraryDir),
+            systemOverride = RuntimePreferences.get(app).selectedSystem,
+        )
+        val layout = paths.layout()
+        val attachDir = File(layout.hostCodexHome, "attachments").apply { mkdirs() }
+        val target = File(attachDir, "pasted-${System.currentTimeMillis()}.txt")
+        target.writeText(content, Charsets.UTF_8)
         layout.hostToGuest(target)
     }.getOrNull()
 }

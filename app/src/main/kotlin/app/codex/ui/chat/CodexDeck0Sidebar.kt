@@ -21,16 +21,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,40 +46,55 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.codex.core.i18n.tr
+import app.codex.protocol.Account
 import app.codex.protocol.CodexSessionState
+import app.codex.protocol.ProjectRecord
 import app.codex.protocol.ThreadRecord
+import app.codex.protocol.ThreadSectionRecord
+import app.codex.ui.effects.CodexLogoMark
+import app.codex.ui.effects.CodexVisualCapabilities
+import app.codex.ui.effects.codexGlassSurface
 import app.codex.ui.effects.codexSquircle
+import app.codex.ui.models.CodexInsetField
+import app.codex.ui.models.CodexModelsController
+import app.codex.ui.models.LabeledField
 import app.codex.ui.theme.CodexRadii
 import app.codex.ui.theme.CodexTabularMonoStyle
 import app.codex.ui.theme.LocalCodexPalette
 import com.composables.icons.lucide.Archive
-import com.composables.icons.lucide.Bell
-import com.composables.icons.lucide.CheckCheck
 import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.ChevronRight
-import com.composables.icons.lucide.Cpu
 import com.composables.icons.lucide.FolderGit2
+import com.composables.icons.lucide.FolderPlus
+import com.composables.icons.lucide.GitBranch
 import com.composables.icons.lucide.GitFork
 import com.composables.icons.lucide.Layers
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.MessageSquarePlus
 import com.composables.icons.lucide.Pencil
 import com.composables.icons.lucide.Pin
+import com.composables.icons.lucide.Plus
 import com.composables.icons.lucide.Search
 import com.composables.icons.lucide.Settings
+import com.composables.icons.lucide.Tag
 import com.composables.icons.lucide.Trash2
+import com.composables.icons.lucide.User
+import dev.chrisbanes.haze.HazeState
 
 /**
- * Deck 0 Glass Navigation Sidebar (86% sliding drawer on phones, persistent 275dp rail on tablets/desktop).
- * Organizes Activity Inbox (Needs Input > Blocked > Ready > Running), Projects (with Collapse All),
- * Pinned Threads, Recents with optimistic-lock blue unread dots, and Dual-Channel Models / Settings.
+ * Deck 0 Codex Desktop–aligned Liquid Glass Navigation Sidebar.
+ * Clean focus on Threads, Projects (multi-folder CRUD + new thread in project), Sections,
+ * Pinned, Activity Inbox, Workbench, and Settings — Dual-OS and Dual-Channel live inside Settings.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CodexDeck0Sidebar(
     session: CodexSessionState,
     chatUi: CodexChatController.ChatUiState,
     sidebarUi: CodexSidebarController.SidebarUiState,
-    onNewThread: () -> Unit,
+    hazeState: HazeState?,
+    capabilities: CodexVisualCapabilities,
+    onNewThread: (cwd: String?, projectId: String?) -> Unit,
     onSelectThread: (String) -> Unit,
     onRenameThread: (String, String) -> Unit,
     onForkThread: (String) -> Unit,
@@ -87,46 +103,82 @@ fun CodexDeck0Sidebar(
     onToggleArchivedFilter: (Boolean) -> Unit,
     onOpenCommandPalette: () -> Unit,
     onOpenWorkbench: () -> Unit,
-    onOpenModels: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val p = LocalCodexPalette.current
-    val activityFeed = remember(chatUi.threads, session.pendingRequests, session.readStateByThread, session.turnInFlight) {
+    val modelsUi by CodexModelsController.shared.state.collectAsState()
+    val activityFeed = remember(
+        chatUi.threads,
+        session.pendingRequests,
+        session.readStateByThread,
+        session.threadStatusByThread,
+        session.turnInFlight,
+    ) {
         CodexSidebarController.shared.buildActivityFeed(chatUi.threads)
     }
     val unreadCount = remember(session.readStateByThread) {
         session.readStateByThread.values.count { it.hasUnread }
     }
+
     var renameTarget by remember { mutableStateOf<ThreadRecord?>(null) }
     var renameDraft by remember { mutableStateOf("") }
+    var editingProject by remember { mutableStateOf<ProjectRecord?>(null) }
+    var showProjectDialog by remember { mutableStateOf(false) }
+    var projectNameDraft by remember { mutableStateOf("") }
+    var projectRootsDraft by remember { mutableStateOf(session.activeCwd ?: "/root/projects/default") }
+    var editingSection by remember { mutableStateOf<ThreadSectionRecord?>(null) }
+    var showSectionDialog by remember { mutableStateOf(false) }
+    var sectionNameDraft by remember { mutableStateOf("") }
 
-    Column(
-        modifier = modifier
+    val glassModifier = if (hazeState != null) {
+        modifier
+            .fillMaxHeight()
+            .codexGlassSurface(
+                hazeState = hazeState,
+                capabilities = capabilities,
+                radius = 0.dp,
+                tintColor = p.bgUnder.copy(alpha = if (p.isDark) 0.86f else 0.92f),
+                opaqueFallbackColor = p.bgUnder,
+                isDark = p.isDark,
+                showSpecularRim = false,
+            )
+    } else {
+        modifier
             .fillMaxHeight()
             .background(p.bgUnder)
+    }
+
+    Column(
+        modifier = glassModifier
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
-        // Header: Codex mark + New Thread CTA
+        // Header: Codex LogoMark + Search + New Thread CTA
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(
-                text = "Codex",
-                style = MaterialTheme.typography.headlineSmall,
-                color = p.ink,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CodexLogoMark(size = 21.dp, tint = p.ink)
+                Text(
+                    text = "Codex",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = p.ink,
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Box(
                     modifier = Modifier
                         .size(32.dp)
                         .clip(codexSquircle(CodexRadii.Button))
                         .background(p.surfaceWell)
-                        .border(0.75.dp, p.border, codexSquircle(CodexRadii.Button))
+                        .border(0.5.dp, p.border, codexSquircle(CodexRadii.Button))
                         .clickable(onClick = onOpenCommandPalette),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -136,7 +188,7 @@ fun CodexDeck0Sidebar(
                     modifier = Modifier
                         .clip(codexSquircle(CodexRadii.Button))
                         .background(p.ctaBg)
-                        .clickable(onClick = onNewThread)
+                        .clickable { onNewThread(null, null) }
                         .padding(horizontal = 10.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -171,7 +223,7 @@ fun CodexDeck0Sidebar(
                 modifier = Modifier.weight(1f),
             )
             SidebarSegmentTab(
-                label = tr("待办收件箱", "Activity"),
+                label = tr("收件箱", "Inbox"),
                 selected = sidebarUi.showActivityInbox,
                 badgeCount = activityFeed.size,
                 badgeColor = if (session.pendingRequests.isNotEmpty()) p.warning else p.accent,
@@ -182,7 +234,13 @@ fun CodexDeck0Sidebar(
 
         Spacer(Modifier.height(10.dp))
 
-        // Main scrollable thread / activity / project list
+        val sectionThreadIds = remember(sidebarUi.sections, chatUi.threads) {
+            val fromSec = sidebarUi.sections.flatMap { it.threadIds }.toSet()
+            val fromThread = chatUi.threads.filter { !it.section?.id.isNullOrBlank() }.map { it.id }.toSet()
+            fromSec + fromThread
+        }
+        val threadById = remember(chatUi.threads) { chatUi.threads.associateBy { it.id } }
+
         LazyColumn(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -191,17 +249,17 @@ fun CodexDeck0Sidebar(
                 if (activityFeed.isEmpty()) {
                     item(key = "empty_activity") {
                         Text(
-                            text = tr("暂无待审批或未读活动", "All caught up — no pending approvals or unread items"),
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = tr("暂无待审批、运行中或未读线程", "All caught up — no pending approvals, active runs, or unread items"),
+                            style = MaterialTheme.typography.bodySmall,
                             color = p.inkMuted,
-                            modifier = Modifier.padding(vertical = 20.dp, horizontal = 6.dp),
+                            modifier = Modifier.padding(vertical = 20.dp, horizontal = 8.dp),
                         )
                     }
                 } else {
                     items(activityFeed, key = { "act_${it.thread.id}" }) { act ->
                         val (tag, color) = when (act.priority) {
                             CodexSidebarController.ActivityPriority.NeedsInput -> tr("需审批", "Needs Input") to p.warning
-                            CodexSidebarController.ActivityPriority.Blocked -> tr("受阻", "Blocked") to p.danger
+                            CodexSidebarController.ActivityPriority.Blocked -> tr("异常", "Blocked") to p.danger
                             CodexSidebarController.ActivityPriority.Ready -> tr("未读", "Ready") to p.accent
                             CodexSidebarController.ActivityPriority.Running -> tr("运行中", "Running") to p.success
                         }
@@ -230,60 +288,280 @@ fun CodexDeck0Sidebar(
                     }
                 }
             } else {
-                // Projects section (if server returned projects)
-                if (sidebarUi.projects.isNotEmpty()) {
-                    item(key = "hdr_projects") {
-                        SidebarSectionHeader(
-                            title = tr("项目", "Projects"),
-                            actionLabel = tr("全部折叠", "Collapse all"),
-                            onAction = { CodexSidebarController.shared.collapseAllProjects() },
+                // Projects section (with multi-folder CRUD & new thread in project)
+                item(key = "hdr_projects") {
+                    SidebarSectionHeader(
+                        title = tr("项目", "Projects"),
+                        actionLabel = if (sidebarUi.projects.isNotEmpty()) tr("折叠", "Collapse") else null,
+                        onAction = if (sidebarUi.projects.isNotEmpty()) {
+                            { CodexSidebarController.shared.collapseAllProjects() }
+                        } else null,
+                        trailingIcon = Lucide.FolderPlus,
+                        onTrailingIcon = {
+                            editingProject = null
+                            projectNameDraft = ""
+                            projectRootsDraft = session.activeCwd ?: "/root/projects/default"
+                            showProjectDialog = true
+                        },
+                    )
+                }
+                if (sidebarUi.projects.isEmpty()) {
+                    item(key = "empty_projects") {
+                        Text(
+                            text = tr("点击右上角图标添加工作区目录", "Tap + to pin a project workspace"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = p.inkMuted,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                         )
                     }
-                    items(sidebarUi.projects, key = { "proj_${it.id}" }) { proj ->
+                } else {
+                    sidebarUi.projects.forEach { proj ->
                         val collapsed = proj.id in sidebarUi.collapsedProjectIds
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(codexSquircle(CodexRadii.Button))
-                                .clickable { CodexSidebarController.shared.toggleProjectCollapsed(proj.id) }
-                                .padding(horizontal = 8.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = if (collapsed) Lucide.ChevronRight else Lucide.ChevronDown,
-                                contentDescription = null,
-                                tint = p.inkMuted,
-                                modifier = Modifier.size(13.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Icon(Lucide.FolderGit2, null, tint = p.accent, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(7.dp))
-                            Text(
-                                text = proj.name.ifBlank { proj.primaryPath?.substringAfterLast('/').orEmpty() },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = p.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                        val projRoots = proj.roots.map { it.path.trimEnd('/') }.filter { it.isNotEmpty() }
+                        val projThreads = chatUi.threads.filter { t ->
+                            t.projectId == proj.id || (
+                                t.cwd.trimEnd('/').let { c ->
+                                    c.isNotEmpty() && projRoots.any { r -> c == r || c.startsWith("$r/") }
+                                }
+                                )
+                        }
+                        item(key = "proj_${proj.id}") {
+                            var projMenu by remember { mutableStateOf(false) }
+                            Box {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(codexSquircle(CodexRadii.Button))
+                                        .combinedClickable(
+                                            onClick = { CodexSidebarController.shared.toggleProjectCollapsed(proj.id) },
+                                            onLongClick = { projMenu = true },
+                                        )
+                                        .padding(horizontal = 8.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector = if (collapsed) Lucide.ChevronRight else Lucide.ChevronDown,
+                                        contentDescription = null,
+                                        tint = p.inkMuted,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Icon(Lucide.FolderGit2, null, tint = p.inkSecondary, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(7.dp))
+                                    Text(
+                                        text = proj.name.ifBlank { proj.primaryPath?.substringAfterLast('/').orEmpty() },
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = p.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (proj.roots.size > 1) {
+                                        Text(
+                                            text = "${proj.roots.size}d",
+                                            style = CodexTabularMonoStyle.copy(fontSize = 9.5.sp),
+                                            color = p.inkMuted,
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .clickable { onNewThread(proj.primaryPath, proj.id) },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(Lucide.Plus, tr("在此项目新建对话", "New thread in project"), tint = p.inkMuted, modifier = Modifier.size(13.dp))
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = projMenu,
+                                    onDismissRequest = { projMenu = false },
+                                    containerColor = p.surfaceElevated,
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text(tr("在此项目新建对话", "New Thread Here"), color = p.ink) },
+                                        leadingIcon = { Icon(Lucide.MessageSquarePlus, null, tint = p.accent, modifier = Modifier.size(15.dp)) },
+                                        onClick = {
+                                            projMenu = false
+                                            onNewThread(proj.primaryPath, proj.id)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(tr("编辑名称与目录", "Edit Project & Folders"), color = p.ink) },
+                                        leadingIcon = { Icon(Lucide.Pencil, null, tint = p.inkSecondary, modifier = Modifier.size(15.dp)) },
+                                        onClick = {
+                                            projMenu = false
+                                            editingProject = proj
+                                            projectNameDraft = proj.name
+                                            projectRootsDraft = proj.roots.joinToString("\n") { it.path }
+                                            showProjectDialog = true
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(tr("移除项目", "Delete Project"), color = p.danger) },
+                                        leadingIcon = { Icon(Lucide.Trash2, null, tint = p.danger, modifier = Modifier.size(15.dp)) },
+                                        onClick = {
+                                            projMenu = false
+                                            CodexSidebarController.shared.deleteProject(proj.id)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        if (!collapsed && projThreads.isNotEmpty()) {
+                            items(projThreads, key = { "pt_${proj.id}_${it.id}" }) { t ->
+                                Box(Modifier.padding(start = 16.dp)) {
+                                    SidebarThreadRow(
+                                        thread = t,
+                                        selected = t.id == session.activeThreadId,
+                                        hasUnread = session.readStateByThread[t.id]?.hasUnread == true,
+                                        isRunning = isThreadRunning(t, session),
+                                        isPinned = t.id in sidebarUi.pinnedThreadIds,
+                                        sections = sidebarUi.sections,
+                                        onClick = { onSelectThread(t.id) },
+                                        onTogglePin = { CodexSidebarController.shared.togglePinThread(t.id) },
+                                        onMoveToSection = { secId -> CodexSidebarController.shared.moveThreadToSection(t.id, secId) },
+                                        onRename = {
+                                            renameTarget = t
+                                            renameDraft = t.displayTitle
+                                        },
+                                        onFork = { onForkThread(t.id) },
+                                        onArchive = { onArchiveThread(t.id, !t.archived) },
+                                        onDelete = { onDeleteThread(t.id) },
+                                    )
+                                }
+                            }
                         }
                     }
-                    item(key = "sp_proj") { Spacer(Modifier.height(6.dp)) }
+                }
+                item(key = "sp_proj") { Spacer(Modifier.height(6.dp)) }
+
+                // Custom Thread Sections (with rename & delete)
+                item(key = "hdr_sections") {
+                    SidebarSectionHeader(
+                        title = tr("分组", "Sections"),
+                        trailingIcon = Lucide.Plus,
+                        onTrailingIcon = {
+                            editingSection = null
+                            sectionNameDraft = ""
+                            showSectionDialog = true
+                        },
+                    )
+                }
+                sidebarUi.sections.forEach { sec ->
+                    val collapsed = sec.id in sidebarUi.collapsedSectionIds
+                    val secThreads = (
+                        sec.threadIds.mapNotNull { threadById[it] } +
+                            chatUi.threads.filter { it.section?.id == sec.id || it.section?.name == sec.name }
+                        ).distinctBy { it.id }
+                    item(key = "sec_${sec.id}") {
+                        var secMenu by remember { mutableStateOf(false) }
+                        Box {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(codexSquircle(CodexRadii.Button))
+                                    .combinedClickable(
+                                        onClick = { CodexSidebarController.shared.toggleSectionCollapsed(sec.id) },
+                                        onLongClick = { secMenu = true },
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = if (collapsed) Lucide.ChevronRight else Lucide.ChevronDown,
+                                    contentDescription = null,
+                                    tint = p.inkMuted,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Icon(Lucide.Tag, null, tint = p.inkSecondary, modifier = Modifier.size(13.dp))
+                                Spacer(Modifier.width(7.dp))
+                                Text(
+                                    text = sec.name,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = p.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = secThreads.size.toString(),
+                                    style = CodexTabularMonoStyle.copy(fontSize = 10.sp),
+                                    color = p.inkMuted,
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = secMenu,
+                                onDismissRequest = { secMenu = false },
+                                containerColor = p.surfaceElevated,
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(tr("重命名分组", "Rename Section"), color = p.ink) },
+                                    leadingIcon = { Icon(Lucide.Pencil, null, tint = p.inkSecondary, modifier = Modifier.size(14.dp)) },
+                                    onClick = {
+                                        secMenu = false
+                                        editingSection = sec
+                                        sectionNameDraft = sec.name
+                                        showSectionDialog = true
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(tr("删除分组", "Delete Section"), color = p.danger) },
+                                    leadingIcon = { Icon(Lucide.Trash2, null, tint = p.danger, modifier = Modifier.size(14.dp)) },
+                                    onClick = {
+                                        secMenu = false
+                                        CodexSidebarController.shared.deleteSection(sec.id)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    if (!collapsed && secThreads.isNotEmpty()) {
+                        items(secThreads, key = { "st_${sec.id}_${it.id}" }) { t ->
+                            Box(Modifier.padding(start = 14.dp)) {
+                                SidebarThreadRow(
+                                    thread = t,
+                                    selected = t.id == session.activeThreadId,
+                                    hasUnread = session.readStateByThread[t.id]?.hasUnread == true,
+                                    isRunning = isThreadRunning(t, session),
+                                    isPinned = t.id in sidebarUi.pinnedThreadIds,
+                                    sections = sidebarUi.sections,
+                                    onClick = { onSelectThread(t.id) },
+                                    onTogglePin = { CodexSidebarController.shared.togglePinThread(t.id) },
+                                    onMoveToSection = { secId -> CodexSidebarController.shared.moveThreadToSection(t.id, secId) },
+                                    onRename = {
+                                        renameTarget = t
+                                        renameDraft = t.displayTitle
+                                    },
+                                    onFork = { onForkThread(t.id) },
+                                    onArchive = { onArchiveThread(t.id, !t.archived) },
+                                    onDelete = { onDeleteThread(t.id) },
+                                )
+                            }
+                        }
+                    }
+                }
+                if (sidebarUi.sections.isNotEmpty()) {
+                    item(key = "sp_sec") { Spacer(Modifier.height(6.dp)) }
                 }
 
                 // Pinned Threads
                 val pinned = chatUi.threads.filter { it.id in sidebarUi.pinnedThreadIds }
                 if (pinned.isNotEmpty()) {
-                    item(key = "hdr_pinned") {
-                        SidebarSectionHeader(title = tr("置顶", "Pinned"))
-                    }
+                    item(key = "hdr_pinned") { SidebarSectionHeader(title = tr("置顶", "Pinned")) }
                     items(pinned, key = { "pin_${it.id}" }) { t ->
                         SidebarThreadRow(
                             thread = t,
                             selected = t.id == session.activeThreadId,
                             hasUnread = session.readStateByThread[t.id]?.hasUnread == true,
+                            isRunning = isThreadRunning(t, session),
                             isPinned = true,
+                            sections = sidebarUi.sections,
                             onClick = { onSelectThread(t.id) },
                             onTogglePin = { CodexSidebarController.shared.togglePinThread(t.id) },
+                            onMoveToSection = { secId -> CodexSidebarController.shared.moveThreadToSection(t.id, secId) },
                             onRename = {
                                 renameTarget = t
                                 renameDraft = t.displayTitle
@@ -309,12 +587,12 @@ fun CodexDeck0Sidebar(
                     )
                 }
 
-                val recents = chatUi.threads.filterNot { it.id in sidebarUi.pinnedThreadIds }
+                val recents = chatUi.threads.filterNot { it.id in sidebarUi.pinnedThreadIds || it.id in sectionThreadIds }
                 if (recents.isEmpty()) {
                     item(key = "empty_recents") {
                         Text(
                             text = tr("暂无对话，点击右上角开始新任务", "No chats yet — tap New to begin"),
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodySmall,
                             color = p.inkMuted,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 14.dp),
                         )
@@ -325,9 +603,12 @@ fun CodexDeck0Sidebar(
                             thread = t,
                             selected = t.id == session.activeThreadId,
                             hasUnread = session.readStateByThread[t.id]?.hasUnread == true,
+                            isRunning = isThreadRunning(t, session),
                             isPinned = false,
+                            sections = sidebarUi.sections,
                             onClick = { onSelectThread(t.id) },
                             onTogglePin = { CodexSidebarController.shared.togglePinThread(t.id) },
+                            onMoveToSection = { secId -> CodexSidebarController.shared.moveThreadToSection(t.id, secId) },
                             onRename = {
                                 renameTarget = t
                                 renameDraft = t.displayTitle
@@ -343,37 +624,87 @@ fun CodexDeck0Sidebar(
 
         HorizontalDivider(color = p.borderLight, modifier = Modifier.padding(vertical = 8.dp))
 
-        // Bottom Navigation Rail Footer (Workbench, Dual-Channel Models, Ecosystem & Settings)
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            SidebarFooterItem(
-                icon = Lucide.Layers,
-                label = tr("工程工作台（Diff / 文件 / 终端 / 浏览器）", "Engineering Workbench"),
-                onClick = onOpenWorkbench,
-            )
-            SidebarFooterItem(
-                icon = Lucide.Cpu,
-                label = tr("双通道模型与账户", "Models & Account"),
-                onClick = onOpenModels,
-            )
-            SidebarFooterItem(
-                icon = Lucide.Settings,
-                label = tr("生态、双系统与设置", "Ecosystem & Settings"),
-                onClick = onOpenSettings,
-            )
+        // Clean Codex Desktop Footer: Workbench + Account/Settings pill (no Dual-OS / Dual-Channel clutter)
+        SidebarFooterItem(
+            icon = Lucide.Layers,
+            label = tr("工作台", "Workbench"),
+            onClick = onOpenWorkbench,
+        )
+        Spacer(Modifier.height(4.dp))
+
+        val activeAcct = session.account ?: modelsUi.account
+        val acctLabel = when (activeAcct) {
+            is Account.Chatgpt -> activeAcct.email.orEmpty().ifBlank { "ChatGPT ${activeAcct.planType.orEmpty()}" }
+            is Account.ApiKey -> "OpenAI API Key"
+            is Account.AmazonBedrock -> "Amazon Bedrock"
+            Account.Gcp -> "Google Cloud"
+            null -> session.activeModel?.substringAfterLast('/')
+                ?.takeIf { it.isNotBlank() }
+                ?: tr("未登录", "Sign in")
+        }
+        val quotaPct = modelsUi.rateLimits?.primary?.usedPercent?.toInt()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(codexSquircle(CodexRadii.Panel))
+                .background(p.surface)
+                .border(0.5.dp, p.borderLight, codexSquircle(CodexRadii.Panel))
+                .clickable(onClick = onOpenSettings)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(if (activeAcct != null) p.accentSoft else p.surfaceWell),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Lucide.User,
+                    contentDescription = null,
+                    tint = if (activeAcct != null) p.accent else p.inkMuted,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = acctLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = p.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = if (quotaPct != null) {
+                        tr("5h 额度已用 $quotaPct% · 设置", "5h quota $quotaPct% · Settings")
+                    } else {
+                        tr("设置与账户", "Settings & Account")
+                    },
+                    style = CodexTabularMonoStyle.copy(fontSize = 10.sp),
+                    color = p.inkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(Lucide.Settings, null, tint = p.inkSecondary, modifier = Modifier.size(15.dp))
         }
     }
 
+    // --- Styled Codex Charcoal Dialogs (zero stock OutlinedTextField!) ---
     renameTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { renameTarget = null },
             containerColor = p.surfaceElevated,
             title = { Text(tr("重命名对话", "Rename Thread"), color = p.ink) },
             text = {
-                OutlinedTextField(
+                CodexInsetField(
                     value = renameDraft,
                     onValueChange = { renameDraft = it },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = tr("输入新标题", "New thread title"),
+                    monospace = false,
+                    clearable = true,
                 )
             },
             confirmButton = {
@@ -393,6 +724,106 @@ fun CodexDeck0Sidebar(
             },
         )
     }
+
+    if (showProjectDialog) {
+        val editing = editingProject
+        AlertDialog(
+            onDismissRequest = { showProjectDialog = false },
+            containerColor = p.surfaceElevated,
+            title = {
+                Text(
+                    text = if (editing != null) tr("编辑工作区项目", "Edit Project") else tr("新建工作区项目", "Create Project"),
+                    color = p.ink,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LabeledField(
+                        label = tr("项目名称", "Project Name"),
+                        value = projectNameDraft,
+                        placeholder = tr("例如 codex-mobile", "e.g. codex-mobile"),
+                        monospace = false,
+                    ) { projectNameDraft = it }
+                    LabeledField(
+                        label = tr("目录路径（每行一个，首行为主目录）", "Folder Paths (one per line, first is primary)"),
+                        value = projectRootsDraft,
+                        placeholder = "/root/projects/default",
+                        singleLine = false,
+                    ) { projectRootsDraft = it }
+                }
+            },
+            confirmButton = {
+                val parsedRoots = projectRootsDraft.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                TextButton(
+                    enabled = projectNameDraft.isNotBlank() && parsedRoots.isNotEmpty(),
+                    onClick = {
+                        if (editing != null) {
+                            CodexSidebarController.shared.updateProject(editing.id, projectNameDraft, parsedRoots)
+                        } else {
+                            CodexSidebarController.shared.createProject(projectNameDraft, parsedRoots)
+                        }
+                        showProjectDialog = false
+                    },
+                ) {
+                    Text(if (editing != null) tr("保存", "Save") else tr("创建", "Create"), color = p.accent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showProjectDialog = false }) {
+                    Text(tr("取消", "Cancel"), color = p.inkSecondary)
+                }
+            },
+        )
+    }
+
+    if (showSectionDialog) {
+        val editing = editingSection
+        AlertDialog(
+            onDismissRequest = { showSectionDialog = false },
+            containerColor = p.surfaceElevated,
+            title = {
+                Text(
+                    text = if (editing != null) tr("重命名分组", "Rename Section") else tr("新建对话分组", "Create Section"),
+                    color = p.ink,
+                )
+            },
+            text = {
+                CodexInsetField(
+                    value = sectionNameDraft,
+                    onValueChange = { sectionNameDraft = it },
+                    placeholder = tr("分组名称（如 架构重构 / Bug 排查）", "Section name"),
+                    monospace = false,
+                    clearable = true,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = sectionNameDraft.isNotBlank(),
+                    onClick = {
+                        if (editing != null) {
+                            CodexSidebarController.shared.renameSection(editing.id, sectionNameDraft)
+                        } else {
+                            CodexSidebarController.shared.createSection(sectionNameDraft)
+                        }
+                        showSectionDialog = false
+                    },
+                ) {
+                    Text(if (editing != null) tr("保存", "Save") else tr("创建", "Create"), color = p.accent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSectionDialog = false }) {
+                    Text(tr("取消", "Cancel"), color = p.inkSecondary)
+                }
+            },
+        )
+    }
+}
+
+private fun isThreadRunning(thread: ThreadRecord, session: CodexSessionState): Boolean {
+    if (thread.id == session.activeThreadId && session.turnInFlight) return true
+    val live = session.threadStatusByThread[thread.id] ?: thread.statusType
+    return live.equals("active", ignoreCase = true)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -401,9 +832,12 @@ private fun SidebarThreadRow(
     thread: ThreadRecord,
     selected: Boolean,
     hasUnread: Boolean,
+    isRunning: Boolean,
     isPinned: Boolean,
+    sections: List<ThreadSectionRecord>,
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
+    onMoveToSection: (String?) -> Unit,
     onRename: () -> Unit,
     onFork: () -> Unit,
     onArchive: () -> Unit,
@@ -412,6 +846,10 @@ private fun SidebarThreadRow(
     val p = LocalCodexPalette.current
     var menuExpanded by remember { mutableStateOf(false) }
     val shape = codexSquircle(CodexRadii.Button)
+    val branch = thread.gitInfo?.branch?.takeIf { it.isNotBlank() }
+    val relTime = remember(thread.updatedAt, thread.recencyAt) {
+        formatRelativeTime(thread.recencyAt ?: thread.updatedAt)
+    }
 
     Box {
         Row(
@@ -423,32 +861,58 @@ private fun SidebarThreadRow(
                     onClick = onClick,
                     onLongClick = { menuExpanded = true },
                 )
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (hasUnread) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(p.accent),
-                )
-                Spacer(Modifier.width(7.dp))
-            } else if (isPinned) {
-                Icon(Lucide.Pin, null, tint = p.inkMuted, modifier = Modifier.size(12.dp))
-                Spacer(Modifier.width(6.dp))
+            when {
+                isRunning -> {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(p.success))
+                    Spacer(Modifier.width(7.dp))
+                }
+                hasUnread -> {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(p.accent))
+                    Spacer(Modifier.width(7.dp))
+                }
+                isPinned -> {
+                    Icon(Lucide.Pin, null, tint = p.inkMuted, modifier = Modifier.size(11.dp))
+                    Spacer(Modifier.width(6.dp))
+                }
             }
-            Text(
-                text = thread.displayTitle,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontSize = 13.sp,
-                    fontWeight = if (selected || hasUnread) FontWeight.Medium else FontWeight.Normal,
-                ),
-                color = if (selected) p.ink else p.inkSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = thread.displayTitle,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 13.sp,
+                        fontWeight = if (selected || hasUnread) FontWeight.Medium else FontWeight.Normal,
+                    ),
+                    color = if (selected) p.ink else p.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (branch != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(Lucide.GitBranch, null, tint = p.inkMuted, modifier = Modifier.size(9.5.dp))
+                        Text(
+                            text = branch,
+                            style = CodexTabularMonoStyle.copy(fontSize = 9.5.sp),
+                            color = p.inkMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            if (relTime.isNotBlank()) {
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = relTime,
+                    style = CodexTabularMonoStyle.copy(fontSize = 9.5.sp),
+                    color = p.inkMuted.copy(alpha = 0.8f),
+                )
+            }
         }
 
         DropdownMenu(
@@ -480,6 +944,18 @@ private fun SidebarThreadRow(
                     onFork()
                 },
             )
+            if (sections.isNotEmpty()) {
+                sections.forEach { sec ->
+                    DropdownMenuItem(
+                        text = { Text(tr("移至分组「${sec.name}」", "Move to ${sec.name}"), color = p.ink) },
+                        leadingIcon = { Icon(Lucide.Tag, null, tint = p.accent, modifier = Modifier.size(14.dp)) },
+                        onClick = {
+                            menuExpanded = false
+                            onMoveToSection(sec.id)
+                        },
+                    )
+                }
+            }
             DropdownMenuItem(
                 text = { Text(if (thread.archived) tr("取消归档", "Unarchive") else tr("归档", "Archive"), color = p.ink) },
                 leadingIcon = { Icon(Lucide.Archive, null, tint = p.inkSecondary, modifier = Modifier.size(15.dp)) },
@@ -497,6 +973,18 @@ private fun SidebarThreadRow(
                 },
             )
         }
+    }
+}
+
+private fun formatRelativeTime(epochSecOrMs: Long): String {
+    if (epochSecOrMs <= 0L) return ""
+    val tsMs = if (epochSecOrMs < 10_000_000_000L) epochSecOrMs * 1000L else epochSecOrMs
+    val diffSec = ((System.currentTimeMillis() - tsMs) / 1000L).coerceAtLeast(0L)
+    return when {
+        diffSec < 60L -> "now"
+        diffSec < 3600L -> "${diffSec / 60L}m"
+        diffSec < 86400L -> "${diffSec / 3600L}h"
+        else -> "${diffSec / 86400L}d"
     }
 }
 
@@ -545,6 +1033,8 @@ private fun SidebarSectionHeader(
     title: String,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
+    trailingIcon: ImageVector? = null,
+    onTrailingIcon: (() -> Unit)? = null,
 ) {
     val p = LocalCodexPalette.current
     Row(
@@ -559,13 +1049,28 @@ private fun SidebarSectionHeader(
             style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
             color = p.inkMuted,
         )
-        if (actionLabel != null && onAction != null) {
-            Text(
-                text = actionLabel,
-                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
-                color = p.accent,
-                modifier = Modifier.clickable(onClick = onAction),
-            )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (actionLabel != null && onAction != null) {
+                Text(
+                    text = actionLabel,
+                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
+                    color = p.accent,
+                    modifier = Modifier.clickable(onClick = onAction),
+                )
+            }
+            if (trailingIcon != null && onTrailingIcon != null) {
+                Icon(
+                    imageVector = trailingIcon,
+                    contentDescription = null,
+                    tint = p.inkSecondary,
+                    modifier = Modifier
+                        .size(14.dp)
+                        .clickable(onClick = onTrailingIcon),
+                )
+            }
         }
     }
 }
@@ -582,10 +1087,10 @@ private fun SidebarFooterItem(
             .fillMaxWidth()
             .clip(codexSquircle(CodexRadii.Button))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, tint = p.inkSecondary, modifier = Modifier.size(16.dp))
+        Icon(icon, null, tint = p.inkSecondary, modifier = Modifier.size(15.dp))
         Spacer(Modifier.width(10.dp))
         Text(
             text = label,

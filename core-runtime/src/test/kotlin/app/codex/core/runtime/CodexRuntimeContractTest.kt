@@ -74,10 +74,18 @@ class CodexRuntimeContractTest {
         val termux = paths.layoutFor(GuestSystem.Termux)
 
         assertEquals("/root/.codex", ubuntu.guestCodexHome)
+        assertTrue(
+            "Ubuntu hostCodexHome must match guestCodexHome (/root/.codex), was ${ubuntu.hostCodexHome}",
+            ubuntu.hostCodexHome.path.replace('\\', '/').endsWith("rootfs/root/.codex"),
+        )
         assertEquals("/usr/local/bin/codex", ubuntu.guestCodexBinary)
         assertTrue(termux.guestCodexHome.endsWith("/.codex"))
         assertTrue(termux.guestCodexBinary.endsWith("/bin/codex"))
         assertFalse(ubuntu.hostCodexHome.path == termux.hostCodexHome.path)
+
+        val bootstrapped = CodexConfigBootstrapper.bootstrapContent("")
+        assertTrue(bootstrapped.contains("cli_auth_credentials_store = \"file\""))
+        assertTrue(bootstrapped.contains("code_mode_host = false"))
     }
 
     @Test

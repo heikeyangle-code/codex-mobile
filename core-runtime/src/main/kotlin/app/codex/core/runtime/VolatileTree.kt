@@ -104,8 +104,8 @@ object DurableLayout {
     /** `<files>/pi/runtime/rootfs`，相对 [RuntimePaths.runtime]。`RuntimePaths.rootfs` 用它。 */
     const val ROOTFS_RELATIVE: String = "rootfs"
 
-    /** `<rootfs>/root/.pi/agent`，相对 rootfs。就是 guest 的 `/root/.pi/agent`。 */
-    const val AGENT_IN_ROOTFS: String = "root/.pi/agent"
+    /** `<rootfs>/root/.codex`, relative to rootfs — matches guest `/root/.codex`. */
+    const val AGENT_IN_ROOTFS: String = "root/.codex"
 
     /** `<rootfs>/root/projects`，相对 rootfs。guest 侧是 `/root/projects`（即 `~/projects`）。 */
     const val PROJECTS_IN_ROOTFS: String = "root/projects"

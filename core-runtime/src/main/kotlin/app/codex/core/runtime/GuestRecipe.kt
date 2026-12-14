@@ -348,7 +348,10 @@ object GuestRecipe {
         put("TMPDIR", "/tmp")
         put("TERM", "xterm-256color")
         put("LANG", "C.UTF-8")
-        put("PATH", "/opt/pi/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+        put("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+        put("SSL_CERT_FILE", "/etc/ssl/certs/ca-certificates.crt")
+        put("NODE_EXTRA_CA_CERTS", "/etc/ssl/certs/ca-certificates.crt")
+        put("NODE_USE_ENV_PROXY", "1")
         // ---- TZ / TZDIR: one guest, two parsers, one directory that had no zone files ----
         //
         // (2026-10-04) `18817a7` wrote `TZDIR=/system/usr/share/zoneinfo`, on the belief that

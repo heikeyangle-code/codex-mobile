@@ -111,17 +111,17 @@ export function buildOpenAIChatRequest(body, provider = {}) {
 
   for (const m of normalized) {
     if (m.role === "assistant_tool_call") {
-      messages.push({
-        role: "assistant",
-        content: null,
-        tool_calls: [
-          {
-            id: m.callId,
-            type: "function",
-            function: { name: m.name, arguments: m.arguments },
-          },
-        ],
-      });
+      const tc = {
+        id: m.callId,
+        type: "function",
+        function: { name: m.name, arguments: m.arguments },
+      };
+      const prev = messages[messages.length - 1];
+      if (prev && prev.role === "assistant" && Array.isArray(prev.tool_calls)) {
+        prev.tool_calls.push(tc);
+      } else {
+        messages.push({ role: "assistant", content: null, tool_calls: [tc] });
+      }
       continue;
     }
     if (m.role === "tool") {
@@ -153,7 +153,7 @@ export function buildOpenAIChatRequest(body, provider = {}) {
     messages,
     stream: body.stream !== false,
   };
-  if (req.stream) {
+  if (req.stream && compat.supportsUsageInStreaming !== false) {
     req.stream_options = { include_usage: true };
   }
   const maxOut = body.max_output_tokens ?? body.max_tokens;
@@ -162,9 +162,16 @@ export function buildOpenAIChatRequest(body, provider = {}) {
     req[field] = maxOut;
   }
   if (typeof body.temperature === "number") req.temperature = body.temperature;
-  if (body.reasoning?.effort && compat.supportsReasoningEffort !== false) {
+  // Only forward reasoning effort when explicitly supported by the model or compat config.
+  // Non-reasoning OpenAI-compatible models (e.g. deepseek-chat / deepseek-flash) reject reasoning_effort with HTTP 400.
+  const allowReasoningParam =
+    compat.supportsReasoningEffort === true ||
+    (provider.modelReasoning === true && compat.supportsReasoningEffort !== false) ||
+    compat.thinkingFormat === "qwen" ||
+    compat.thinkingFormat === "zai";
+  if (body.reasoning?.effort && body.reasoning.effort !== "none" && allowReasoningParam) {
     if (compat.thinkingFormat === "qwen" || compat.thinkingFormat === "zai") {
-      req.enable_thinking = body.reasoning.effort !== "none";
+      req.enable_thinking = true;
     } else {
       req.reasoning_effort = body.reasoning.effort;
     }

@@ -1,6 +1,7 @@
 package app.codex.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -25,12 +27,15 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -46,6 +51,13 @@ import app.codex.ui.chat.CodexCommandPaletteOverlay
 import app.codex.ui.chat.CodexDeck0Sidebar
 import app.codex.ui.chat.CodexDeck1Canvas
 import app.codex.ui.chat.CodexSidebarController
+import app.codex.ui.chat.archiveThread
+import app.codex.ui.chat.compactActiveThread
+import app.codex.ui.chat.deleteThread
+import app.codex.ui.chat.forkThread
+import app.codex.ui.chat.renameThread
+import app.codex.ui.chat.startUncommittedCodeReview
+import app.codex.ui.effects.rememberCodexHaptics
 import app.codex.ui.effects.rememberCodexVisualCapabilities
 import app.codex.ui.models.CodexModelsScreen
 import app.codex.ui.runtime.CodexRuntimeController
@@ -55,6 +67,8 @@ import app.codex.ui.workspace.CodexDeck2Workbench
 import app.codex.ui.workspace.CodexWorkspaceController
 import com.composables.icons.lucide.ArrowLeft
 import com.composables.icons.lucide.Lucide
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
@@ -78,9 +92,9 @@ sealed interface CodexRoute : NavKey {
 
 /**
  * Adaptive Three-Deck spatial shell built on Navigation 3:
- * - Phone (`sw < 600dp`): Single-viewport Three-Deck (Deck 0 86% Glass Drawer <-> Deck 1 Canvas <-> Deck 2 Fullscreen Workbench)
- * - Foldable (`600dp <= sw < 840dp`): Dual-pane Split (Deck 1 + Deck 2 side-by-side + Deck 0 Drawer)
- * - Tablet / Android 17 Desktop (`sw >= 840dp`): Persistent 3-pane desktop topology (275dp Deck 0 + Deck 1 + Deck 2)
+ * - Phone (`sw < 600dp`): Single-viewport Three-Deck (Deck 0 86% Liquid Glass Drawer <-> Deck 1 Canvas <-> Deck 2 Fullscreen Workbench via button or right-edge swipe-left)
+ * - Foldable (`600dp <= sw < 840dp`): Dual-pane Split (Deck 1 + Deck 2 side-by-side + Deck 0 Glass Drawer)
+ * - Tablet / Desktop (`sw >= 840dp`): Persistent 3-pane desktop topology (275dp Deck 0 + Deck 1 + Deck 2)
  */
 @Composable
 fun CodexAppRoot(
@@ -90,6 +104,7 @@ fun CodexAppRoot(
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val capabilities = rememberCodexVisualCapabilities()
+    val haptics = rememberCodexHaptics()
 
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
     val isDesktopThreePane = screenWidthDp >= 840
@@ -97,6 +112,7 @@ fun CodexAppRoot(
 
     val backStack = rememberNavBackStack(CodexRoute.Stage)
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val rootHazeState = rememberHazeState()
     var showCommandPalette by remember { mutableStateOf(false) }
 
     val chatController = CodexChatController.shared
@@ -123,15 +139,30 @@ fun CodexAppRoot(
         }
     }
 
-    val sidebarContent: @Composable (Modifier) -> Unit = { mod ->
+    fun openFileAtLine(guestPath: String, lineNumber: Int?) {
+        CodexWorkspaceController.shared.selectTab(ctx, CodexWorkspaceController.WorkspaceTab.Files)
+        CodexWorkspaceController.shared.openGuestPath(ctx, guestPath, lineNumber)
+        if (!isDesktopThreePane && !isSplitTwoPane) {
+            navigateTo(CodexRoute.Workbench)
+        }
+    }
+
+    fun openBrowserUrl(url: String) {
+        CodexWorkspaceController.shared.updateBrowserUrl(url)
+        openWorkbenchTab(CodexWorkspaceController.WorkspaceTab.Browser)
+    }
+
+    val sidebarContent: @Composable (Modifier, Boolean) -> Unit = { mod, useGlass ->
         CodexDeck0Sidebar(
             session = session,
             chatUi = chatUi,
             sidebarUi = sidebarUi,
-            onNewThread = {
+            hazeState = if (useGlass) rootHazeState else null,
+            capabilities = capabilities,
+            onNewThread = { cwdOverride, projectIdOverride ->
                 scope.launch { drawerState.close() }
                 navigateTo(CodexRoute.Stage)
-                chatController.startNewThread(ctx)
+                chatController.startNewThread(ctx, cwdOverride = cwdOverride, projectIdOverride = projectIdOverride)
             },
             onSelectThread = { id ->
                 scope.launch { drawerState.close() }
@@ -154,10 +185,6 @@ fun CodexAppRoot(
                 scope.launch { drawerState.close() }
                 openWorkbenchTab(CodexWorkspaceController.WorkspaceTab.Diff)
             },
-            onOpenModels = {
-                scope.launch { drawerState.close() }
-                navigateTo(CodexRoute.Models)
-            },
             onOpenSettings = {
                 scope.launch { drawerState.close() }
                 navigateTo(CodexRoute.Settings)
@@ -167,114 +194,153 @@ fun CodexAppRoot(
     }
 
     val navContent: @Composable () -> Unit = {
-        NavDisplay(
-            backStack = backStack,
-            onBack = {
-                if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
-            },
-            entryDecorators = listOf(
-                rememberSaveableStateHolderNavEntryDecorator(),
-                rememberViewModelStoreNavEntryDecorator(),
-            ),
-            entryProvider = entryProvider {
-                entry<CodexRoute.Stage> {
-                    if (isDesktopThreePane || isSplitTwoPane) {
-                        Row(modifier = Modifier.fillMaxSize().background(palette.bg)) {
-                            if (isDesktopThreePane) {
-                                sidebarContent(Modifier.width(275.dp).fillMaxHeight())
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .hazeSource(rootHazeState),
+        ) {
+            NavDisplay(
+                backStack = backStack,
+                onBack = {
+                    if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+                },
+                entryDecorators = listOf(
+                    rememberSaveableStateHolderNavEntryDecorator(),
+                    rememberViewModelStoreNavEntryDecorator(),
+                ),
+                entryProvider = entryProvider {
+                    entry<CodexRoute.Stage> {
+                        if (isDesktopThreePane || isSplitTwoPane) {
+                            Row(modifier = Modifier.fillMaxSize().background(palette.bg)) {
+                                if (isDesktopThreePane) {
+                                    sidebarContent(Modifier.width(275.dp).fillMaxHeight(), false)
+                                    VerticalDivider(color = palette.borderLight)
+                                }
+                                CodexDeck1Canvas(
+                                    capabilities = capabilities,
+                                    showDrawerButton = !isDesktopThreePane,
+                                    showWorkbenchButton = false,
+                                    onOpenDrawer = { scope.launch { drawerState.open() } },
+                                    onOpenCommandPalette = { showCommandPalette = true },
+                                    onOpenDiffWorkbench = { openWorkbenchTab(CodexWorkspaceController.WorkspaceTab.Diff) },
+                                    onOpenTerminalWorkbench = { openWorkbenchTab(CodexWorkspaceController.WorkspaceTab.Terminal) },
+                                    onOpenFileAtLine = ::openFileAtLine,
+                                    onOpenBrowserUrl = ::openBrowserUrl,
+                                    onOpenModelsScreen = { navigateTo(CodexRoute.Models) },
+                                    onOpenSettings = { navigateTo(CodexRoute.Settings) },
+                                    modifier = Modifier.weight(0.54f).fillMaxHeight(),
+                                )
                                 VerticalDivider(color = palette.borderLight)
+                                CodexDeck2Workbench(
+                                    showBackToChat = false,
+                                    onBackToChat = {},
+                                    onAttachFileToChat = { n, p -> chatController.addMentionedFile(n, p) },
+                                    onAttachImageToChat = { p -> chatController.addAttachedImage(p) },
+                                    onSendPromptToChat = { prompt -> chatController.injectIntoDraft(prompt) },
+                                    modifier = Modifier.weight(0.46f).fillMaxHeight(),
+                                )
                             }
-                            CodexDeck1Canvas(
-                                capabilities = capabilities,
-                                showDrawerButton = !isDesktopThreePane,
-                                showWorkbenchButton = false,
-                                onOpenDrawer = { scope.launch { drawerState.open() } },
-                                onOpenCommandPalette = { showCommandPalette = true },
-                                onOpenDiffWorkbench = { openWorkbenchTab(CodexWorkspaceController.WorkspaceTab.Diff) },
-                                onOpenTerminalWorkbench = { openWorkbenchTab(CodexWorkspaceController.WorkspaceTab.Terminal) },
-                                onOpenModelsScreen = { navigateTo(CodexRoute.Models) },
-                                modifier = Modifier.weight(0.54f).fillMaxHeight(),
-                            )
-                            VerticalDivider(color = palette.borderLight)
-                            CodexDeck2Workbench(
-                                showBackToChat = false,
-                                onBackToChat = {},
-                                onAttachFileToChat = { n, p -> chatController.addMentionedFile(n, p) },
-                                onSendPromptToChat = { prompt -> chatController.injectIntoDraft(prompt) },
-                                modifier = Modifier.weight(0.46f).fillMaxHeight(),
-                            )
+                        } else {
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                CodexDeck1Canvas(
+                                    capabilities = capabilities,
+                                    showDrawerButton = true,
+                                    showWorkbenchButton = true,
+                                    onOpenDrawer = { scope.launch { drawerState.open() } },
+                                    onOpenCommandPalette = { showCommandPalette = true },
+                                    onOpenDiffWorkbench = { openWorkbenchTab(CodexWorkspaceController.WorkspaceTab.Diff) },
+                                    onOpenTerminalWorkbench = { openWorkbenchTab(CodexWorkspaceController.WorkspaceTab.Terminal) },
+                                    onOpenFileAtLine = ::openFileAtLine,
+                                    onOpenBrowserUrl = ::openBrowserUrl,
+                                    onOpenModelsScreen = { navigateTo(CodexRoute.Models) },
+                                    onOpenSettings = { navigateTo(CodexRoute.Settings) },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                // Right-edge swipe-left hotspot (24dp strip) to smoothly enter Deck 2 Workbench
+                                var edgeDragX by remember { mutableFloatStateOf(0f) }
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .width(24.dp)
+                                        .fillMaxHeight(0.62f)
+                                        .pointerInput(Unit) {
+                                            detectHorizontalDragGestures(
+                                                onDragEnd = {
+                                                    if (edgeDragX < -54f) {
+                                                        haptics.swipeDetent(true)
+                                                        openWorkbenchTab(CodexWorkspaceController.WorkspaceTab.Diff)
+                                                    }
+                                                    edgeDragX = 0f
+                                                },
+                                                onDragCancel = { edgeDragX = 0f },
+                                                onHorizontalDrag = { _, delta -> edgeDragX += delta },
+                                            )
+                                        },
+                                )
+                            }
                         }
-                    } else {
-                        CodexDeck1Canvas(
-                            capabilities = capabilities,
-                            showDrawerButton = true,
-                            showWorkbenchButton = true,
-                            onOpenDrawer = { scope.launch { drawerState.open() } },
-                            onOpenCommandPalette = { showCommandPalette = true },
-                            onOpenDiffWorkbench = { openWorkbenchTab(CodexWorkspaceController.WorkspaceTab.Diff) },
-                            onOpenTerminalWorkbench = { openWorkbenchTab(CodexWorkspaceController.WorkspaceTab.Terminal) },
-                            onOpenModelsScreen = { navigateTo(CodexRoute.Models) },
+                    }
+
+                    entry<CodexRoute.Workbench> {
+                        CodexDeck2Workbench(
+                            showBackToChat = true,
+                            onBackToChat = {
+                                if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+                            },
+                            onAttachFileToChat = { n, p -> chatController.addMentionedFile(n, p) },
+                            onAttachImageToChat = { p -> chatController.addAttachedImage(p) },
+                            onSendPromptToChat = { prompt -> chatController.injectIntoDraft(prompt) },
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
-                }
 
-                entry<CodexRoute.Workbench> {
-                    CodexDeck2Workbench(
-                        showBackToChat = true,
-                        onBackToChat = {
-                            if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
-                        },
-                        onAttachFileToChat = { n, p -> chatController.addMentionedFile(n, p) },
-                        onSendPromptToChat = { prompt -> chatController.injectIntoDraft(prompt) },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-
-                entry<CodexRoute.Models> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(palette.bg)
-                            .statusBarsPadding()
-                            .navigationBarsPadding(),
-                    ) {
-                        Row(
+                    entry<CodexRoute.Models> {
+                        Column(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .background(palette.surfaceWell)
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                                .fillMaxSize()
+                                .background(palette.bg)
+                                .statusBarsPadding()
+                                .navigationBarsPadding(),
                         ) {
-                            IconButton(
-                                onClick = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
-                                modifier = Modifier.size(36.dp),
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(palette.bg)
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Icon(Lucide.ArrowLeft, null, tint = palette.ink, modifier = Modifier.size(18.dp))
+                                IconButton(
+                                    onClick = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(Lucide.ArrowLeft, null, tint = palette.ink, modifier = Modifier.size(18.dp))
+                                }
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = tr("模型与账户", "Models & Account"),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = palette.ink,
+                                )
                             }
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = tr("双通道模型与账户", "Models & Account"),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = palette.ink,
-                            )
-                        }
-                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                            CodexModelsScreen()
+                            HorizontalDivider(color = palette.borderLight)
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                CodexModelsScreen()
+                            }
                         }
                     }
-                }
 
-                entry<CodexRoute.Settings> {
-                    CodexSettingsScreen(
-                        capabilities = capabilities,
-                        onBack = {
-                            if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
-                        },
-                    )
-                }
-            },
-        )
+                    entry<CodexRoute.Settings> {
+                        CodexSettingsScreen(
+                            capabilities = capabilities,
+                            onOpenModels = { navigateTo(CodexRoute.Models) },
+                            onBack = {
+                                if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+                            },
+                        )
+                    }
+                },
+            )
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(palette.bg)) {
@@ -288,10 +354,10 @@ fun CodexAppRoot(
                 drawerContent = {
                     val drawerWidthDp = (screenWidthDp * 0.86f).coerceIn(260f, 340f).dp
                     ModalDrawerSheet(
-                        drawerContainerColor = palette.bgUnder,
+                        drawerContainerColor = Color.Transparent,
                         modifier = Modifier.width(drawerWidthDp),
                     ) {
-                        sidebarContent(Modifier.fillMaxSize())
+                        sidebarContent(Modifier.fillMaxSize(), true)
                     }
                 },
                 content = navContent,
@@ -302,7 +368,7 @@ fun CodexAppRoot(
             CodexCommandPaletteOverlay(
                 threads = chatUi.threads,
                 fileSuggestions = chatUi.fileSuggestions,
-                hazeState = null,
+                hazeState = rootHazeState,
                 capabilities = capabilities,
                 onSelectThread = { id ->
                     navigateTo(CodexRoute.Stage)
@@ -319,7 +385,6 @@ fun CodexAppRoot(
                 onOpenFiles = { openWorkbenchTab(CodexWorkspaceController.WorkspaceTab.Files) },
                 onOpenTerminal = { openWorkbenchTab(CodexWorkspaceController.WorkspaceTab.Terminal) },
                 onOpenBrowser = { openWorkbenchTab(CodexWorkspaceController.WorkspaceTab.Browser) },
-                onOpenModels = { navigateTo(CodexRoute.Models) },
                 onOpenSettings = { navigateTo(CodexRoute.Settings) },
                 onDismiss = { showCommandPalette = false },
             )

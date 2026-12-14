@@ -135,3 +135,4 @@ data class RenderConfig(
 val LocalRenderStyle = compositionLocalOf { RenderStyle.DefaultDark }
 val LocalRenderConfig = compositionLocalOf { RenderConfig() }
 val LocalRowToggleAnchor = compositionLocalOf<(() -> Unit)?> { null }
+val LocalCodexLinkHandler = compositionLocalOf<((String) -> Unit)?> { null }

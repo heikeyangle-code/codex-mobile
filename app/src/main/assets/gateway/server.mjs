@@ -93,17 +93,50 @@ function joinBaseUrl(baseUrl, suffix) {
   return `${clean}${suffix}`;
 }
 
+function extractUpstreamErrorMessage(errText, status) {
+  try {
+    const parsed = JSON.parse(errText);
+    const msg = parsed?.error?.message || parsed?.message || parsed?.detail;
+    if (typeof msg === "string" && msg.trim()) return msg.trim().slice(0, 600);
+  } catch {
+    // plain text body
+  }
+  const trimmed = String(errText || "").trim();
+  return trimmed ? trimmed.slice(0, 600) : `Upstream HTTP ${status}`;
+}
+
 async function handleUpstreamOpenAIChat(body, provider, res, stream) {
   const upstreamUrl = joinBaseUrl(provider.baseUrl, "/chat/completions");
   const reqPayload = buildOpenAIChatRequest({ ...body, stream }, provider);
-  const upstream = await fetch(upstreamUrl, {
+  const headers = buildUpstreamHeaders(provider, "openai-completions");
+  let upstream = await fetch(upstreamUrl, {
     method: "POST",
-    headers: buildUpstreamHeaders(provider, "openai-completions"),
+    headers,
     body: JSON.stringify(reqPayload),
   });
+  // Transparent compatibility retry: some OpenAI-compatible proxies reject optional
+  // `reasoning_effort`, `enable_thinking`, or `stream_options` with HTTP 400/422.
+  if (
+    (upstream.status === 400 || upstream.status === 422) &&
+    (reqPayload.reasoning_effort !== undefined ||
+      reqPayload.enable_thinking !== undefined ||
+      reqPayload.stream_options !== undefined)
+  ) {
+    const fallbackPayload = { ...reqPayload };
+    delete fallbackPayload.reasoning_effort;
+    delete fallbackPayload.enable_thinking;
+    delete fallbackPayload.stream_options;
+    upstream = await fetch(upstreamUrl, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(fallbackPayload),
+    });
+  }
   if (!upstream.ok) {
     const errText = await upstream.text();
-    sendJson(res, upstream.status, { error: { message: errText.slice(0, 600), type: "upstream_error" } });
+    const message = extractUpstreamErrorMessage(errText, upstream.status);
+    console.error(`[gateway] upstream ${upstreamUrl} returned ${upstream.status}: ${message}`);
+    sendJson(res, upstream.status, { error: { message, type: "upstream_error" } });
     return;
   }
 
@@ -406,12 +439,34 @@ export function createGatewayServer({
         ...provider,
         api: modelOverride?.api || provider.api || "openai-completions",
         baseUrl: modelOverride?.baseUrl || provider.baseUrl,
+        modelReasoning: modelOverride?.reasoning === true,
         compat: { ...(provider.compat || {}), ...(modelOverride?.compat || {}) },
       };
 
       const stream = body.stream !== false;
       try {
         switch (effectiveProvider.api) {
+          case "openai-responses":
+          case "azure-openai-responses": {
+            const upstreamUrl = joinBaseUrl(effectiveProvider.baseUrl, "/responses");
+            const upstream = await fetch(upstreamUrl, {
+              method: "POST",
+              headers: buildUpstreamHeaders(effectiveProvider, effectiveProvider.api),
+              body: JSON.stringify(body),
+            });
+            const ct = upstream.headers.get("content-type") || (stream ? "text/event-stream; charset=utf-8" : "application/json");
+            res.writeHead(upstream.status, { "content-type": ct });
+            if (upstream.body) {
+              const reader = upstream.body.getReader();
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                res.write(Buffer.from(value));
+              }
+            }
+            res.end();
+            return;
+          }
           case "anthropic-messages":
             await handleUpstreamAnthropic(body, effectiveProvider, res, stream);
             return;
@@ -425,6 +480,7 @@ export function createGatewayServer({
             return;
         }
       } catch (err) {
+        console.error(`[gateway] upstream request failed:`, err);
         if (!res.headersSent) {
           sendJson(res, 502, { error: { message: err?.message || "Gateway upstream error" } });
         } else {

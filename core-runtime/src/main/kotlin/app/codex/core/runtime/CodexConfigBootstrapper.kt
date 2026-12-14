@@ -51,7 +51,45 @@ object CodexConfigBootstrapper {
         if (!hasRootKey(content, "approval_policy")) {
             content = upsertRootKey(content, "approval_policy", "\"on-request\"")
         }
+        // Upstream codex rust-v0.177.4 enables features.code_mode_host by default, which
+        // emits a noisy warning when codex-code-mode-host is not shipped alongside codex.
+        if (!hasTableKey(content, "features", "code_mode_host")) {
+            content = upsertTableKey(content, "features", "code_mode_host", "false")
+        }
+        if (!hasTableKey(content, "features", "code_mode")) {
+            content = upsertTableKey(content, "features", "code_mode", "false")
+        }
         return if (content.endsWith("\n")) content else "$content\n"
+    }
+
+    fun readRootString(codexHome: File, key: String): String? {
+        val file = File(codexHome, CONFIG_FILE_NAME)
+        if (!file.isFile) return null
+        val content = runCatching { file.readText() }.getOrNull() ?: return null
+        for (line in content.lineSequence()) {
+            if (TABLE_HEADER_RE.matches(line)) return null
+            val m = ROOT_KEY_RE.matchEntire(line) ?: continue
+            if (m.groupValues[1] == key) {
+                return m.groupValues[2].trim().trim('"', '\'')
+            }
+        }
+        return null
+    }
+
+    fun hasTableKey(content: String, tableName: String, key: String): Boolean {
+        val header = "[$tableName]"
+        var inTable = false
+        for (line in content.replace("\r\n", "\n").lineSequence()) {
+            val trimmed = line.trim()
+            if (TABLE_HEADER_RE.matches(line)) {
+                inTable = trimmed == header
+                continue
+            }
+            if (!inTable) continue
+            val m = ROOT_KEY_RE.matchEntire(line) ?: continue
+            if (m.groupValues[1] == key) return true
+        }
+        return false
     }
 
     fun upsertRootString(codexHome: File, key: String, value: String) {

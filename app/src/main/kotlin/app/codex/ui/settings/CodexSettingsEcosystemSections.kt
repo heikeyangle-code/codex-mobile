@@ -1,0 +1,1136 @@
+package app.codex.ui.settings
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.codex.core.i18n.tr
+import app.codex.core.runtime.GuestEngine
+import app.codex.core.runtime.termux.GuestSystem
+import app.codex.ui.models.CodexChip
+import app.codex.ui.models.CodexInsetField
+import app.codex.ui.models.CodexSearchField
+import app.codex.ui.models.CodexSegmentedTrack
+import app.codex.ui.models.DestructiveAction
+import app.codex.ui.models.FormActionChip
+import app.codex.ui.models.ModelsCard
+import app.codex.ui.models.ModelsCardPadding
+import app.codex.ui.models.ModelsDivider
+import app.codex.ui.models.ModelsPageHorizontal
+import app.codex.ui.models.ModelsSectionLabel
+import app.codex.ui.models.ModelsToggleRow
+import app.codex.ui.models.PrimaryAction
+import app.codex.ui.models.SecondaryAction
+import app.codex.ui.models.TagPill
+import app.codex.ui.runtime.CodexRuntimeController
+import app.codex.ui.theme.CodexTabularMonoStyle
+import app.codex.ui.theme.LocalCodexPalette
+import com.composables.icons.lucide.Activity
+import com.composables.icons.lucide.BatteryCharging
+import com.composables.icons.lucide.ChevronDown
+import com.composables.icons.lucide.ChevronRight
+import com.composables.icons.lucide.Copy
+import com.composables.icons.lucide.FileCode2
+import com.composables.icons.lucide.FolderPlus
+import com.composables.icons.lucide.HardDrive
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.MessageSquare
+import com.composables.icons.lucide.Plug
+import com.composables.icons.lucide.Plus
+import com.composables.icons.lucide.RefreshCw
+import com.composables.icons.lucide.RotateCcw
+import com.composables.icons.lucide.Send
+import com.composables.icons.lucide.Server
+import com.composables.icons.lucide.Sparkles
+import com.composables.icons.lucide.Trash2
+import com.composables.icons.lucide.Wrench
+
+/**
+ * Tab 1 (Ecosystem): MCP Servers (with resource/tool inspection), Skills (+ extra roots),
+ * Plugins & Marketplaces (live search, install, detail, reconcile, add/upgrade/remove),
+ * Apps/Connectors, Hooks, and Experimental Features.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun CodexSettingsEcosystemTab(
+    eco: CodexEcosystemController.EcosystemUiState,
+    ecoController: CodexEcosystemController,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalCodexPalette.current
+    val ctx = LocalContext.current
+
+    var expandedMcp by remember { mutableStateOf<String?>(null) }
+    var mcpToolTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var mcpToolArgsDraft by remember { mutableStateOf("{}") }
+    var showSkillRootsDialog by remember { mutableStateOf(false) }
+    var skillRootsDraft by remember { mutableStateOf("") }
+    var showAddMarketplaceDialog by remember { mutableStateOf(false) }
+    var marketplaceSourceDraft by remember { mutableStateOf("") }
+    var marketplaceRefDraft by remember { mutableStateOf("") }
+
+    LazyColumn(
+        modifier = modifier,
+        contentPadding = PaddingValues(top = 8.dp, bottom = 36.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // 1. MCP Servers
+        item(key = "eco_mcp_hdr") {
+            ModelsSectionLabel(
+                text = tr("MCP 服务器（${eco.mcpServers.size}）", "MCP Servers (${eco.mcpServers.size})"),
+                trailing = {
+                    FormActionChip(
+                        label = tr("全部重载", "Reload All"),
+                        icon = Lucide.RefreshCw,
+                        accent = true,
+                        onClick = { ecoController.reloadMcpServers(ctx) },
+                    )
+                },
+            )
+        }
+        item(key = "eco_mcp_card") {
+            ModelsCard {
+                if (eco.mcpServers.isEmpty()) {
+                    Text(
+                        text = tr("尚未配置 MCP 服务器，可在 config.toml 中添加 [mcp_servers]。", "No MCP servers configured. Add [mcp_servers] in config.toml."),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.inkMuted,
+                        modifier = Modifier.padding(ModelsCardPadding),
+                    )
+                } else {
+                    Column {
+                        eco.mcpServers.forEachIndexed { idx, srv ->
+                            if (idx > 0) ModelsDivider(startIndent = ModelsCardPadding)
+                            val isExpanded = expandedMcp == srv.name
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { expandedMcp = if (isExpanded) null else srv.name }
+                                    .padding(horizontal = ModelsCardPadding, vertical = 11.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(Lucide.Plug, null, tint = p.accent, modifier = Modifier.size(15.dp))
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(srv.name, style = CodexTabularMonoStyle.copy(fontWeight = FontWeight.SemiBold), color = p.ink)
+                                        Text(
+                                            text = "${srv.toolCount} tools · ${srv.resources.size} resources · ${srv.authStatus}",
+                                            style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp),
+                                            color = p.inkMuted,
+                                        )
+                                    }
+                                    if (srv.authStatus.contains("oauth", ignoreCase = true) ||
+                                        srv.authStatus.contains("unauth", ignoreCase = true)
+                                    ) {
+                                        FormActionChip(
+                                            label = "OAuth",
+                                            accent = true,
+                                            onClick = { ecoController.startMcpOAuth(ctx, srv.name) },
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = if (isExpanded) Lucide.ChevronDown else Lucide.ChevronRight,
+                                        contentDescription = null,
+                                        tint = p.inkMuted,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                                srv.toolsError?.takeIf { it.isNotBlank() }?.let { err ->
+                                    Text(err, style = MaterialTheme.typography.bodySmall, color = p.danger)
+                                }
+                                if (isExpanded) {
+                                    if (srv.toolNames.isNotEmpty()) {
+                                        Text(
+                                            text = tr("点击工具直接测试调用（mcpServer/tool/call）", "Tap any tool to test call (mcpServer/tool/call)"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = p.inkMuted,
+                                        )
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            srv.toolNames.take(18).forEach { toolName ->
+                                                CodexChip(
+                                                    text = toolName,
+                                                    onClick = {
+                                                        mcpToolArgsDraft = "{}"
+                                                        mcpToolTarget = srv.name to toolName
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (srv.resources.isNotEmpty()) {
+                                        Text(
+                                            text = tr("资源列表（点击读取）", "Resources (tap to read)"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = p.inkMuted,
+                                        )
+                                        srv.resources.take(10).forEach { res ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(p.surfaceWell)
+                                                    .clickable { ecoController.readMcpResource(srv.name, res.uri) }
+                                                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                            ) {
+                                                Text(
+                                                    text = res.name.ifBlank { res.uri },
+                                                    style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
+                                                    color = p.ink,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                Text(tr("读取", "Read"), style = MaterialTheme.typography.labelSmall, color = p.accent)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Skills
+        item(key = "eco_skills_hdr") {
+            ModelsSectionLabel(
+                text = tr("Skills 技能（${eco.skills.size}）", "Skills (${eco.skills.size})"),
+                trailing = {
+                    FormActionChip(
+                        label = tr("附加目录", "Extra Roots"),
+                        icon = Lucide.FolderPlus,
+                        onClick = { showSkillRootsDialog = true },
+                    )
+                },
+            )
+        }
+        item(key = "eco_skills_card") {
+            ModelsCard {
+                if (eco.skills.isEmpty()) {
+                    Text(
+                        text = tr("未发现技能，可通过附加目录加载自定义 SKILL.md。", "No skills found. Add extra roots to load custom SKILL.md folders."),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.inkMuted,
+                        modifier = Modifier.padding(ModelsCardPadding),
+                    )
+                } else {
+                    Column {
+                        eco.skills.forEachIndexed { idx, sk ->
+                            if (idx > 0) ModelsDivider(startIndent = ModelsCardPadding)
+                            ModelsToggleRow(
+                                title = "$${sk.name}",
+                                supporting = sk.description.ifBlank { sk.path },
+                                checked = sk.enabled,
+                                onCheckedChange = { ecoController.toggleSkill(ctx, sk) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Plugins & Marketplaces
+        item(key = "eco_plugins_hdr") {
+            ModelsSectionLabel(
+                text = tr("插件与市场（${eco.plugins.size}）", "Plugins & Marketplaces (${eco.plugins.size})"),
+                trailing = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FormActionChip(
+                            label = tr("同步", "Sync"),
+                            icon = Lucide.RefreshCw,
+                            onClick = { ecoController.reconcilePlugins(ctx) },
+                        )
+                        FormActionChip(
+                            label = tr("添加市场", "Add"),
+                            icon = Lucide.Plus,
+                            accent = true,
+                            onClick = { showAddMarketplaceDialog = true },
+                        )
+                    }
+                },
+            )
+        }
+        item(key = "eco_plugins_search") {
+            CodexSearchField(
+                value = eco.pluginSearchQuery,
+                onValueChange = { ecoController.searchPlugins(it) },
+                placeholder = tr("搜索插件市场（plugin/search）…", "Search plugins (plugin/search)…"),
+                modifier = Modifier.padding(horizontal = ModelsPageHorizontal),
+            )
+        }
+        item(key = "eco_plugins_card") {
+            val listToShow = if (eco.pluginSearchQuery.isNotBlank()) eco.pluginSearchResults else eco.plugins
+            ModelsCard {
+                Column {
+                    if (eco.marketplaces.isNotEmpty() && eco.pluginSearchQuery.isBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = ModelsCardPadding, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            FlowRow(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                eco.marketplaces.forEach { mk ->
+                                    TagPill(mk.displayName?.takeIf { it.isNotBlank() } ?: mk.name)
+                                }
+                            }
+                            FormActionChip(
+                                label = tr("升级市场", "Upgrade"),
+                                onClick = { ecoController.upgradeMarketplaces(ctx) },
+                            )
+                        }
+                        ModelsDivider()
+                    }
+                    if (listToShow.isEmpty()) {
+                        Text(
+                            text = if (eco.pluginSearching) {
+                                tr("正在检索插件…", "Searching plugins…")
+                            } else if (eco.pluginSearchQuery.isNotBlank()) {
+                                tr("未找到匹配插件", "No matching plugins")
+                            } else {
+                                tr("暂无已安装插件", "No plugins installed yet")
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = p.inkMuted,
+                            modifier = Modifier.padding(ModelsCardPadding),
+                        )
+                    } else {
+                        listToShow.forEachIndexed { idx, pl ->
+                            if (idx > 0) ModelsDivider(startIndent = ModelsCardPadding)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { ecoController.inspectPlugin(pl) }
+                                    .padding(horizontal = ModelsCardPadding, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            text = pl.displayTitle,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                            color = p.ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (pl.installed) TagPill(tr("已装", "Installed"), tone = p.success)
+                                    }
+                                    if (pl.displayDescription.isNotBlank()) {
+                                        Text(
+                                            text = pl.displayDescription,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = p.inkMuted,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                if (pl.installed) {
+                                    FormActionChip(
+                                        label = tr("卸载", "Remove"),
+                                        onClick = { ecoController.uninstallPlugin(ctx, pl.id) },
+                                    )
+                                } else {
+                                    FormActionChip(
+                                        label = tr("安装", "Install"),
+                                        accent = true,
+                                        onClick = { ecoController.installPlugin(ctx, pl) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Apps / Connectors & Hooks
+        if (eco.apps.isNotEmpty() || eco.hooks.isNotEmpty()) {
+            item(key = "eco_apps_hooks_hdr") {
+                ModelsSectionLabel(
+                    text = tr(
+                        "连接器 Apps（${eco.apps.size}）与 Hooks（${eco.hooks.size}）",
+                        "Apps (${eco.apps.size}) & Hooks (${eco.hooks.size})",
+                    ),
+                )
+            }
+            item(key = "eco_apps_hooks_card") {
+                ModelsCard {
+                    Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (eco.apps.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                eco.apps.forEach { app ->
+                                    TagPill(
+                                        text = app.name.ifBlank { app.id },
+                                        tone = if (app.isEnabled) p.accent else null,
+                                    )
+                                }
+                            }
+                        }
+                        if (eco.hooks.isNotEmpty()) {
+                            if (eco.apps.isNotEmpty()) ModelsDivider()
+                            eco.hooks.take(10).forEach { hook ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(hook.displayTitle, style = CodexTabularMonoStyle.copy(fontSize = 11.5.sp), color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            text = "${hook.event} · ${hook.handlerType}",
+                                            style = CodexTabularMonoStyle.copy(fontSize = 10.sp),
+                                            color = p.inkMuted,
+                                        )
+                                    }
+                                    TagPill(
+                                        text = if (hook.enabled) tr("启用", "On") else tr("禁用", "Off"),
+                                        tone = if (hook.enabled) p.success else null,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. Experimental Features
+        if (eco.experimentalFeatures.isNotEmpty()) {
+            item(key = "eco_exp_hdr") {
+                ModelsSectionLabel(tr("实验特性（${eco.experimentalFeatures.size}）", "Experimental Features (${eco.experimentalFeatures.size})"))
+            }
+            item(key = "eco_exp_card") {
+                ModelsCard {
+                    Column {
+                        eco.experimentalFeatures.forEachIndexed { idx, feat ->
+                            if (idx > 0) ModelsDivider(startIndent = ModelsCardPadding)
+                            ModelsToggleRow(
+                                title = feat.displayName?.takeIf { it.isNotBlank() } ?: feat.name,
+                                supporting = feat.description.orEmpty().ifBlank { feat.stage },
+                                checked = feat.enabled,
+                                onCheckedChange = { ecoController.toggleExperimentalFeature(ctx, feat) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Dialog: Add Extra Skill Roots
+    if (showSkillRootsDialog) {
+        AlertDialog(
+            onDismissRequest = { showSkillRootsDialog = false },
+            containerColor = p.surfaceElevated,
+            title = { Text(tr("设置 Skills 附加扫描目录", "Set Extra Skill Roots"), color = p.ink) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = tr("每行一个绝对路径（留空则清除附加目录）。", "One absolute path per line (leave empty to clear)."),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.inkMuted,
+                    )
+                    CodexInsetField(
+                        value = skillRootsDraft,
+                        onValueChange = { skillRootsDraft = it },
+                        placeholder = "/home/user/.agents/skills",
+                        singleLine = false,
+                        minHeight = 76.dp,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        ecoController.setSkillExtraRoots(ctx, skillRootsDraft)
+                        showSkillRootsDialog = false
+                    },
+                ) { Text(tr("保存", "Save"), color = p.accent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSkillRootsDialog = false }) { Text(tr("取消", "Cancel"), color = p.inkSecondary) }
+            },
+        )
+    }
+
+    // Dialog: Add Plugin Marketplace
+    if (showAddMarketplaceDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddMarketplaceDialog = false },
+            containerColor = p.surfaceElevated,
+            title = { Text(tr("添加插件市场", "Add Plugin Marketplace"), color = p.ink) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CodexInsetField(
+                        value = marketplaceSourceDraft,
+                        onValueChange = { marketplaceSourceDraft = it },
+                        placeholder = tr("Git 仓库 URL 或本地路径", "Git URL or local path"),
+                    )
+                    CodexInsetField(
+                        value = marketplaceRefDraft,
+                        onValueChange = { marketplaceRefDraft = it },
+                        placeholder = tr("可选分支 / Tag（如 main）", "Optional branch / tag (e.g. main)"),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = marketplaceSourceDraft.isNotBlank(),
+                    onClick = {
+                        ecoController.addMarketplace(ctx, marketplaceSourceDraft, marketplaceRefDraft)
+                        marketplaceSourceDraft = ""
+                        marketplaceRefDraft = ""
+                        showAddMarketplaceDialog = false
+                    },
+                ) { Text(tr("添加", "Add"), color = p.accent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddMarketplaceDialog = false }) { Text(tr("取消", "Cancel"), color = p.inkSecondary) }
+            },
+        )
+    }
+
+    // Dialog: Plugin Detail (`plugin/read`)
+    eco.selectedPluginDetail?.let { detail ->
+        AlertDialog(
+            onDismissRequest = { ecoController.clearPluginDetail() },
+            containerColor = p.surfaceElevated,
+            title = { Text(detail.summary.displayTitle, color = p.ink) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val desc = detail.description?.takeIf { it.isNotBlank() } ?: detail.summary.displayDescription
+                    if (desc.isNotBlank()) {
+                        Text(desc, style = MaterialTheme.typography.bodySmall, color = p.inkSecondary)
+                    }
+                    if (detail.marketplaceName.isNotBlank()) {
+                        TagPill("${tr("市场", "Marketplace")}: ${detail.marketplaceName}")
+                    }
+                    if (detail.skills.isNotEmpty()) {
+                        Text(
+                            text = "${tr("包含技能", "Skills")}: ${detail.skills.joinToString(", ") { "$${it.name}" }}",
+                            style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
+                            color = p.ink,
+                        )
+                    }
+                    if (detail.mcpServers.isNotEmpty()) {
+                        Text(
+                            text = "MCP: ${detail.mcpServers.joinToString(", ")}",
+                            style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
+                            color = p.ink,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                if (detail.summary.installed) {
+                    TextButton(onClick = { ecoController.uninstallPlugin(ctx, detail.summary.id) }) {
+                        Text(tr("卸载", "Uninstall"), color = p.danger)
+                    }
+                } else {
+                    TextButton(
+                        onClick = {
+                            ecoController.installPlugin(ctx, detail.summary)
+                            ecoController.clearPluginDetail()
+                        },
+                    ) { Text(tr("安装", "Install"), color = p.accent) }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { ecoController.clearPluginDetail() }) { Text(tr("关闭", "Close"), color = p.inkSecondary) }
+            },
+        )
+    }
+
+    // Dialog: MCP Tool Call
+    mcpToolTarget?.let { (server, tool) ->
+        AlertDialog(
+            onDismissRequest = { mcpToolTarget = null },
+            containerColor = p.surfaceElevated,
+            title = { Text("$server / $tool", style = CodexTabularMonoStyle, color = p.ink) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(tr("输入 JSON 参数对象：", "JSON arguments object:"), style = MaterialTheme.typography.bodySmall, color = p.inkMuted)
+                    CodexInsetField(
+                        value = mcpToolArgsDraft,
+                        onValueChange = { mcpToolArgsDraft = it },
+                        placeholder = "{}",
+                        singleLine = false,
+                        minHeight = 84.dp,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        ecoController.callMcpTool(server, tool, mcpToolArgsDraft)
+                        mcpToolTarget = null
+                    },
+                ) { Text(tr("执行", "Run"), color = p.accent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { mcpToolTarget = null }) { Text(tr("取消", "Cancel"), color = p.inkSecondary) }
+            },
+        )
+    }
+
+    // Dialog: MCP Resource / Tool Inspection Output
+    if (!eco.mcpInspectionOutput.isNullOrBlank()) {
+        AlertDialog(
+            onDismissRequest = { ecoController.clearMcpInspection() },
+            containerColor = p.surfaceElevated,
+            title = { Text(eco.mcpInspectionTitle.orEmpty(), style = CodexTabularMonoStyle, color = p.ink) },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(p.surfaceWell)
+                        .padding(10.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        text = eco.mcpInspectionOutput.orEmpty(),
+                        style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
+                        color = p.ink,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { ecoController.clearMcpInspection() }) { Text(tr("关闭", "Close"), color = p.accent) }
+            },
+        )
+    }
+}
+
+/**
+ * Tab 2 (System & Runtime): Dual-OS Runtime Environment (Ubuntu 24.04 4-Engine / Native Termux),
+ * Remote Control Pairing & Paired Clients, External Agent Config Import,
+ * Memory / Rollout / Live Diagnostics / Feedback, and atomic `config.toml` Editor.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun CodexSettingsSystemTab(
+    eco: CodexEcosystemController.EcosystemUiState,
+    ecoController: CodexEcosystemController,
+    rt: CodexRuntimeController.RuntimeUiState,
+    rtController: CodexRuntimeController,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalCodexPalette.current
+    val ctx = LocalContext.current
+
+    var showConfigEditor by remember { mutableStateOf(false) }
+    var configDraft by remember(eco.configTomlContent) { mutableStateOf(eco.configTomlContent) }
+    var showFeedbackDialog by remember { mutableStateOf(false) }
+    var feedbackClass by remember { mutableStateOf("bug") }
+    var feedbackReason by remember { mutableStateOf("") }
+    var feedbackIncludeLogs by remember { mutableStateOf(true) }
+
+    LazyColumn(
+        modifier = modifier,
+        contentPadding = PaddingValues(top = 8.dp, bottom = 36.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // 1. Dual-OS Runtime Environment (cleanly housed inside Settings!)
+        item(key = "sys_runtime_hdr") {
+            ModelsSectionLabel(tr("双系统运行环境", "Dual-OS Runtime Environment"))
+        }
+        item(key = "sys_runtime_card") {
+            ModelsCard {
+                Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Lucide.HardDrive, null, tint = p.accent, modifier = Modifier.size(15.dp))
+                        Text(
+                            text = tr("Ubuntu 24.04 与 Native Termux 物理平级隔离", "Isolated Ubuntu 24.04 & Native Termux runtimes"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = p.inkSecondary,
+                        )
+                    }
+                    CodexSegmentedTrack(
+                        options = listOf("Ubuntu 24.04", "Native Termux"),
+                        selectedIndex = if (rt.activeSystem == GuestSystem.Ubuntu) 0 else 1,
+                        onSelect = { idx ->
+                            rtController.switchSystem(ctx, if (idx == 0) GuestSystem.Ubuntu else GuestSystem.Termux)
+                        },
+                    )
+                    if (rt.activeSystem == GuestSystem.Ubuntu) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = tr("容器引擎", "Container Engine"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = p.inkMuted,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                GuestEngine.entries.forEach { engine ->
+                                    CodexChip(
+                                        text = engine.name,
+                                        selected = rt.activeEngine == engine,
+                                        onClick = { rtController.selectEngine(ctx, engine) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        text = rt.stepDetail.ifBlank { rt.stepLabel }.ifBlank { "${rt.activeSystem.name} · ${rt.activeEngine.name}" },
+                        style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
+                        color = p.inkMuted,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        SecondaryAction(
+                            text = tr("重启服务", "Restart Server"),
+                            modifier = Modifier.weight(1f),
+                            onClick = { rtController.restartAppServer(ctx) },
+                        )
+                        SecondaryAction(
+                            text = tr("无损修复", "Repair Runtime"),
+                            modifier = Modifier.weight(1f),
+                            onClick = { rtController.boot(ctx, repair = true) },
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Remote Control & Paired Clients
+        item(key = "sys_remote_hdr") {
+            ModelsSectionLabel(tr("远程控制与已配对设备", "Remote Control & Paired Devices"))
+        }
+        item(key = "sys_remote_card") {
+            ModelsCard {
+                Column {
+                    val rcEnabled = eco.remoteControl?.enabled == true
+                    ModelsToggleRow(
+                        title = tr("启用 Codex 远程控制", "Enable Codex Remote Control"),
+                        supporting = tr(
+                            "状态：${eco.remoteControl?.status ?: "disabled"} · 已连接 ${eco.remoteClients.size} 台设备",
+                            "Status: ${eco.remoteControl?.status ?: "disabled"} · ${eco.remoteClients.size} client(s)",
+                        ),
+                        checked = rcEnabled,
+                        onCheckedChange = { ecoController.toggleRemoteControl(ctx, it) },
+                    )
+                    ModelsDivider()
+                    Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                        eco.remotePairing?.let { pair ->
+                            val code = pair.displayCode
+                            if (!code.isNullOrBlank()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(p.accentSoft)
+                                        .border(0.5.dp, p.accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (pair.claimed) tr("已配对成功", "Paired") else tr("手动配对码", "Pairing Code"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = p.accent,
+                                        )
+                                        Text(
+                                            text = code,
+                                            style = CodexTabularMonoStyle.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
+                                            color = p.ink,
+                                        )
+                                    }
+                                    FormActionChip(
+                                        label = tr("复制", "Copy"),
+                                        icon = Lucide.Copy,
+                                        onClick = {
+                                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cm.setPrimaryClip(ClipData.newPlainText("Codex Pairing Code", code))
+                                        },
+                                    )
+                                    FormActionChip(
+                                        label = tr("检查", "Check"),
+                                        accent = true,
+                                        onClick = { ecoController.checkRemotePairingStatus(ctx) },
+                                    )
+                                }
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FormActionChip(
+                                label = tr("生成配对码", "Generate Pairing Code"),
+                                icon = Lucide.Server,
+                                accent = true,
+                                onClick = { ecoController.startRemotePairing() },
+                            )
+                        }
+                        if (eco.remoteClients.isNotEmpty()) {
+                            ModelsDivider()
+                            eco.remoteClients.forEach { rc ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(rc.label, style = MaterialTheme.typography.bodyMedium, color = p.ink)
+                                        val meta = listOfNotNull(rc.platform, rc.osVersion, rc.appVersion).joinToString(" · ")
+                                        if (meta.isNotBlank()) {
+                                            Text(meta, style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp), color = p.inkMuted)
+                                        }
+                                    }
+                                    FormActionChip(
+                                        label = tr("撤销", "Revoke"),
+                                        onClick = { ecoController.revokeRemoteClient(ctx, rc) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. External Agent Config Detection & Import
+        if (eco.externalConfigs.isNotEmpty() || eco.importHistories.isNotEmpty()) {
+            item(key = "sys_ext_cfg_hdr") {
+                ModelsSectionLabel(
+                    text = tr("外部代理配置迁移（${eco.externalConfigs.size}）", "External Config Migration (${eco.externalConfigs.size})"),
+                )
+            }
+            item(key = "sys_ext_cfg_card") {
+                ModelsCard {
+                    Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        eco.externalConfigs.forEach { item ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(item.displayLabel, style = MaterialTheme.typography.labelMedium, color = p.ink)
+                                    Text(item.description.ifBlank { item.cwd.orEmpty() }, style = MaterialTheme.typography.bodySmall, color = p.inkMuted, maxLines = 2)
+                                }
+                                FormActionChip(
+                                    label = tr("导入", "Import"),
+                                    accent = true,
+                                    onClick = { ecoController.importExternalConfigs(ctx, listOf(item)) },
+                                )
+                            }
+                        }
+                        if (eco.externalConfigs.size > 1) {
+                            PrimaryAction(
+                                text = tr("一键全部导入（${eco.externalConfigs.size}）", "Import All (${eco.externalConfigs.size})"),
+                                fullWidth = true,
+                                onClick = { ecoController.importExternalConfigs(ctx, eco.externalConfigs) },
+                            )
+                        }
+                        if (eco.importHistories.isNotEmpty()) {
+                            Text(
+                                text = tr(
+                                    "历史导入记录：${eco.importHistories.size} 次",
+                                    "Import history: ${eco.importHistories.size} run(s)",
+                                ),
+                                style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp),
+                                color = p.inkMuted,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Memory, Storage, Diagnostics & Feedback
+        item(key = "sys_diag_hdr") {
+            ModelsSectionLabel(
+                text = tr("记忆库、诊断与反馈", "Memory, Diagnostics & Feedback"),
+                trailing = {
+                    FormActionChip(
+                        label = tr("刷新诊断", "Refresh"),
+                        icon = Lucide.Activity,
+                        onClick = { ecoController.refreshDiagnostics() },
+                    )
+                },
+            )
+        }
+        item(key = "sys_diag_card") {
+            ModelsCard {
+                Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    eco.memoryStatus?.let { mem ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = tr("跨会话记忆库", "Cross-Thread Memory"),
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = p.ink,
+                            )
+                            TagPill(
+                                text = tr(
+                                    "已沉淀 ${mem.v2ConsolidatedThreads} 会话",
+                                    "${mem.v2ConsolidatedThreads} threads",
+                                ),
+                                tone = if (mem.v2Ready) p.success else null,
+                            )
+                        }
+                    }
+                    eco.diagnostics?.let { diag ->
+                        val rssMb = diag.residentMemoryBytes?.let { it / (1024L * 1024L) }
+                        val footMb = diag.physicalFootprintBytes?.let { it / (1024L * 1024L) }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(p.surfaceWell)
+                                .border(0.5.dp, p.border, RoundedCornerShape(9.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = buildString {
+                                    append("PID ${diag.pid}")
+                                    if (rssMb != null) append(" · RSS ${rssMb}MB")
+                                    if (footMb != null) append(" · Foot ${footMb}MB")
+                                },
+                                style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
+                                color = p.inkSecondary,
+                            )
+                            Text(
+                                text = "${diag.gauges.size} gauges",
+                                style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp),
+                                color = p.inkMuted,
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        SecondaryAction(
+                            text = tr("压缩日志", "Compress Logs"),
+                            modifier = Modifier.weight(1f),
+                            onClick = { ecoController.compressRollout(ctx) },
+                        )
+                        DestructiveAction(
+                            text = tr("重置记忆库", "Reset Memory"),
+                            modifier = Modifier.weight(1f),
+                            onClick = { ecoController.resetMemory(ctx) },
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FormActionChip(
+                            label = tr("提交反馈 / 导出诊断包", "Send / Save Feedback"),
+                            icon = Lucide.MessageSquare,
+                            accent = true,
+                            onClick = { showFeedbackDialog = true },
+                        )
+                    }
+                }
+            }
+        }
+
+        // 5. ~/.codex/config.toml Atomic Editor + Android Keep-Alive
+        item(key = "sys_config_hdr") {
+            ModelsSectionLabel(tr("配置文件与后台保活", "config.toml & Background Keep-Alive"))
+        }
+        item(key = "sys_config_card") {
+            ModelsCard {
+                Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Lucide.FileCode2, null, tint = p.accent, modifier = Modifier.size(15.dp))
+                        Text(
+                            text = eco.configTomlPath.ifBlank { "~/.codex/config.toml" },
+                            style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
+                            color = p.inkMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        PrimaryAction(
+                            text = tr("编辑 config.toml", "Edit config.toml"),
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                configDraft = eco.configTomlContent
+                                showConfigEditor = true
+                            },
+                        )
+                        SecondaryAction(
+                            text = tr("忽略电池优化", "Battery Whitelist"),
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                runCatching {
+                                    ctx.startActivity(
+                                        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                            data = Uri.parse("package:${ctx.packageName}")
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        },
+                                    )
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Dialog: Atomic config.toml Editor (uses CodexInsetField — zero stock OutlinedTextField)
+    if (showConfigEditor) {
+        AlertDialog(
+            onDismissRequest = { showConfigEditor = false },
+            containerColor = p.surfaceElevated,
+            title = { Text("~/.codex/config.toml", style = CodexTabularMonoStyle, color = p.ink) },
+            text = {
+                CodexInsetField(
+                    value = configDraft,
+                    onValueChange = { configDraft = it },
+                    placeholder = "model = \"...\"",
+                    singleLine = false,
+                    minHeight = 220.dp,
+                    monospace = true,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        ecoController.saveConfigToml(ctx, configDraft)
+                        showConfigEditor = false
+                    },
+                ) { Text(tr("原子保存", "Save"), color = p.accent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfigEditor = false }) { Text(tr("取消", "Cancel"), color = p.inkSecondary) }
+            },
+        )
+    }
+
+    // Dialog: Feedback Upload / Local Save (`feedback/upload` & `feedback/save`)
+    if (showFeedbackDialog) {
+        AlertDialog(
+            onDismissRequest = { showFeedbackDialog = false },
+            containerColor = p.surfaceElevated,
+            title = { Text(tr("反馈与诊断报告", "Feedback & Diagnostics"), color = p.ink) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            "bug" to tr("缺陷 Bug", "Bug"),
+                            "bad_result" to tr("输出不佳", "Bad Result"),
+                            "good_result" to tr("效果很好", "Good Result"),
+                            "other" to tr("其他", "Other"),
+                        ).forEach { (id, label) ->
+                            CodexChip(
+                                text = label,
+                                selected = feedbackClass == id,
+                                onClick = { feedbackClass = id },
+                            )
+                        }
+                    }
+                    CodexInsetField(
+                        value = feedbackReason,
+                        onValueChange = { feedbackReason = it },
+                        placeholder = tr("补充说明问题或建议…", "Describe what happened…"),
+                        singleLine = false,
+                        minHeight = 84.dp,
+                        monospace = false,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { feedbackIncludeLogs = !feedbackIncludeLogs },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(tr("附带当前会话日志", "Include session logs"), style = MaterialTheme.typography.bodySmall, color = p.inkSecondary)
+                        TagPill(
+                            text = if (feedbackIncludeLogs) tr("包含", "Included") else tr("不含", "Excluded"),
+                            tone = if (feedbackIncludeLogs) p.accent else null,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            ecoController.saveFeedbackLocally(ctx, feedbackClass, feedbackReason, feedbackIncludeLogs)
+                            showFeedbackDialog = false
+                        },
+                    ) { Text(tr("保存本地", "Save Local"), color = p.ink) }
+                    TextButton(
+                        onClick = {
+                            ecoController.uploadFeedback(feedbackClass, feedbackReason, feedbackIncludeLogs)
+                            showFeedbackDialog = false
+                        },
+                    ) { Text(tr("上传", "Upload"), color = p.accent) }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showFeedbackDialog = false }) { Text(tr("取消", "Cancel"), color = p.inkSecondary) }
+            },
+        )
+    }
+}
