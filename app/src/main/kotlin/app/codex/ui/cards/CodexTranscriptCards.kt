@@ -118,9 +118,12 @@ fun CodexTranscriptCard(
     onReuseInComposer: (String) -> Unit,
     onEditAndRevert: ((turnId: String, promptText: String) -> Unit)? = null,
     onOpenFileAtLine: ((guestPath: String, lineNumber: Int?) -> Unit)? = null,
-    onForkThread: () -> Unit,
+    onForkThread: (turnId: String?) -> Unit,
     onToggleReadAloud: (String, String) -> Unit,
     onApprovePlan: ((planMarkdown: String) -> Unit)? = null,
+    awaitingPlanItemId: String? = null,
+    onStayInPlanMode: (() -> Unit)? = null,
+    onSendPlanFeedback: ((String) -> Unit)? = null,
     onApproveGuardianDenied: ((AutoApprovalReviewInfo) -> Unit)? = null,
     onOpenSubAgentThread: ((String) -> Unit)? = null,
     onQuickReply: ((String) -> Unit)? = null,
@@ -131,7 +134,7 @@ fun CodexTranscriptCard(
             threadId = threadId,
             onReuseInComposer = onReuseInComposer,
             onEditAndRevert = onEditAndRevert,
-            onForkThread = onForkThread,
+            onForkThread = { onForkThread(item.turnId) },
         )
 
         ThreadItemType.AgentMessage -> AgentMessageRow(
@@ -140,7 +143,7 @@ fun CodexTranscriptCard(
             isSpeaking = speakingItemId == item.id,
             onOpenFileAtLine = onOpenFileAtLine,
             onToggleReadAloud = { onToggleReadAloud(item.id, item.text) },
-            onForkThread = onForkThread,
+            onForkThread = { onForkThread(item.turnId) },
             onQuickReply = onQuickReply,
         )
 
@@ -168,7 +171,10 @@ fun CodexTranscriptCard(
 
         ThreadItemType.Plan -> PlanProposalCard(
             item = item,
+            awaitingDecision = awaitingPlanItemId == item.id,
             onApprovePlan = onApprovePlan,
+            onStayInPlanMode = onStayInPlanMode,
+            onSendPlanFeedback = onSendPlanFeedback,
             onRevisePlan = {
                 onReuseInComposer(tr("请调整上述计划：", "Please revise the plan above: "))
             },
@@ -294,7 +300,7 @@ private fun UserMessageRow(
                     .background(p.surfaceDock, shape)
                     .border(0.5.dp, p.border, shape)
                     .combinedClickable(
-                        onClick = {},
+                        onClick = { showMenu = !showMenu },
                         onLongClick = { showMenu = true },
                     )
                     .padding(horizontal = 14.dp, vertical = 10.dp),

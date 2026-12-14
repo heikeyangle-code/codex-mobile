@@ -475,6 +475,8 @@ class ThreadsClient(private val rpc: CodexRpcClient) {
         threadId: String,
         ephemeral: Boolean = false,
         excludeTurns: Boolean = false,
+        lastTurnId: String? = null,
+        beforeTurnId: String? = null,
     ): ThreadStartResponse {
         val raw = rpc.requestRaw(
             method = CodexMethods.THREAD_FORK,
@@ -482,6 +484,8 @@ class ThreadsClient(private val rpc: CodexRpcClient) {
                 put("threadId", threadId)
                 if (ephemeral) put("ephemeral", true)
                 if (excludeTurns) put("excludeTurns", true)
+                if (!lastTurnId.isNullOrBlank()) put("lastTurnId", lastTurnId)
+                if (!beforeTurnId.isNullOrBlank()) put("beforeTurnId", beforeTurnId)
             },
         )
         return CodexWireCodec.json.decodeFromJsonElement(ThreadStartResponse.serializer(), raw)

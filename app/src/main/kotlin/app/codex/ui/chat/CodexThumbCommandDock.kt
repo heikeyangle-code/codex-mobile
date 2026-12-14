@@ -1242,7 +1242,7 @@ fun CodexThumbCommandDock(
                 TextButton(
                     enabled = goalEditorDraft.isNotBlank(),
                     onClick = {
-                        controller.setGoal(goalEditorDraft.trim())
+                        controller.setGoal(goalEditorDraft.trim(), ctx)
                         showGoalEditorDialog = false
                     },
                 ) {

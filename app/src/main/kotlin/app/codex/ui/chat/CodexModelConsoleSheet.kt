@@ -144,7 +144,7 @@ internal fun CodexModelConsoleSheet(
         list.map { it to effortLabel(it) }
     }
 
-    val usedTokens = session.tokenUsage?.total?.totalTokens ?: 0L
+    val usedTokens = session.tokenUsage?.last?.totalTokens?.takeIf { it > 0L } ?: session.tokenUsage?.total?.totalTokens ?: 0L
     val maxWindow = session.tokenUsage?.modelContextWindow?.takeIf { it > 0L } ?: 258_000L
     val ringFraction = (usedTokens.toFloat() / maxWindow.toFloat()).coerceIn(0f, 1f)
 

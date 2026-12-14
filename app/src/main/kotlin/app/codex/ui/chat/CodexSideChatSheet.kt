@@ -118,24 +118,13 @@ internal class SideChatSessionHolder {
  * - Subscribes to `rpc.notifications` before launching the turn (eliminating first-turn race conditions).
  * - Preserves history and streaming state across dismissals via [SideChatSessionHolder].
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-@Composable
-internal fun CodexSideChatSheet(
-    parentThreadId: String?,
-    activeCwd: String?,
-    holder: SideChatSessionHolder,
-    capabilities: CodexVisualCapabilities,
-    initialPrompt: String? = null,
-    onInjectIntoMainComposer: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val p = LocalCodexPalette.current
-    val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val listState = rememberLazyListState()
-    var input by remember { mutableStateOf("") }
 
-    // Persistent notification collector: active BEFORE the first turn/start so zero deltas are ever dropped.
+/**
+ * Persistent notification collector mounted in [CodexDeck1Canvas] above the Side Chat sheet
+ * so closing Side Chat mid-stream never drops deltas or leaves [SideChatSessionHolder.busy] stuck.
+ */
+@Composable
+internal fun SideChatNotificationObserver(holder: SideChatSessionHolder) {
     LaunchedEffect(holder) {
         val rpc = CodexAppServerHost.shared.client?.rpc ?: return@LaunchedEffect
         rpc.notifications.collect { notif ->
@@ -221,6 +210,26 @@ internal fun CodexSideChatSheet(
             }
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+internal fun CodexSideChatSheet(
+    parentThreadId: String?,
+    activeCwd: String?,
+    holder: SideChatSessionHolder,
+    capabilities: CodexVisualCapabilities,
+    initialPrompt: String? = null,
+    onInjectIntoMainComposer: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val p = LocalCodexPalette.current
+    val scope = rememberCoroutineScope()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val listState = rememberLazyListState()
+    var input by remember { mutableStateOf("") }
+
+    // Notification streaming is collected persistently by SideChatNotificationObserver in CodexDeck1Canvas.
 
     val contentRev = (holder.messages.size.toLong() shl 20) xor (holder.messages.lastOrNull()?.text?.length ?: 0).toLong()
     val tailFollow = rememberCodexTailFollow(

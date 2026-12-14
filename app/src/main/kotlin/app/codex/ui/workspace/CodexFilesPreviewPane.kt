@@ -128,7 +128,7 @@ internal fun FilesAndPreviewPane(
     val p = LocalCodexPalette.current
     val ctx = LocalContext.current
     val renderStyle = LocalRenderStyle.current
-    var preferredRichPreview by remember { mutableStateOf(true) }
+    val preferredRichPreview = state.preferRichPreview
 
     if (state.selectedFile != null) {
         val file = state.selectedFile
@@ -170,7 +170,7 @@ internal fun FilesAndPreviewPane(
                         onClick = {
                             val next = !previewMarkdown
                             previewMarkdown = next
-                            preferredRichPreview = next
+                            CodexWorkspaceController.shared.setPreferRichPreview(next)
                         },
                         modifier = Modifier.size(30.dp),
                     ) {

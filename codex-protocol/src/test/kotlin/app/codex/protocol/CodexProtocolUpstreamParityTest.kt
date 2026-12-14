@@ -422,4 +422,56 @@ class CodexProtocolUpstreamParityTest {
         }
         mockServer.await()
     }
+
+    @Test
+    fun `thread fork serializes lastTurnId ephemeral and excludeTurns matching upstream v2 schema`() = runBlocking {
+        val clientToServerIn = PipedInputStream()
+        val clientToServerOut = PipedOutputStream(clientToServerIn)
+        val serverToClientIn = PipedInputStream()
+        val serverToClientOut = PipedOutputStream(serverToClientIn)
+
+        val reader = BufferedReader(InputStreamReader(clientToServerIn, StandardCharsets.UTF_8))
+        val writer = BufferedWriter(OutputStreamWriter(serverToClientOut, StandardCharsets.UTF_8))
+
+        val serverJob = async(Dispatchers.IO) {
+            val line = reader.readLine()
+            val req = CodexWireCodec.json.parseToJsonElement(line).jsonObject
+            assertEquals("thread/fork", req["method"]?.jsonPrimitive?.content)
+            val params = req["params"]!!.jsonObject
+            assertEquals("thr_parent", params["threadId"]?.jsonPrimitive?.content)
+            assertEquals("true", params["ephemeral"]?.jsonPrimitive?.content)
+            assertEquals("true", params["excludeTurns"]?.jsonPrimitive?.content)
+            assertEquals("turn_42", params["lastTurnId"]?.jsonPrimitive?.content)
+
+            val id = req["id"]!!.jsonPrimitive.content
+            val resp = buildJsonObject {
+                put("id", id.toLong())
+                put(
+                    "result",
+                    buildJsonObject {
+                        put("thread", buildJsonObject { put("id", "thr_forked") })
+                        put("model", "gpt-6.3-astra")
+                        put("modelProvider", "openai")
+                        put("cwd", "/root/projects/demo")
+                    },
+                )
+            }
+            writer.write(resp.toString())
+            writer.newLine()
+            writer.flush()
+        }
+
+        CodexRpcClient(StdioCodexTransport(serverToClientIn, clientToServerOut)).use { rpc ->
+            rpc.start()
+            val threads = ThreadsClient(rpc)
+            val forkResp = threads.fork(
+                threadId = "thr_parent",
+                ephemeral = true,
+                excludeTurns = true,
+                lastTurnId = "turn_42",
+            )
+            assertEquals("thr_forked", forkResp.thread.id)
+        }
+        serverJob.await()
+    }
 }

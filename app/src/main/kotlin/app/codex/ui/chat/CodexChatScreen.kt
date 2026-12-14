@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -164,6 +165,7 @@ fun CodexDeck1Canvas(
     var showSideChatSheet by remember { mutableStateOf(false) }
     var pendingSidePrompt by remember { mutableStateOf<String?>(null) }
     val sideChatHolder = remember(session.activeThreadId) { SideChatSessionHolder() }
+    SideChatNotificationObserver(holder = sideChatHolder)
     LaunchedEffect(ui.sideChatRequestNonce) {
         if (ui.sideChatRequestNonce > 0) {
             pendingSidePrompt = controller.consumePendingSideChatPrompt()
@@ -207,6 +209,23 @@ fun CodexDeck1Canvas(
 
     val feedEntries = remember(session.items, session.turnInFlight) {
         buildCodexChatFeed(session.items, session.turnInFlight)
+    }
+    val awaitingPlanItemId = remember(session.items, session.turnInFlight) {
+        if (session.turnInFlight) null
+        else {
+            val lastPlanIdx = session.items.indexOfLast {
+                it.type == ThreadItemType.Plan && it.completed && it.text.isNotBlank()
+            }
+            if (lastPlanIdx < 0) null
+            else {
+                val hasSubsequentTurn = session.items.drop(lastPlanIdx + 1).any {
+                    it.type == ThreadItemType.UserMessage ||
+                        it.type == ThreadItemType.CommandExecution ||
+                        it.type == ThreadItemType.FileChange
+                }
+                if (hasSubsequentTurn) null else session.items[lastPlanIdx].id
+            }
+        }
     }
     val userTurnAnchors = remember(feedEntries) {
         feedEntries.mapIndexedNotNull { idx, entry ->
@@ -405,14 +424,23 @@ fun CodexDeck1Canvas(
                                         onReuseInComposer = { txt -> textFieldState.setTextAndPlaceCursorAtEnd(txt) },
                                         onEditAndRevert = { turnId, txt -> controller.revertAndEditTurn(turnId, txt) },
                                         onOpenFileAtLine = onOpenFileAtLine,
-                                        onForkThread = {
-                                            session.activeThreadId?.let { controller.forkThread(it) }
+                                        onForkThread = { turnId ->
+                                            session.activeThreadId?.let { controller.forkThread(it, lastTurnId = turnId) }
                                         },
                                         onToggleReadAloud = { id, txt ->
                                             CodexVoiceHelper.shared.toggleReadAloud(ctx, id, txt)
                                         },
                                         onApprovePlan = { planMd ->
                                             controller.approvePlanAndImplement(ctx, planMd)
+                                        },
+                                        awaitingPlanItemId = awaitingPlanItemId,
+                                        onStayInPlanMode = {
+                                            controller.setPlanMode(true)
+                                            controller.setStatus(tr("已留在 Plan 模式", "Staying in Plan mode"))
+                                        },
+                                        onSendPlanFeedback = { feedback ->
+                                            controller.setPlanMode(true)
+                                            controller.sendOrQueuePrompt(ctx, feedback)
                                         },
                                         onApproveGuardianDenied = { review ->
                                             controller.approveGuardianDeniedAction(review)
@@ -437,14 +465,23 @@ fun CodexDeck1Canvas(
                                         onReuseInComposer = { txt -> textFieldState.setTextAndPlaceCursorAtEnd(txt) },
                                         onEditAndRevert = { turnId, txt -> controller.revertAndEditTurn(turnId, txt) },
                                         onOpenFileAtLine = onOpenFileAtLine,
-                                        onForkThread = {
-                                            session.activeThreadId?.let { controller.forkThread(it) }
+                                        onForkThread = { turnId ->
+                                            session.activeThreadId?.let { controller.forkThread(it, lastTurnId = turnId) }
                                         },
                                         onToggleReadAloud = { id, txt ->
                                             CodexVoiceHelper.shared.toggleReadAloud(ctx, id, txt)
                                         },
                                         onApprovePlan = { planMd ->
                                             controller.approvePlanAndImplement(ctx, planMd)
+                                        },
+                                        awaitingPlanItemId = awaitingPlanItemId,
+                                        onStayInPlanMode = {
+                                            controller.setPlanMode(true)
+                                            controller.setStatus(tr("已留在 Plan 模式", "Staying in Plan mode"))
+                                        },
+                                        onSendPlanFeedback = { feedback ->
+                                            controller.setPlanMode(true)
+                                            controller.sendOrQueuePrompt(ctx, feedback)
                                         },
                                         onApproveGuardianDenied = { review ->
                                             controller.approveGuardianDeniedAction(review)
@@ -530,6 +567,59 @@ fun CodexDeck1Canvas(
                 .height(132.dp)
                 .align(Alignment.BottomCenter),
         )
+
+        // --- Right-Edge Codex Desktop History Progress Tick Rail (quick-jump to any turn) ---
+        if (userTurnAnchors.size >= 2) {
+            val activeAnchorIdx = remember(listState.firstVisibleItemIndex, userTurnAnchors, hasLoadEarlier) {
+                val offset = if (hasLoadEarlier) 1 else 0
+                val visibleFeedIdx = (listState.firstVisibleItemIndex - offset).coerceAtLeast(0)
+                userTurnAnchors.indexOfLast { it.first <= visibleFeedIdx }.coerceAtLeast(0)
+            }
+            val visibleTicks = remember(userTurnAnchors) {
+                if (userTurnAnchors.size <= 16) userTurnAnchors.mapIndexed { i, pair -> i to pair }
+                else {
+                    val step = (userTurnAnchors.size - 1).toFloat() / 15f
+                    (0..15).map { slot ->
+                        val idx = (slot * step).toInt().coerceIn(0, userTurnAnchors.lastIndex)
+                        idx to userTurnAnchors[idx]
+                    }.distinctBy { it.first }
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 3.dp),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                visibleTicks.forEach { (anchorPos, pair) ->
+                    val (feedIdx, _) = pair
+                    val isCurrent = anchorPos == activeAnchorIdx
+                    Box(
+                        modifier = Modifier
+                            .width(18.dp)
+                            .height(10.dp)
+                            .clickable {
+                                haptics.sliderTick(anchorPos)
+                                val target = feedIdx + if (hasLoadEarlier) 1 else 0
+                                scope.launch { listState.animateScrollToItem(target) }
+                            },
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(if (isCurrent) 12.dp else 6.dp)
+                                .height(2.dp)
+                                .clip(RoundedCornerShape(1.dp))
+                                .background(
+                                    if (isCurrent) p.ink.copy(alpha = 0.85f)
+                                    else p.inkMuted.copy(alpha = 0.42f),
+                                ),
+                        )
+                    }
+                }
+            }
+        }
 
         // --- Top 48dp Floating Liquid Glass Dynamic Capsule (pull-down -> Command Palette) ---
         var pullDownY by remember { mutableFloatStateOf(0f) }

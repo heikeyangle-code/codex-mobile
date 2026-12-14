@@ -56,7 +56,8 @@ class CodexWorkspaceController {
         // Diff state
         val diffScope: DiffScope = DiffScope.Unstaged,
         val wrapDiffLines: Boolean = false,
-        val collapseTestFiles: Boolean = false,
+        val collapseTestFiles: Boolean = true,
+        val preferRichPreview: Boolean = true,
         val splitDiffMode: Boolean = false,
         val gitBranchName: String = "",
         val gitStatusSummary: String = "",
@@ -96,6 +97,10 @@ class CodexWorkspaceController {
 
     fun clearBanner() {
         _state.value = _state.value.copy(statusMessage = null, errorMessage = null)
+    }
+
+    fun setPreferRichPreview(prefer: Boolean) {
+        _state.value = _state.value.copy(preferRichPreview = prefer)
     }
 
     fun selectTab(context: Context, tab: WorkspaceTab) {

@@ -104,9 +104,15 @@ object CodexTerminalManager {
         if (!sameStyle || !sameSession) {
             style.applyTo(currentSession?.emulator)
         }
-        if (currentSession?.emulator != null) {
-            runCatching { view.onScreenUpdated() }
-        }
+        safeUpdateAttachedView(view)
+    }
+
+    private fun safeUpdateAttachedView(target: TerminalView? = attachedViewRef?.get()) {
+        val v = target ?: return
+        if (!v.isAttachedToWindow) return
+        val session = v.currentSession ?: return
+        if (session.emulator == null) return
+        runCatching { v.onScreenUpdated() }
     }
 
     fun applyStyle(style: TerminalStyle) {
@@ -119,9 +125,7 @@ object CodexTerminalManager {
             applied = true
         }
         if (changed || applied) {
-            attachedViewRef?.get()?.let { v ->
-                if (v.currentSession?.emulator != null) runCatching { v.onScreenUpdated() }
-            }
+            safeUpdateAttachedView()
         }
     }
 
@@ -283,7 +287,7 @@ object CodexTerminalManager {
         override fun onTextChanged(changedSession: TerminalSession) {
             mainHandler.post {
                 if (activeTab?.id == tabId) {
-                    attachedViewRef?.get()?.onScreenUpdated()
+                    safeUpdateAttachedView()
                 }
             }
         }
@@ -304,7 +308,7 @@ object CodexTerminalManager {
                     tab.exitCode = code
                 }
                 if (activeTab?.id == tabId) {
-                    attachedViewRef?.get()?.onScreenUpdated()
+                    safeUpdateAttachedView()
                 }
             }
         }
@@ -328,7 +332,7 @@ object CodexTerminalManager {
         override fun onColorsChanged(session: TerminalSession) {
             mainHandler.post {
                 lastStyle?.applyTo(session.emulator)
-                attachedViewRef?.get()?.onScreenUpdated()
+                safeUpdateAttachedView()
             }
         }
         override fun onTerminalCursorStateChange(state: Boolean) = Unit

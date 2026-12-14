@@ -122,6 +122,25 @@ fun CodexApprovalCalloutCard(
     val ctx = LocalContext.current
     val paramsObj = request.params as? JsonObject ?: JsonObject(emptyMap())
     val shape = codexSquircle(CodexRadii.Card)
+    // Anti-double-submit lock per request.id: prevents duplicate RPC responses on rapid taps.
+    var submitted by remember(request.id) { mutableStateOf(false) }
+    fun guardSubmit(action: () -> Unit) {
+        if (submitted) return
+        submitted = true
+        action()
+    }
+    val safeCommandDecision: (CommandExecutionApprovalDecision) -> Unit = { d -> guardSubmit { onCommandDecision(d) } }
+    val safeFileChangeDecision: (FileChangeApprovalDecision) -> Unit = { d -> guardSubmit { onFileChangeDecision(d) } }
+    val safeDeclineAndSteer: (Boolean, String) -> Unit = { isFile, inst -> guardSubmit { onDeclineAndSteer(isFile, inst) } }
+    val safeToolUserInput: (Map<String, List<String>>) -> Unit = { ans -> guardSubmit { onToolUserInput(ans) } }
+    val safeMcpElicitation: (McpElicitationAction, JsonElement?) -> Unit = { act, el -> guardSubmit { onMcpElicitation(act, el) } }
+    val safePermissionsDecision: (JsonObject, PermissionGrantScope?) -> Unit = { perm, sc -> guardSubmit { onPermissionsDecision(perm, sc) } }
+    val safeDynamicToolResponse: ((Boolean, String) -> Unit)? = onDynamicToolResponse?.let { cb ->
+        { ok, out -> guardSubmit { cb(ok, out) } }
+    }
+    val safeUserVerification: ((String, JsonObject?) -> Unit)? = onUserVerification?.let { cb ->
+        { srv, ch -> guardSubmit { cb(srv, ch) } }
+    }
 
     Column(
         modifier = modifier
@@ -257,7 +276,7 @@ fun CodexApprovalCalloutCard(
                                     .border(0.5.dp, p.accent.copy(alpha = 0.45f), codexSquircle(CodexRadii.Button))
                                     .clickable {
                                         haptics.approveConfirm()
-                                        onCommandDecision(
+                                        safeCommandDecision(
                                             CommandExecutionApprovalDecision.AcceptWithExecpolicyAmendment(execpolicyAmendment),
                                         )
                                     }
@@ -281,7 +300,7 @@ fun CodexApprovalCalloutCard(
                                     .background(if (isAllow) p.successSoft else p.dangerSoft)
                                     .clickable {
                                         if (isAllow) haptics.approveConfirm() else haptics.declineReject()
-                                        onCommandDecision(
+                                        safeCommandDecision(
                                             CommandExecutionApprovalDecision.ApplyNetworkPolicyAmendment(host, action),
                                         )
                                     }
@@ -306,7 +325,7 @@ fun CodexApprovalCalloutCard(
                         haptics = haptics,
                         onUnlocked = {
                             haptics.approveConfirm()
-                            onCommandDecision(CommandExecutionApprovalDecision.Accept)
+                            safeCommandDecision(CommandExecutionApprovalDecision.Accept)
                         },
                     )
                 } else {
@@ -317,7 +336,7 @@ fun CodexApprovalCalloutCard(
                         Button(
                             onClick = {
                                 haptics.approveConfirm()
-                                onCommandDecision(CommandExecutionApprovalDecision.Accept)
+                                safeCommandDecision(CommandExecutionApprovalDecision.Accept)
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = p.ctaBg, contentColor = p.ctaInk),
                             shape = codexSquircle(CodexRadii.Button),
@@ -332,7 +351,7 @@ fun CodexApprovalCalloutCard(
                             OutlinedButton(
                                 onClick = {
                                     haptics.approveConfirm()
-                                    onCommandDecision(CommandExecutionApprovalDecision.AcceptForSession)
+                                    safeCommandDecision(CommandExecutionApprovalDecision.AcceptForSession)
                                 },
                                 shape = codexSquircle(CodexRadii.Button),
                             ) {
@@ -350,7 +369,7 @@ fun CodexApprovalCalloutCard(
                     TextButton(
                         onClick = {
                             haptics.declineReject()
-                            onCommandDecision(CommandExecutionApprovalDecision.Decline)
+                            safeCommandDecision(CommandExecutionApprovalDecision.Decline)
                         },
                     ) {
                         Text(tr("拒绝", "Decline"), color = p.danger)
@@ -375,7 +394,7 @@ fun CodexApprovalCalloutCard(
                         Button(
                             onClick = {
                                 haptics.declineReject()
-                                onDeclineAndSteer(false, steerText)
+                                safeDeclineAndSteer(false, steerText)
                             },
                             enabled = steerText.isNotBlank(),
                             colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
@@ -478,7 +497,7 @@ fun CodexApprovalCalloutCard(
                     Button(
                         onClick = {
                             haptics.approveConfirm()
-                            onFileChangeDecision(FileChangeApprovalDecision.Accept)
+                            safeFileChangeDecision(FileChangeApprovalDecision.Accept)
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = p.ctaBg, contentColor = p.ctaInk),
                         shape = codexSquircle(CodexRadii.Button),
@@ -489,7 +508,7 @@ fun CodexApprovalCalloutCard(
                     OutlinedButton(
                         onClick = {
                             haptics.approveConfirm()
-                            onFileChangeDecision(FileChangeApprovalDecision.AcceptForSession)
+                            safeFileChangeDecision(FileChangeApprovalDecision.AcceptForSession)
                         },
                         shape = codexSquircle(CodexRadii.Button),
                     ) {
@@ -503,7 +522,7 @@ fun CodexApprovalCalloutCard(
                     TextButton(
                         onClick = {
                             haptics.declineReject()
-                            onFileChangeDecision(FileChangeApprovalDecision.Decline)
+                            safeFileChangeDecision(FileChangeApprovalDecision.Decline)
                         },
                     ) {
                         Text(tr("拒绝", "Decline"), color = p.danger)
@@ -528,7 +547,7 @@ fun CodexApprovalCalloutCard(
                         Button(
                             onClick = {
                                 haptics.declineReject()
-                                onDeclineAndSteer(true, steerText)
+                                safeDeclineAndSteer(true, steerText)
                             },
                             enabled = steerText.isNotBlank(),
                             shape = codexSquircle(CodexRadii.Button),
@@ -629,7 +648,7 @@ fun CodexApprovalCalloutCard(
                         val mapped = parsed.questions.associate { q ->
                             q.id to listOf(answers[q.id].orEmpty())
                         }
-                        onToolUserInput(mapped)
+                        safeToolUserInput(mapped)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = p.ctaBg, contentColor = p.ctaInk),
                     shape = codexSquircle(CodexRadii.Button),
@@ -682,7 +701,7 @@ fun CodexApprovalCalloutCard(
                     Button(
                         onClick = {
                             haptics.approveConfirm()
-                            onDynamicToolResponse?.invoke(true, outputDraft.ifBlank { "{}" })
+                            safeDynamicToolResponse?.invoke(true, outputDraft.ifBlank { "{}" })
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = p.ctaBg, contentColor = p.ctaInk),
                         shape = codexSquircle(CodexRadii.Button),
@@ -693,7 +712,7 @@ fun CodexApprovalCalloutCard(
                     OutlinedButton(
                         onClick = {
                             haptics.declineReject()
-                            onDynamicToolResponse?.invoke(false, tr("用户拒绝了动态工具调用", "Dynamic tool declined by user"))
+                            safeDynamicToolResponse?.invoke(false, tr("用户拒绝了动态工具调用", "Dynamic tool declined by user"))
                         },
                         shape = codexSquircle(CodexRadii.Button),
                     ) {
@@ -898,7 +917,7 @@ fun CodexApprovalCalloutCard(
                                     }
                                 }
                             }
-                            onMcpElicitation(McpElicitationAction.Accept, payload)
+                            safeMcpElicitation(McpElicitationAction.Accept, payload)
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = p.ctaBg, contentColor = p.ctaInk),
                         shape = codexSquircle(CodexRadii.Button),
@@ -909,7 +928,7 @@ fun CodexApprovalCalloutCard(
                     OutlinedButton(
                         onClick = {
                             haptics.declineReject()
-                            onMcpElicitation(McpElicitationAction.Decline, null)
+                            safeMcpElicitation(McpElicitationAction.Decline, null)
                         },
                         shape = codexSquircle(CodexRadii.Button),
                     ) {
@@ -956,7 +975,7 @@ fun CodexApprovalCalloutCard(
                     Button(
                         onClick = {
                             haptics.approveConfirm()
-                            onPermissionsDecision(perms, PermissionGrantScope.Turn)
+                            safePermissionsDecision(perms, PermissionGrantScope.Turn)
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = p.ctaBg, contentColor = p.ctaInk),
                         shape = codexSquircle(CodexRadii.Button),
@@ -967,7 +986,7 @@ fun CodexApprovalCalloutCard(
                     OutlinedButton(
                         onClick = {
                             haptics.approveConfirm()
-                            onPermissionsDecision(perms, PermissionGrantScope.Session)
+                            safePermissionsDecision(perms, PermissionGrantScope.Session)
                         },
                         shape = codexSquircle(CodexRadii.Button),
                     ) {
@@ -976,7 +995,7 @@ fun CodexApprovalCalloutCard(
                     TextButton(
                         onClick = {
                             haptics.declineReject()
-                            onPermissionsDecision(JsonObject(emptyMap()), null)
+                            safePermissionsDecision(JsonObject(emptyMap()), null)
                         },
                     ) {
                         Text(tr("拒绝", "Decline"), color = p.danger)

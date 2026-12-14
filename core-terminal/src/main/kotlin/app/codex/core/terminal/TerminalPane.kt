@@ -45,6 +45,7 @@ import kotlin.math.roundToInt
 
 private class TerminalViewHolder(
     var view: TerminalView? = null,
+    var appliedClient: TerminalViewClient? = null,
     var appliedTextSizePx: Int = -1,
     var appliedTypeface: Typeface? = null,
 )
@@ -155,10 +156,11 @@ fun TerminalPane(
                             // CRITICAL: setTerminalViewClient MUST precede setTypeface / setTextSize / attachSession
                             // to prevent NullPointerException inside TerminalView.updateSize().
                             setTerminalViewClient(client)
-                            setTypeface(typeface)
-                            setTextSize(textPx)
-                            attachSession(tab.session)
+                            runCatching { setTypeface(typeface) }
+                            runCatching { setTextSize(textPx) }
+                            runCatching { attachSession(tab.session) }
                             holder.view = this
+                            holder.appliedClient = client
                             holder.appliedTextSizePx = textPx
                             holder.appliedTypeface = typeface
                             CodexTerminalManager.attachView(this, style)
@@ -167,17 +169,20 @@ fun TerminalPane(
                     update = { view ->
                         val textPx = spToPx(view.context, fontSizeSp)
                         view.setBackgroundColor(style.background.toArgb())
-                        view.setTerminalViewClient(client)
+                        if (holder.appliedClient !== client) {
+                            view.setTerminalViewClient(client)
+                            holder.appliedClient = client
+                        }
                         if (holder.appliedTypeface !== typeface) {
-                            view.setTypeface(typeface)
+                            runCatching { view.setTypeface(typeface) }
                             holder.appliedTypeface = typeface
                         }
                         if (holder.appliedTextSizePx != textPx) {
-                            view.setTextSize(textPx)
+                            runCatching { view.setTextSize(textPx) }
                             holder.appliedTextSizePx = textPx
                         }
                         if (view.currentSession !== tab.session) {
-                            view.attachSession(tab.session)
+                            runCatching { view.attachSession(tab.session) }
                         }
                         holder.view = view
                         CodexTerminalManager.attachView(view, style)
@@ -226,6 +231,33 @@ fun TerminalPane(
                     ) {
                         Text(
                             text = tr("重试启动终端", "Retry Terminal"),
+                            color = style.keyForeground,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            } else {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(24.dp),
+                ) {
+                    Text(
+                        text = tr("暂无活跃终端会话", "No active terminal session"),
+                        color = style.foreground.copy(alpha = 0.78f),
+                        fontSize = 13.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(style.keyActiveBackground)
+                            .clickable { CodexTerminalManager.createTab(context) }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = tr("新建终端", "New Terminal"),
                             color = style.keyForeground,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold,

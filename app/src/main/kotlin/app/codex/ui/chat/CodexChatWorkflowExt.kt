@@ -298,14 +298,9 @@ fun CodexChatController.resumeQueuedTurns() {
     }
 }
 
-fun CodexChatController.setGoal(objective: String) {
+fun CodexChatController.setGoal(objective: String, context: Context? = null) {
     val clean = objective.trim()
     if (clean.isEmpty()) return
-    val tid = session.value.activeThreadId
-    if (tid.isNullOrBlank()) {
-        setStatus(tr("请先开启或进入一个线程再设定 Goal", "Start or open a thread before setting a Goal"))
-        return
-    }
     val client = CodexAppServerHost.shared.client ?: return
     val existing = session.value.goal
     // Align with upstream codex-cli edited_goal_status(): preserve Paused/Blocked/UsageLimited on edit,
@@ -317,6 +312,33 @@ fun CodexChatController.setGoal(objective: String) {
         else -> ThreadGoalStatus.Active
     }
     controllerScope.launch {
+        val tid = session.value.activeThreadId ?: run {
+            val ctx = context ?: run {
+                setStatus(tr("请先开启或进入一个线程再设定 Goal", "Start or open a thread before setting a Goal"))
+                return@launch
+            }
+            val cur = session.value
+            val cfg = ui.value
+            val started = runCatching {
+                client.threads.start(
+                    ThreadStartParams(
+                        model = cur.activeModel,
+                        modelProvider = cur.activeModelProvider,
+                        cwd = cur.activeCwd ?: defaultGuestWorkspace(ctx),
+                        approvalPolicy = cfg.approvalPolicy,
+                        approvalsReviewer = cfg.approvalsReviewer,
+                        serviceTier = cfg.serviceTier,
+                    ),
+                )
+            }.getOrElse { err ->
+                setError(err.message)
+                return@launch
+            }
+            CodexAppServerHost.shared.updateSession { st ->
+                CodexStateReducer.onThreadHydrated(st, started.thread, started.model, started.modelProvider, started.cwd)
+            }
+            started.thread.id
+        }
         runCatching {
             client.workflow.goalSet(
                 threadId = tid,
@@ -558,13 +580,13 @@ internal fun CodexChatController.handleSlashCommand(context: Context, raw: Strin
         }
         "/effort" -> {
             val mapped = when (arg.lowercase()) {
-                "off", "none" -> app.codex.protocol.ReasoningEffort.None
+                "off", "none", "instant" -> app.codex.protocol.ReasoningEffort.None
                 "minimal", "min" -> app.codex.protocol.ReasoningEffort.Minimal
-                "low" -> app.codex.protocol.ReasoningEffort.Low
+                "low", "light" -> app.codex.protocol.ReasoningEffort.Low
                 "medium", "med" -> app.codex.protocol.ReasoningEffort.Medium
                 "high" -> app.codex.protocol.ReasoningEffort.High
-                "xhigh" -> app.codex.protocol.ReasoningEffort.XHigh
-                "max" -> app.codex.protocol.ReasoningEffort.Max
+                "xhigh", "extra" -> app.codex.protocol.ReasoningEffort.XHigh
+                "max", "ultra" -> app.codex.protocol.ReasoningEffort.Max
                 else -> null
             }
             if (mapped != null) {
@@ -585,7 +607,7 @@ internal fun CodexChatController.handleSlashCommand(context: Context, raw: Strin
             setStatus(tr("已切换至 Flex 服务档位", "Switched service tier to Flex"))
             true
         }
-        "/approval" -> {
+        "/approval", "/approve" -> {
             cycleApprovalMode()
             setStatus(tr("已切换审批策略：${ui.value.approvalPolicy.name}", "Approval policy: ${ui.value.approvalPolicy.name}"))
             true
@@ -599,19 +621,29 @@ internal fun CodexChatController.handleSlashCommand(context: Context, raw: Strin
             true
         }
         "/plan" -> {
-            togglePlanMode()
-            setStatus(
-                if (ui.value.planMode) tr("已开启 Plan 模式", "Plan mode enabled")
-                else tr("已关闭 Plan 模式", "Plan mode disabled"),
-            )
+            if (arg.isNotBlank()) {
+                setPlanMode(true)
+                sendOrQueuePrompt(context, arg)
+            } else {
+                togglePlanMode()
+                setStatus(
+                    if (ui.value.planMode) tr("已开启 Plan 模式", "Plan mode enabled")
+                    else tr("已关闭 Plan 模式", "Plan mode disabled"),
+                )
+            }
             true
         }
         "/persistent" -> {
-            togglePersistentMode()
-            setStatus(
-                if (ui.value.persistentMode) tr("已启用 Persistent (∞) 持久模式", "Persistent (∞) mode enabled")
-                else tr("已关闭 Persistent 模式", "Persistent mode disabled"),
-            )
+            if (arg.isNotBlank()) {
+                if (!ui.value.persistentMode) togglePersistentMode()
+                sendOrQueuePrompt(context, arg)
+            } else {
+                togglePersistentMode()
+                setStatus(
+                    if (ui.value.persistentMode) tr("已启用 Persistent (∞) 持久模式", "Persistent (∞) mode enabled")
+                    else tr("已关闭 Persistent 模式", "Persistent mode disabled"),
+                )
+            }
             true
         }
         "/goal" -> {
@@ -630,9 +662,18 @@ internal fun CodexChatController.handleSlashCommand(context: Context, raw: Strin
                 lowerArg == "edit" -> requestGoalEditor()
                 lowerArg.startsWith("edit ") -> {
                     val edited = arg.substring(5).trim()
-                    if (edited.isNotBlank()) setGoal(edited) else requestGoalEditor()
+                    if (edited.isNotBlank()) setGoal(edited, context) else requestGoalEditor()
                 }
-                else -> setGoal(arg)
+                else -> setGoal(arg, context)
+            }
+            true
+        }
+        "/diff" -> {
+            val stats = session.value.diffStats
+            if (stats.hasChanges) {
+                setStatus(tr("当前变更：+${stats.added} -${stats.removed}（${stats.fileCount} 文件），左滑进入工作台 Diff", "Changes: +${stats.added} -${stats.removed} (${stats.fileCount} files) — swipe left for Diff"))
+            } else {
+                setStatus(tr("当前工作区暂无未提交代码变更", "No uncommitted diff in current workspace"))
             }
             true
         }
@@ -771,10 +812,10 @@ fun CodexChatController.renameThread(threadId: String, newName: String) {
     }
 }
 
-fun CodexChatController.forkThread(threadId: String) {
+fun CodexChatController.forkThread(threadId: String, lastTurnId: String? = null) {
     val client = CodexAppServerHost.shared.client ?: return
     controllerScope.launch {
-        runCatching { client.threads.fork(threadId) }
+        runCatching { client.threads.fork(threadId = threadId, lastTurnId = lastTurnId) }
             .onSuccess { resp ->
                 app.codex.core.render.CodexMemoryTrimmer.onThreadReplaced()
                 CodexAppServerHost.shared.updateSession { s ->

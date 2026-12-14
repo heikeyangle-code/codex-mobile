@@ -66,6 +66,7 @@ import app.codex.ui.effects.CodexOrbStatus
 import app.codex.ui.effects.CodexVisualCapabilities
 import app.codex.ui.effects.codexSquircle
 import app.codex.ui.effects.codexTextShimmer
+import app.codex.ui.models.CodexInsetField
 import app.codex.ui.theme.CodexRadii
 import app.codex.ui.theme.CodexTabularMonoStyle
 import app.codex.ui.theme.LocalCodexPalette
@@ -82,6 +83,7 @@ import com.composables.icons.lucide.Globe
 import com.composables.icons.lucide.ListChecks
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Play
+import com.composables.icons.lucide.Send
 import com.composables.icons.lucide.Plug
 import com.composables.icons.lucide.Search
 import com.composables.icons.lucide.ShieldAlert
@@ -769,18 +771,27 @@ internal fun FileChangeRow(
 }
 
 /**
- * Codex Desktop–aligned Plan card with interactive "Approve & Implement" CTA
- * wired to `thread/prepareApprovedPlan` + execution start, and "Revise" button.
+ * Codex Desktop–aligned Plan confirmation card ("Implement this plan?"):
+ * - Primary CTA: Approve & Implement (`thread/prepareApprovedPlan` + start execution)
+ * - Secondary CTA: Stay in Plan Mode (dismisses confirmation cleanly)
+ * - Inline feedback input box to refine the plan without leaving Plan mode
+ * - Auto-dismisses once execution starts or a newer turn arrives (zero ghost residue)
  */
 @Composable
 internal fun PlanProposalCard(
     item: TranscriptItem,
+    awaitingDecision: Boolean = true,
     onApprovePlan: ((planMarkdown: String) -> Unit)? = null,
+    onStayInPlanMode: (() -> Unit)? = null,
+    onSendPlanFeedback: ((feedback: String) -> Unit)? = null,
     onRevisePlan: ((planMarkdown: String) -> Unit)? = null,
 ) {
     val p = LocalCodexPalette.current
     val shape = codexSquircle(CodexRadii.Card)
     var approved by remember(item.id) { mutableStateOf(false) }
+    var dismissed by remember(item.id) { mutableStateOf(false) }
+    var feedbackDraft by remember(item.id) { mutableStateOf("") }
+    val showConfirmFooter = awaitingDecision && item.completed && item.text.isNotBlank() && onApprovePlan != null && !approved && !dismissed
 
     Column(
         modifier = Modifier
@@ -811,6 +822,12 @@ internal fun PlanProposalCard(
                     style = CodexTabularMonoStyle.copy(fontSize = 10.sp),
                     color = p.accent,
                 )
+            } else if (approved) {
+                Text(
+                    text = tr("已批准执行", "Approved"),
+                    style = CodexTabularMonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
+                    color = p.success,
+                )
             }
         }
 
@@ -820,54 +837,106 @@ internal fun PlanProposalCard(
                 streaming = !item.completed,
                 modifier = Modifier.fillMaxWidth(),
             )
-            if (item.completed && item.text.isNotBlank() && onApprovePlan != null) {
-                Spacer(Modifier.height(10.dp))
-                HorizontalDivider(color = p.borderLight)
-                Spacer(Modifier.height(9.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+            AnimatedVisibility(visible = showConfirmFooter) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    HorizontalDivider(color = p.borderLight)
+                    Text(
+                        text = tr("立即执行此计划？", "Implement this plan?"),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = p.ink,
+                    )
                     Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(codexSquircle(CodexRadii.Button))
-                            .background(if (approved) p.successSoft else p.ctaBg)
-                            .clickable(enabled = !approved) {
-                                approved = true
-                                onApprovePlan(item.text)
-                            }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            imageVector = if (approved) Lucide.Check else Lucide.Play,
-                            contentDescription = null,
-                            tint = if (approved) p.success else p.ctaInk,
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = if (approved) tr("已提交执行", "Implementing") else tr("批准并开始执行", "Approve & Implement"),
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (approved) p.success else p.ctaInk,
-                        )
-                    }
-                    if (onRevisePlan != null && !approved) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(codexSquircle(CodexRadii.Button))
+                                .background(p.ctaBg)
+                                .clickable {
+                                    approved = true
+                                    onApprovePlan?.invoke(item.text)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Lucide.Play,
+                                contentDescription = null,
+                                tint = p.ctaInk,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = tr("执行此计划", "Implement plan"),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = p.ctaInk,
+                            )
+                        }
                         Box(
                             modifier = Modifier
                                 .clip(codexSquircle(CodexRadii.Button))
                                 .background(p.surfaceWell)
                                 .border(0.5.dp, p.border, codexSquircle(CodexRadii.Button))
-                                .clickable { onRevisePlan(item.text) }
+                                .clickable {
+                                    dismissed = true
+                                    onStayInPlanMode?.invoke()
+                                }
                                 .padding(horizontal = 11.dp, vertical = 8.dp),
                         ) {
                             Text(
-                                text = tr("微调", "Revise"),
+                                text = tr("留在 Plan 模式", "Stay in Plan"),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = p.inkSecondary,
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CodexInsetField(
+                            value = feedbackDraft,
+                            onValueChange = { feedbackDraft = it },
+                            placeholder = tr("或直接输入计划修改意见…", "Tell Codex what to change in this plan…"),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        val canSendFeedback = feedbackDraft.isNotBlank()
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(codexSquircle(CodexRadii.Button))
+                                .background(if (canSendFeedback) p.accent else p.surfaceWell)
+                                .border(0.5.dp, if (canSendFeedback) p.accent else p.border, codexSquircle(CodexRadii.Button))
+                                .clickable(enabled = canSendFeedback) {
+                                    val clean = feedbackDraft.trim()
+                                    if (clean.isNotEmpty()) {
+                                        dismissed = true
+                                        feedbackDraft = ""
+                                        if (onSendPlanFeedback != null) {
+                                            onSendPlanFeedback(clean)
+                                        } else {
+                                            onRevisePlan?.invoke(clean)
+                                        }
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Lucide.Send,
+                                contentDescription = tr("发送修改意见", "Send plan feedback"),
+                                tint = if (canSendFeedback) p.ctaInk else p.inkMuted,
+                                modifier = Modifier.size(14.dp),
                             )
                         }
                     }
