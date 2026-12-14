@@ -289,7 +289,7 @@ private fun SettingsHomeView(
     val p = LocalCodexPalette.current
     val q = query.trim()
 
-    val searchCatalog = remember(CodexLocale.isZh) {
+    val searchCatalog = remember(CodexLocale.currentLanguageState) {
         listOf(
             SettingsSearchHit(
                 title = tr("模型与供应商", "Models & Providers"),

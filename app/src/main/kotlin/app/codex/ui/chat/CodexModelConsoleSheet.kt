@@ -128,6 +128,50 @@ internal fun CodexModelConsoleSheet(
         contentColor = p.ink,
         shape = codexSquircle(CodexRadii.Sheet),
     ) {
+        // Pinned / Scoped Models first when configured
+        val providerNames = remember(modelsUi.piCatalog, modelsUi.channelBProviders) {
+            buildMap<String, String> {
+                modelsUi.piCatalog?.providers?.forEach { put(it.id.lowercase(), it.name.ifBlank { it.id }) }
+                modelsUi.channelBProviders.forEach { put(it.id.lowercase(), it.name.ifBlank { it.id }) }
+            }
+        }
+        val allChannelBModels = remember(modelsUi.piCatalog, modelsUi.channelBProviders, providerNames) {
+            val seen = HashSet<String>()
+            buildList {
+                modelsUi.piCatalog?.models?.filter { it.available }?.forEach { pm ->
+                    val k = "${pm.provider}/${pm.id}".lowercase()
+                    if (seen.add(k)) {
+                        add(pm.toModelFacts(providerNames[pm.provider.lowercase()] ?: pm.provider))
+                    }
+                }
+                modelsUi.channelBProviders.forEach { prov ->
+                    prov.models.forEach { m ->
+                        val k = "${prov.id}/${m.id}".lowercase()
+                        if (seen.add(k)) add(m.toModelFacts(prov))
+                    }
+                }
+            }
+        }
+        val allNativeFacts = remember(modelsUi.nativeModels) {
+            modelsUi.nativeModels.map { m ->
+                ModelFacts(
+                    providerId = "openai",
+                    providerName = "OpenAI",
+                    id = m.model,
+                    name = m.displayName.ifBlank { m.model },
+                    reasoning = m.supportedReasoningEfforts.isNotEmpty(),
+                    images = m.inputModalities.any { it.equals("image", ignoreCase = true) },
+                    contextWindow = null,
+                    isNativeChannelA = true,
+                )
+            }
+        }
+        val scopedModelFacts = remember(modelsUi.piPrefs.scopedModels, allNativeFacts, allChannelBModels) {
+            val byKey = (allNativeFacts + allChannelBModels).associateBy { it.compositeKey.lowercase() }
+            modelsUi.piPrefs.scopedModels.mapNotNull { byKey[it.lowercase()] }
+        }
+
+
         LazyColumn(
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(top = 2.dp, bottom = 28.dp),
@@ -336,49 +380,6 @@ internal fun CodexModelConsoleSheet(
                         }
                     }
                 }
-            }
-
-            // Pinned / Scoped Models first when configured
-            val providerNames = remember(modelsUi.piCatalog, modelsUi.channelBProviders) {
-                buildMap<String, String> {
-                    modelsUi.piCatalog?.providers?.forEach { put(it.id.lowercase(), it.name.ifBlank { it.id }) }
-                    modelsUi.channelBProviders.forEach { put(it.id.lowercase(), it.name.ifBlank { it.id }) }
-                }
-            }
-            val allChannelBModels = remember(modelsUi.piCatalog, modelsUi.channelBProviders, providerNames) {
-                val seen = HashSet<String>()
-                buildList {
-                    modelsUi.piCatalog?.models?.filter { it.available }?.forEach { pm ->
-                        val k = "${pm.provider}/${pm.id}".lowercase()
-                        if (seen.add(k)) {
-                            add(pm.toModelFacts(providerNames[pm.provider.lowercase()] ?: pm.provider))
-                        }
-                    }
-                    modelsUi.channelBProviders.forEach { prov ->
-                        prov.models.forEach { m ->
-                            val k = "${prov.id}/${m.id}".lowercase()
-                            if (seen.add(k)) add(m.toModelFacts(prov))
-                        }
-                    }
-                }
-            }
-            val allNativeFacts = remember(modelsUi.nativeModels) {
-                modelsUi.nativeModels.map { m ->
-                    ModelFacts(
-                        providerId = "openai",
-                        providerName = "OpenAI",
-                        id = m.model,
-                        name = m.displayName.ifBlank { m.model },
-                        reasoning = m.supportedReasoningEfforts.isNotEmpty(),
-                        images = m.inputModalities.any { it.equals("image", ignoreCase = true) },
-                        contextWindow = null,
-                        isNativeChannelA = true,
-                    )
-                }
-            }
-            val scopedModelFacts = remember(modelsUi.piPrefs.scopedModels, allNativeFacts, allChannelBModels) {
-                val byKey = (allNativeFacts + allChannelBModels).associateBy { it.compositeKey.lowercase() }
-                modelsUi.piPrefs.scopedModels.mapNotNull { byKey[it.lowercase()] }
             }
 
             if (scopedModelFacts.isNotEmpty()) {
