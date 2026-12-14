@@ -77,6 +77,11 @@ class CodexChatController {
         val goalEditorRequestNonce: Int = 0,
         val sideChatRequestNonce: Int = 0,
         val pendingSideChatPrompt: String? = null,
+        val subAgentsByRoot: Map<String, List<ThreadRecord>> = emptyMap(),
+        val subAgentMetaById: Map<String, ThreadRecord> = emptyMap(),
+        val loadingSubAgents: Boolean = false,
+        val agentsSheetRequestNonce: Int = 0,
+        val agentsSheetInitialTab: Int = 0,
         val statusMessage: String? = null,
         val errorMessage: String? = null,
     ) {
@@ -134,6 +139,19 @@ class CodexChatController {
         val cur = _ui.value.pendingSideChatPrompt ?: return null
         _ui.update { it.copy(pendingSideChatPrompt = null) }
         return cur
+    }
+
+    fun requestAgentsCenter(initialTab: Int = 0) {
+        val activeRoot = session.value.activeParentThreadId ?: session.value.activeThreadId
+        if (!activeRoot.isNullOrBlank()) {
+            refreshSubAgentsForThread(activeRoot)
+        }
+        _ui.update {
+            it.copy(
+                agentsSheetInitialTab = initialTab,
+                agentsSheetRequestNonce = it.agentsSheetRequestNonce + 1,
+            )
+        }
     }
 
     fun injectIntoDraft(text: String) {
@@ -378,6 +396,8 @@ class CodexChatController {
                     ).copy(queuedTurns = queued, goal = goal)
                 }
                 CodexSidebarController.shared.markThreadRead(threadId)
+                val rootForSubAgents = resp.thread.parentThreadId?.takeIf { it.isNotBlank() } ?: resp.thread.id
+                refreshSubAgentsForThread(rootForSubAgents)
             }.onFailure { err ->
                 _ui.update { it.copy(errorMessage = err.message) }
             }

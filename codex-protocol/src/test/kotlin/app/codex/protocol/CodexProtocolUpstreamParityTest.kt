@@ -10,6 +10,8 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
@@ -473,5 +475,75 @@ class CodexProtocolUpstreamParityTest {
             assertEquals("thr_forked", forkResp.thread.id)
         }
         serverJob.await()
+    }
+
+    @Test
+    fun `thread list params serializes official subagent sourceKinds and ancestorThreadId`() {
+        val params = ThreadListParams(
+            limit = 100,
+            archived = false,
+            sortDirection = "desc",
+            modelProviders = emptyList(),
+            sourceKinds = listOf("subAgentThreadSpawn", "subAgent"),
+            useStateDbOnly = true,
+            ancestorThreadId = "thr_root_01",
+        )
+        val encoded = CodexWireCodec.json.encodeToJsonElement(ThreadListParams.serializer(), params) as JsonObject
+        assertEquals("thr_root_01", encoded["ancestorThreadId"]?.jsonPrimitive?.content)
+        assertEquals(true, encoded["useStateDbOnly"]?.jsonPrimitive?.boolean)
+        val kinds = encoded["sourceKinds"]?.jsonArray?.map { it.jsonPrimitive.content }
+        assertEquals(listOf("subAgentThreadSpawn", "subAgent"), kinds)
+    }
+
+    @Test
+    fun `collabAgentToolCall and subAgentActivity parse all upstream fields and hydrate parent role`() {
+        val collabJson = buildJsonObject {
+            put("id", "item_collab_1")
+            put("type", "collabAgentToolCall")
+            put("tool", "spawnAgent")
+            put("status", "completed")
+            put("senderThreadId", "thr_root")
+            put("receiverThreadIds", buildJsonArray { add("thr_child_1") })
+            put("prompt", "Audit all RPC endpoints")
+            put("model", "gpt-5.4")
+            put("reasoningEffort", "high")
+            put(
+                "agentsStates",
+                buildJsonObject {
+                    put(
+                        "thr_child_1",
+                        buildJsonObject {
+                            put("status", "completed")
+                            put("message", "All 9 tools verified")
+                        },
+                    )
+                },
+            )
+        }
+        val parsed = CodexStateReducer.parseItemObject(collabJson, completed = true, turnId = "turn_1")
+        assertNotNull(parsed)
+        assertEquals(ThreadItemType.CollabAgentToolCall, parsed!!.type)
+        assertEquals("spawnAgent", parsed.subAgentTool)
+        assertEquals("thr_child_1", parsed.subAgentThreadId)
+        assertEquals(listOf("thr_child_1"), parsed.subAgentReceiverIds)
+        assertEquals("Audit all RPC endpoints", parsed.subAgentPrompt)
+        assertEquals("gpt-5.4", parsed.subAgentModel)
+        assertEquals("high", parsed.subAgentReasoningEffort)
+        assertEquals(1, parsed.agentStates.size)
+
+        val childThread = ThreadRecord(
+            id = "thr_child_1",
+            parentThreadId = "thr_root",
+            agentNickname = "Robie",
+            agentRole = "explorer",
+        )
+        assertEquals(true, childThread.isSubAgent)
+        assertEquals("Robie [explorer]", childThread.formattedAgentLabel)
+
+        val hydrated = CodexStateReducer.onThreadHydrated(CodexSessionState(), childThread)
+        assertEquals("thr_root", hydrated.activeParentThreadId)
+        assertEquals("Robie", hydrated.activeAgentNickname)
+        assertEquals("explorer", hydrated.activeAgentRole)
+        assertEquals(true, hydrated.isActiveThreadSubAgent)
     }
 }

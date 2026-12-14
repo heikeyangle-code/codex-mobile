@@ -560,6 +560,22 @@ data class ThreadRecord(
 
     val isActive: Boolean
         get() = statusType.equals("active", ignoreCase = true)
+
+    val isSubAgent: Boolean
+        get() = !parentThreadId.isNullOrBlank() || !agentRole.isNullOrBlank() || !agentNickname.isNullOrBlank()
+
+    /** Matches upstream `codex-rs/tui/src/multi_agents.rs` `format_agent_picker_item_name`. */
+    val formattedAgentLabel: String
+        get() {
+            val nick = agentNickname?.trim()?.takeIf { it.isNotEmpty() }
+            val role = agentRole?.trim()?.takeIf { it.isNotEmpty() }
+            return when {
+                nick != null && role != null -> "$nick [$role]"
+                nick != null -> nick
+                role != null -> "[$role]"
+                else -> displayTitle
+            }
+        }
 }
 
 @Serializable
@@ -635,6 +651,7 @@ data class ThreadListParams(
     val ancestorThreadId: String? = null,
     val attachedToThreadId: String? = null,
     val modelProviders: List<String>? = null,
+    val sourceKinds: List<String>? = null,
     val currentAccountOnly: Boolean? = null,
     val useStateDbOnly: Boolean? = null,
 )

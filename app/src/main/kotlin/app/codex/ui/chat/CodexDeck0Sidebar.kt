@@ -62,6 +62,8 @@ import app.codex.ui.theme.CodexRadii
 import app.codex.ui.theme.CodexTabularMonoStyle
 import app.codex.ui.theme.LocalCodexPalette
 import com.composables.icons.lucide.Archive
+import com.composables.icons.lucide.CornerDownRight
+import com.composables.icons.lucide.Bot
 import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.FolderGit2
@@ -421,6 +423,9 @@ fun CodexDeck0Sidebar(
                                         isRunning = isThreadRunning(t, session),
                                         isPinned = t.id in sidebarUi.pinnedThreadIds,
                                         sections = sidebarUi.sections,
+                                        subAgents = chatUi.subAgentsByRoot[t.id].orEmpty(),
+                                        activeThreadId = session.activeThreadId,
+                                        onSelectSubAgent = onSelectThread,
                                         onClick = { onSelectThread(t.id) },
                                         onTogglePin = { CodexSidebarController.shared.togglePinThread(t.id) },
                                         onMoveToSection = { secId -> CodexSidebarController.shared.moveThreadToSection(t.id, secId) },
@@ -530,6 +535,9 @@ fun CodexDeck0Sidebar(
                                     isRunning = isThreadRunning(t, session),
                                     isPinned = t.id in sidebarUi.pinnedThreadIds,
                                     sections = sidebarUi.sections,
+                                    subAgents = chatUi.subAgentsByRoot[t.id].orEmpty(),
+                                    activeThreadId = session.activeThreadId,
+                                    onSelectSubAgent = onSelectThread,
                                     onClick = { onSelectThread(t.id) },
                                     onTogglePin = { CodexSidebarController.shared.togglePinThread(t.id) },
                                     onMoveToSection = { secId -> CodexSidebarController.shared.moveThreadToSection(t.id, secId) },
@@ -561,6 +569,9 @@ fun CodexDeck0Sidebar(
                             isRunning = isThreadRunning(t, session),
                             isPinned = true,
                             sections = sidebarUi.sections,
+                            subAgents = chatUi.subAgentsByRoot[t.id].orEmpty(),
+                            activeThreadId = session.activeThreadId,
+                            onSelectSubAgent = onSelectThread,
                             onClick = { onSelectThread(t.id) },
                             onTogglePin = { CodexSidebarController.shared.togglePinThread(t.id) },
                             onMoveToSection = { secId -> CodexSidebarController.shared.moveThreadToSection(t.id, secId) },
@@ -608,6 +619,9 @@ fun CodexDeck0Sidebar(
                             isRunning = isThreadRunning(t, session),
                             isPinned = false,
                             sections = sidebarUi.sections,
+                            subAgents = chatUi.subAgentsByRoot[t.id].orEmpty(),
+                            activeThreadId = session.activeThreadId,
+                            onSelectSubAgent = onSelectThread,
                             onClick = { onSelectThread(t.id) },
                             onTogglePin = { CodexSidebarController.shared.togglePinThread(t.id) },
                             onMoveToSection = { secId -> CodexSidebarController.shared.moveThreadToSection(t.id, secId) },
@@ -626,7 +640,12 @@ fun CodexDeck0Sidebar(
 
         HorizontalDivider(color = p.borderLight, modifier = Modifier.padding(vertical = 8.dp))
 
-        // Clean Codex Desktop Footer: Workbench + Account/Settings pill (no Dual-OS / Dual-Channel clutter)
+        // Clean Codex Desktop Footer: Agents Command Center + Workbench + Ecosystem + Account/Settings
+        SidebarFooterItem(
+            icon = Lucide.Bot,
+            label = tr("代理指挥中心 · /agents", "Agent Command Center"),
+            onClick = { CodexChatController.shared.requestAgentsCenter(initialTab = 1) },
+        )
         SidebarFooterItem(
             icon = Lucide.Layers,
             label = tr("工作台", "Workbench"),
@@ -842,6 +861,9 @@ private fun SidebarThreadRow(
     isRunning: Boolean,
     isPinned: Boolean,
     sections: List<ThreadSectionRecord>,
+    subAgents: List<ThreadRecord> = emptyList(),
+    activeThreadId: String? = null,
+    onSelectSubAgent: ((String) -> Unit)? = null,
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
     onMoveToSection: (String?) -> Unit,
@@ -858,6 +880,14 @@ private fun SidebarThreadRow(
         formatRelativeTime(thread.recencyAt ?: thread.updatedAt)
     }
 
+    val hasActiveChild = remember(subAgents, activeThreadId) {
+        subAgents.any { it.id == activeThreadId }
+    }
+    var subAgentsExpanded by remember(thread.id, hasActiveChild) {
+        mutableStateOf(selected || hasActiveChild)
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
     Box {
         Row(
             modifier = Modifier
@@ -912,7 +942,31 @@ private fun SidebarThreadRow(
                     }
                 }
             }
-            if (relTime.isNotBlank()) {
+            if (subAgents.isNotEmpty()) {
+                Spacer(Modifier.width(4.dp))
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(p.surfaceWell)
+                        .clickable { subAgentsExpanded = !subAgentsExpanded }
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Icon(Lucide.Bot, null, tint = p.info, modifier = Modifier.size(9.5.dp))
+                    Text(
+                        text = subAgents.size.toString(),
+                        style = CodexTabularMonoStyle.copy(fontSize = 9.5.sp),
+                        color = p.inkSecondary,
+                    )
+                    Icon(
+                        imageVector = if (subAgentsExpanded) Lucide.ChevronDown else Lucide.ChevronRight,
+                        contentDescription = null,
+                        tint = p.inkMuted,
+                        modifier = Modifier.size(9.5.dp),
+                    )
+                }
+            } else if (relTime.isNotBlank()) {
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = relTime,
@@ -980,6 +1034,49 @@ private fun SidebarThreadRow(
                 },
             )
         }
+    }
+    if (subAgents.isNotEmpty() && subAgentsExpanded) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 18.dp, top = 1.dp, bottom = 3.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            subAgents.forEach { child ->
+                val childSelected = child.id == activeThreadId
+                val childDotColor = when {
+                    child.isWaitingForUser -> p.warning
+                    child.isActive -> p.success
+                    child.archived -> p.inkMuted
+                    else -> p.info
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(codexSquircle(6.dp))
+                        .background(if (childSelected) p.surfaceRaised else Color.Transparent)
+                        .clickable { onSelectSubAgent?.invoke(child.id) }
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(Lucide.CornerDownRight, null, tint = p.inkMuted, modifier = Modifier.size(11.dp))
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(childDotColor))
+                    Text(
+                        text = child.formattedAgentLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = if (childSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        ),
+                        color = if (childSelected) p.ink else p.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
     }
 }
 

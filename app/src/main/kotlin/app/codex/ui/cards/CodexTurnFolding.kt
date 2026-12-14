@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import app.codex.core.i18n.tr
 import app.codex.protocol.AutoApprovalReviewInfo
 import app.codex.protocol.ThreadItemType
+import app.codex.protocol.ThreadRecord
 import app.codex.protocol.TranscriptItem
 import app.codex.ui.effects.CodexMorphStatusOrb
 import app.codex.ui.effects.CodexOrbStatus
@@ -258,6 +259,7 @@ internal fun TurnActivityAccordionCard(
     onStayInPlanMode: (() -> Unit)? = null,
     onSendPlanFeedback: ((String) -> Unit)? = null,
     onApproveGuardianDenied: (AutoApprovalReviewInfo) -> Unit,
+    subAgentMeta: Map<String, ThreadRecord> = emptyMap(),
     onOpenSubAgentThread: (String) -> Unit,
     onQuickReply: (String) -> Unit,
 ) {
@@ -401,6 +403,7 @@ internal fun TurnActivityAccordionCard(
                         onStayInPlanMode = onStayInPlanMode,
                         onSendPlanFeedback = onSendPlanFeedback,
                         onApproveGuardianDenied = onApproveGuardianDenied,
+                        subAgentMeta = subAgentMeta,
                         onOpenSubAgentThread = onOpenSubAgentThread,
                         onQuickReply = onQuickReply,
                     )

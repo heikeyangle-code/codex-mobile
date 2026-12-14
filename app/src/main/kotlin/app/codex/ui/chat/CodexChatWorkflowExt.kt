@@ -681,6 +681,14 @@ internal fun CodexChatController.handleSlashCommand(context: Context, raw: Strin
             requestSideChat(arg.takeIf { it.isNotBlank() })
             true
         }
+        "/subagents" -> {
+            requestAgentsCenter(initialTab = 0)
+            true
+        }
+        "/agents" -> {
+            requestAgentsCenter(initialTab = 1)
+            true
+        }
         "/recap" -> {
             sendOrQueuePrompt(
                 context,
@@ -764,7 +772,7 @@ internal fun CodexChatController.handleSlashCommand(context: Context, raw: Strin
             true
         }
         "/help" -> {
-            setStatus("/new /fork /undo /stop /rename /effort /approval /fast /flex /plan /side /btw /review /compact /recap /init /goal [pause|resume|edit|clear] /persistent /copy /pwd /ps /archive /memory /status !cmd")
+            setStatus("/new /fork /undo /stop /rename /effort /approval /fast /flex /plan /side /btw /agents /subagents /review /compact /recap /init /goal [pause|resume|edit|clear] /persistent /copy /pwd /ps /archive /memory /status !cmd")
             true
         }
         else -> false
@@ -867,5 +875,103 @@ fun CodexChatController.loadSkillsForComposer(context: Context) {
     controllerScope.launch {
         runCatching { client.ecosystem.skillsList(listOf(root)) }
             .onSuccess { skills -> updateUi { it.copy(availableSkills = skills.filter { s -> s.enabled }) } }
+    }
+}
+
+/**
+ * Official Codex CLI (`agent_picker.rs`) root-scoped sub-agent discovery:
+ * queries `thread/list` with `ancestorThreadId`, `sourceKinds`, and `useStateDbOnly = true`
+ * for both active (`archived = false`) and archived (`archived = true`) spawned descendants,
+ * hydrating `subAgentsByRoot` and `subAgentMetaById` so cards & sidebars show `Nickname [role]`.
+ */
+fun CodexChatController.refreshSubAgentsForThread(rootThreadId: String) {
+    val cleanRoot = rootThreadId.trim()
+    if (cleanRoot.isEmpty()) return
+    val client = CodexAppServerHost.shared.client ?: return
+    updateUi { it.copy(loadingSubAgents = true) }
+    controllerScope.launch {
+        val activeList = mutableListOf<app.codex.protocol.ThreadRecord>()
+        val allMeta = mutableMapOf<String, app.codex.protocol.ThreadRecord>()
+        val sourceKinds = listOf("subAgentThreadSpawn", "subAgent", "subAgentReview", "subAgentOther")
+
+        for (archived in listOf(false, true)) {
+            val resp = runCatching {
+                client.threads.list(
+                    app.codex.protocol.ThreadListParams(
+                        limit = 100,
+                        archived = archived,
+                        sortDirection = "desc",
+                        modelProviders = emptyList(),
+                        sourceKinds = sourceKinds,
+                        useStateDbOnly = true,
+                        ancestorThreadId = cleanRoot,
+                    ),
+                )
+            }.getOrNull()
+            val rows = resp?.data.orEmpty()
+            if (rows.isNotEmpty()) {
+                rows.forEach { t -> allMeta[t.id] = t }
+                if (!archived) activeList.addAll(rows)
+            } else if (!archived) {
+                // Fallback to direct parentThreadId when server does not index ancestorThreadId
+                val direct = runCatching {
+                    client.threads.list(
+                        app.codex.protocol.ThreadListParams(
+                            limit = 100,
+                            archived = false,
+                            sortDirection = "desc",
+                            modelProviders = emptyList(),
+                            sourceKinds = sourceKinds,
+                            useStateDbOnly = true,
+                            parentThreadId = cleanRoot,
+                        ),
+                    )
+                }.getOrNull()?.data.orEmpty()
+                direct.forEach { t -> allMeta[t.id] = t }
+                activeList.addAll(direct)
+            }
+        }
+
+        // Active-first ordering matching `sidebar_subagents.rs`: active -> waiting -> idle -> archived
+        val ordered = activeList
+            .distinctBy { it.id }
+            .sortedWith(
+                compareByDescending<app.codex.protocol.ThreadRecord> { it.isActive }
+                    .thenByDescending { it.isWaitingForUser }
+                    .thenByDescending { it.recencyAt ?: it.updatedAt },
+            )
+
+        updateUi { cur ->
+            cur.copy(
+                subAgentsByRoot = cur.subAgentsByRoot + (cleanRoot to ordered),
+                subAgentMetaById = cur.subAgentMetaById + allMeta,
+                loadingSubAgents = false,
+            )
+        }
+    }
+}
+
+fun CodexChatController.returnToParentThread() {
+    val parentId = session.value.activeParentThreadId?.takeIf { it.isNotBlank() } ?: return
+    openThread(parentId)
+}
+
+fun CodexChatController.interruptSubAgentThread(subAgentThreadId: String) {
+    val client = CodexAppServerHost.shared.client ?: return
+    controllerScope.launch {
+        runCatching {
+            val readResp = client.threads.read(subAgentThreadId, includeTurns = true)
+            val turnId = readResp.thread.turns.lastOrNull { it.status == "inProgress" }?.id
+                ?: readResp.thread.turns.lastOrNull()?.id
+            if (!turnId.isNullOrBlank()) {
+                client.turns.interrupt(subAgentThreadId, turnId)
+            }
+        }.onSuccess {
+            setStatus(tr("已发送子代理中断指令", "Sent interrupt to subagent"))
+            val root = session.value.activeParentThreadId ?: session.value.activeThreadId
+            if (!root.isNullOrBlank()) refreshSubAgentsForThread(root)
+        }.onFailure { err ->
+            setError(err.message)
+        }
     }
 }

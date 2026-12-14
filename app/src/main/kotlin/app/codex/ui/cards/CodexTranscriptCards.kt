@@ -67,6 +67,7 @@ import app.codex.core.runtime.RuntimePaths
 import app.codex.core.runtime.RuntimePreferences
 import app.codex.protocol.AutoApprovalReviewInfo
 import app.codex.protocol.ThreadItemType
+import app.codex.protocol.ThreadRecord
 import app.codex.protocol.TranscriptItem
 import app.codex.runtime.CodexAppServerHost
 import app.codex.ui.effects.CodexVisualCapabilities
@@ -125,6 +126,7 @@ fun CodexTranscriptCard(
     onStayInPlanMode: (() -> Unit)? = null,
     onSendPlanFeedback: ((String) -> Unit)? = null,
     onApproveGuardianDenied: ((AutoApprovalReviewInfo) -> Unit)? = null,
+    subAgentMeta: Map<String, ThreadRecord> = emptyMap(),
     onOpenSubAgentThread: ((String) -> Unit)? = null,
     onQuickReply: ((String) -> Unit)? = null,
 ) {
@@ -208,6 +210,7 @@ fun CodexTranscriptCard(
         ThreadItemType.SubAgentActivity -> SubAgentRow(
             item = item,
             capabilities = capabilities,
+            subAgentMeta = subAgentMeta,
             onOpenSubAgentThread = onOpenSubAgentThread,
         )
 

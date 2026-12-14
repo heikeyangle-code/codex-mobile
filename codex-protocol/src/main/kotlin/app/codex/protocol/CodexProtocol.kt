@@ -597,6 +597,11 @@ data class TranscriptItem(
     val subAgentThreadId: String? = null,
     val subAgentPath: String? = null,
     val subAgentModel: String? = null,
+    val subAgentTool: String? = null,
+    val subAgentActivityKind: String? = null,
+    val subAgentPrompt: String? = null,
+    val subAgentReasoningEffort: String? = null,
+    val subAgentReceiverIds: List<String> = emptyList(),
     val attachments: List<UserMessageAttachment> = emptyList(),
     val memoryCitations: List<MemoryCitationEntry> = emptyList(),
     val followUpQuestions: List<AsyncFollowUpQuestion> = emptyList(),
@@ -626,6 +631,9 @@ data class CodexSessionState(
     val codexHome: String? = null,
     val activeThreadId: String? = null,
     val activeThreadName: String? = null,
+    val activeParentThreadId: String? = null,
+    val activeAgentNickname: String? = null,
+    val activeAgentRole: String? = null,
     val activeModel: String? = null,
     val activeModelProvider: String? = null,
     val activeCwd: String? = null,
@@ -664,7 +672,12 @@ data class CodexSessionState(
     val transientRetryMessage: String? = null,
     val lastWarningMessage: String? = null,
     val lastErrorMessage: String? = null,
-)
+) {
+    val isActiveThreadSubAgent: Boolean
+        get() = !activeParentThreadId.isNullOrBlank() ||
+            !activeAgentRole.isNullOrBlank() ||
+            !activeAgentNickname.isNullOrBlank()
+}
 
 /**
  * Pure, unidirectional state reducer from Codex App Server notifications, thread history,
@@ -701,6 +714,9 @@ object CodexStateReducer {
         return state.copy(
             activeThreadId = thread.id,
             activeThreadName = thread.displayTitle,
+            activeParentThreadId = thread.parentThreadId?.takeIf { it.isNotBlank() },
+            activeAgentNickname = thread.agentNickname?.takeIf { it.isNotBlank() },
+            activeAgentRole = thread.agentRole?.takeIf { it.isNotBlank() },
             activeModel = model?.takeIf { it.isNotBlank() } ?: thread.model?.takeIf { it.isNotBlank() } ?: state.activeModel,
             activeModelProvider = modelProvider?.takeIf { it.isNotBlank() } ?: thread.modelProvider.ifBlank { state.activeModelProvider },
             activeCwd = cwd?.takeIf { it.isNotBlank() } ?: thread.cwd.ifBlank { state.activeCwd },
@@ -1444,6 +1460,11 @@ object CodexStateReducer {
                 subAgentThreadId = parsed.subAgentThreadId ?: existing.subAgentThreadId,
                 subAgentPath = parsed.subAgentPath ?: existing.subAgentPath,
                 subAgentModel = parsed.subAgentModel ?: existing.subAgentModel,
+                subAgentTool = parsed.subAgentTool ?: existing.subAgentTool,
+                subAgentActivityKind = parsed.subAgentActivityKind ?: existing.subAgentActivityKind,
+                subAgentPrompt = parsed.subAgentPrompt ?: existing.subAgentPrompt,
+                subAgentReasoningEffort = parsed.subAgentReasoningEffort ?: existing.subAgentReasoningEffort,
+                subAgentReceiverIds = parsed.subAgentReceiverIds.ifEmpty { existing.subAgentReceiverIds },
                 attachments = parsed.attachments.ifEmpty { existing.attachments },
                 memoryCitations = parsed.memoryCitations.ifEmpty { existing.memoryCitations },
                 followUpQuestions = parsed.followUpQuestions.ifEmpty { existing.followUpQuestions },
@@ -1586,6 +1607,13 @@ object CodexStateReducer {
                 ?: (itemObj["receiverThreadIds"] as? JsonArray)?.firstOrNull()?.jsonPrimitive?.contentOrNull,
             subAgentPath = itemObj["agentPath"]?.jsonPrimitive?.contentOrNull,
             subAgentModel = itemObj["model"]?.jsonPrimitive?.contentOrNull,
+            subAgentTool = if (type == ThreadItemType.CollabAgentToolCall) itemObj["tool"]?.jsonPrimitive?.contentOrNull else null,
+            subAgentActivityKind = if (type == ThreadItemType.SubAgentActivity) itemObj["kind"]?.jsonPrimitive?.contentOrNull else null,
+            subAgentPrompt = if (type == ThreadItemType.CollabAgentToolCall) itemObj["prompt"]?.jsonPrimitive?.contentOrNull else null,
+            subAgentReasoningEffort = itemObj["reasoningEffort"]?.jsonPrimitive?.contentOrNull,
+            subAgentReceiverIds = (itemObj["receiverThreadIds"] as? JsonArray)
+                ?.mapNotNull { it.jsonPrimitive.contentOrNull?.takeIf { id -> id.isNotBlank() } }
+                .orEmpty(),
             attachments = attachments,
             memoryCitations = memoryCitations,
             followUpQuestions = followUpQuestions,

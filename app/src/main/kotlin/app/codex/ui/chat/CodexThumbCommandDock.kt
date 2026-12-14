@@ -183,6 +183,8 @@ fun CodexThumbCommandDock(
         listOf(
             "/plan" to tr("切换规划模式（先产出可执行计划）", "Toggle Plan Mode"),
             "/side" to tr("开启旁路提问（继承当前上下文，不打断主线程）", "Open Side Chat with main thread context"),
+            "/subagents" to tr("查看并切换当前线程的所有子代理", "Inspect & switch active thread subagents"),
+            "/agents" to tr("打开代理指挥中心（全局任务状态总览）", "Open Agent Command Center overview"),
             "/goal" to tr("查看、设定或编辑长时自主运行目标", "Set or edit a long-running Goal"),
             "/goal pause" to tr("暂停当前长时目标", "Pause active Goal"),
             "/goal resume" to tr("恢复已暂停的长时目标", "Resume paused Goal"),

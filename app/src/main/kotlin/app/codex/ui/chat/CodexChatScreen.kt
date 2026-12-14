@@ -99,6 +99,8 @@ import app.codex.ui.theme.CodexRadii
 import app.codex.ui.theme.CodexTabularMonoStyle
 import app.codex.ui.theme.LocalCodexPalette
 import com.composables.icons.lucide.ArrowDown
+import com.composables.icons.lucide.Bot
+import com.composables.icons.lucide.ArrowLeft
 import com.composables.icons.lucide.ArrowUp
 import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.Copy
@@ -172,6 +174,37 @@ fun CodexDeck1Canvas(
             showSideChatSheet = true
         }
     }
+    var showAgentsCenterSheet by remember { mutableStateOf(false) }
+    var agentsCenterInitialTab by remember { mutableIntStateOf(0) }
+    LaunchedEffect(ui.agentsSheetRequestNonce) {
+        if (ui.agentsSheetRequestNonce > 0) {
+            agentsCenterInitialTab = ui.agentsSheetInitialTab
+            showAgentsCenterSheet = true
+        }
+    }
+
+    // Auto-discover sub-agent nicknames/roles whenever a new CollabAgentToolCall or SubAgentActivity appears
+    val activeRootThreadId = session.activeParentThreadId?.takeIf { it.isNotBlank() } ?: session.activeThreadId
+    val unresolvedSubAgentIds = remember(session.items, ui.subAgentMetaById) {
+        val ids = linkedSetOf<String>()
+        session.items.forEach { item ->
+            if (item.type == ThreadItemType.CollabAgentToolCall || item.type == ThreadItemType.SubAgentActivity) {
+                item.subAgentThreadId?.takeIf { it.isNotBlank() && it !in ui.subAgentMetaById }?.let { ids.add(it) }
+                item.subAgentReceiverIds.forEach { id -> if (id.isNotBlank() && id !in ui.subAgentMetaById) ids.add(id) }
+                item.agentStates.forEach { st -> if (st.agentId.isNotBlank() && st.agentId !in ui.subAgentMetaById) ids.add(st.agentId) }
+            }
+        }
+        ids.toList()
+    }
+    LaunchedEffect(activeRootThreadId, unresolvedSubAgentIds) {
+        if (!activeRootThreadId.isNullOrBlank() && unresolvedSubAgentIds.isNotEmpty() && !ui.loadingSubAgents) {
+            controller.refreshSubAgentsForThread(activeRootThreadId)
+        }
+    }
+    val activeRootSubAgents = remember(ui.subAgentsByRoot, activeRootThreadId) {
+        if (activeRootThreadId.isNullOrBlank()) emptyList() else ui.subAgentsByRoot[activeRootThreadId].orEmpty()
+    }
+    val hasSubAgentStrip = session.isActiveThreadSubAgent || activeRootSubAgents.isNotEmpty()
     var showRealtimeVoiceSheet by remember { mutableStateOf(false) }
     var showTurnJumperSheet by remember { mutableStateOf(false) }
     var bottomDockHeightPx by remember { mutableIntStateOf(0) }
@@ -342,7 +375,7 @@ fun CodexDeck1Canvas(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(
-                            top = if (hasBanner) 140.dp else 88.dp,
+                            top = (if (hasBanner) 140.dp else 88.dp) + (if (hasSubAgentStrip) 42.dp else 0.dp),
                             bottom = 196.dp,
                             start = 18.dp,
                             end = 18.dp,
@@ -358,7 +391,7 @@ fun CodexDeck1Canvas(
                         contentPadding = PaddingValues(
                             start = 14.dp,
                             end = 14.dp,
-                            top = if (hasBanner) 146.dp else 92.dp,
+                            top = (if (hasBanner) 146.dp else 92.dp) + (if (hasSubAgentStrip) 42.dp else 0.dp),
                             bottom = with(density) { bottomDockHeightPx.toDp() }.coerceAtLeast(148.dp) + 14.dp,
                         ),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -445,6 +478,7 @@ fun CodexDeck1Canvas(
                                         onApproveGuardianDenied = { review ->
                                             controller.approveGuardianDeniedAction(review)
                                         },
+                                        subAgentMeta = ui.subAgentMetaById,
                                         onOpenSubAgentThread = { subTid ->
                                             controller.openThread(subTid)
                                         },
@@ -486,6 +520,7 @@ fun CodexDeck1Canvas(
                                         onApproveGuardianDenied = { review ->
                                             controller.approveGuardianDeniedAction(review)
                                         },
+                                        subAgentMeta = ui.subAgentMetaById,
                                         onOpenSubAgentThread = { subTid ->
                                             controller.openThread(subTid)
                                         },
@@ -760,6 +795,118 @@ fun CodexDeck1Canvas(
                     IconButton(onClick = onOpenDiffWorkbench, modifier = Modifier.size(32.dp)) {
                         Icon(Lucide.Layers, null, tint = p.accent, modifier = Modifier.size(17.dp))
                     }
+                }
+            }
+
+            // 1:1 Codex Desktop Sub-Agent Parent Breadcrumb (when inside a subagent) OR Live Subagents Strip (on parent)
+            if (session.isActiveThreadSubAgent) {
+                val subLabel = buildString {
+                    val nick = session.activeAgentNickname?.trim().orEmpty()
+                    val role = session.activeAgentRole?.trim().orEmpty()
+                    when {
+                        nick.isNotEmpty() && role.isNotEmpty() -> append("$nick [$role]")
+                        nick.isNotEmpty() -> append(nick)
+                        role.isNotEmpty() -> append("[$role]")
+                        else -> append(session.activeThreadName ?: tr("子代理线程", "Subagent Thread"))
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(codexSquircle(CodexRadii.Panel))
+                        .background(p.surfaceElevated.copy(alpha = 0.94f))
+                        .border(0.5.dp, p.info.copy(alpha = 0.45f), codexSquircle(CodexRadii.Panel))
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (!session.activeParentThreadId.isNullOrBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .clip(codexSquircle(CodexRadii.Button))
+                                .background(p.accentSoft)
+                                .clickable { controller.returnToParentThread() }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Lucide.ArrowLeft, null, tint = p.accent, modifier = Modifier.size(12.dp))
+                            Text(
+                                text = tr("父线程", "Parent"),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = p.accent,
+                            )
+                        }
+                    }
+                    Icon(Lucide.Bot, null, tint = p.info, modifier = Modifier.size(14.dp))
+                    Text(
+                        text = subLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = p.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Row(
+                        modifier = Modifier
+                            .clip(codexSquircle(CodexRadii.Button))
+                            .background(p.surfaceWell)
+                            .border(0.5.dp, p.borderLight, codexSquircle(CodexRadii.Button))
+                            .clickable { controller.requestAgentsCenter(initialTab = 0) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = tr("切换", "Switch"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = p.inkSecondary,
+                        )
+                        Icon(Lucide.ChevronRight, null, tint = p.inkMuted, modifier = Modifier.size(11.dp))
+                    }
+                }
+            } else if (activeRootSubAgents.isNotEmpty()) {
+                val runningCount = activeRootSubAgents.count {
+                    it.isActive || session.threadStatusByThread[it.id].equals("active", ignoreCase = true)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(codexSquircle(CodexRadii.Panel))
+                        .background(p.surfaceElevated.copy(alpha = 0.92f))
+                        .border(0.5.dp, if (runningCount > 0) p.info.copy(alpha = 0.45f) else p.borderLight, codexSquircle(CodexRadii.Panel))
+                        .clickable { controller.requestAgentsCenter(initialTab = 0) }
+                        .padding(horizontal = 11.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    if (runningCount > 0) {
+                        CodexMorphStatusOrb(status = CodexOrbStatus.Thinking, capabilities = capabilities, size = 7.dp)
+                    } else {
+                        Icon(Lucide.Bot, null, tint = p.info, modifier = Modifier.size(13.dp))
+                    }
+                    Text(
+                        text = if (runningCount > 0) {
+                            tr(
+                                "${activeRootSubAgents.size} 个子代理 · $runningCount 运行中",
+                                "${activeRootSubAgents.size} subagents · $runningCount running",
+                            )
+                        } else {
+                            tr(
+                                "${activeRootSubAgents.size} 个子代理",
+                                "${activeRootSubAgents.size} subagents",
+                            )
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = p.ink,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = tr("查看", "Inspect"),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = p.accent,
+                    )
+                    Icon(Lucide.ChevronRight, null, tint = p.accent, modifier = Modifier.size(12.dp))
                 }
             }
 
@@ -1052,6 +1199,20 @@ fun CodexDeck1Canvas(
         CodexRealtimeVoiceSheet(
             session = session,
             onDismiss = { showRealtimeVoiceSheet = false },
+        )
+    }
+
+    // --- 1:1 Codex CLI/Desktop Subagents Switcher (/subagents) & Command Center (/agents) ---
+    if (showAgentsCenterSheet) {
+        CodexAgentsCenterSheet(
+            session = session,
+            ui = ui,
+            initialTab = agentsCenterInitialTab,
+            capabilities = capabilities,
+            onSelectThread = { tid -> controller.openThread(tid) },
+            onInterruptSubAgent = { subId -> controller.interruptSubAgentThread(subId) },
+            onRefreshSubAgents = { rootId -> controller.refreshSubAgentsForThread(rootId) },
+            onDismiss = { showAgentsCenterSheet = false },
         )
     }
 }

@@ -1219,15 +1219,79 @@ internal fun WebSearchRow(
 internal fun SubAgentRow(
     item: TranscriptItem,
     capabilities: CodexVisualCapabilities,
+    subAgentMeta: Map<String, ThreadRecord> = emptyMap(),
     onOpenSubAgentThread: ((String) -> Unit)? = null,
 ) {
     val p = LocalCodexPalette.current
     val toggleAnchor = LocalRowToggleAnchor.current
     var expanded by remember(item.id) { mutableStateOf(false) }
     val shape = codexSquircle(CodexRadii.Panel)
-    val running = !item.completed
-    val title = item.toolName?.takeIf { it.isNotBlank() } ?: tr("并行子代理", "Subagent")
-    val targetThreadId = item.subAgentThreadId
+    val running = !item.completed && item.status.lowercase() !in setOf("completed", "failed", "interrupted")
+    val failed = item.status.equals("failed", ignoreCase = true)
+    val interrupted = item.status.equals("interrupted", ignoreCase = true)
+
+    fun resolveAgentName(agentId: String?): String {
+        if (agentId.isNullOrBlank()) return ""
+        val meta = subAgentMeta[agentId]
+        if (meta != null) return meta.formattedAgentLabel
+        val pathName = item.subAgentPath?.removePrefix("/root/")?.takeIf { it.isNotBlank() }
+        if (pathName != null && agentId == item.subAgentThreadId) return pathName
+        return agentId.take(12)
+    }
+
+    val primaryTargetId = item.subAgentThreadId
+        ?: item.subAgentReceiverIds.firstOrNull()
+        ?: item.agentStates.firstOrNull()?.agentId
+    val primaryTargetName = resolveAgentName(primaryTargetId)
+        .ifBlank { item.subAgentPath?.removePrefix("/root/").orEmpty() }
+
+    val semanticTitle = when (item.type) {
+        ThreadItemType.SubAgentActivity -> {
+            val agentDisp = primaryTargetName.ifBlank { tr("子代理", "Subagent") }
+            when (item.subAgentActivityKind?.lowercase()) {
+                "started" -> tr("已启动 $agentDisp", "Started $agentDisp")
+                "interacted" -> tr("已交互 $agentDisp", "Interacted with $agentDisp")
+                "interrupted" -> tr("已中断 $agentDisp", "Interrupted $agentDisp")
+                "completed" -> tr("已完成 $agentDisp", "Completed $agentDisp")
+                else -> agentDisp
+            }
+        }
+        else -> {
+            val targetSuffix = if (primaryTargetName.isNotBlank()) " $primaryTargetName" else ""
+            when (item.subAgentTool?.lowercase()) {
+                "spawnagent" -> if (running) tr("正在派生$targetSuffix", "Spawning$targetSuffix")
+                else if (failed) tr("派生失败$targetSuffix", "Failed to spawn$targetSuffix")
+                else tr("已派生$targetSuffix", "Spawned$targetSuffix")
+                "sendinput", "sendmessage", "followuptask" -> if (running) tr("正在发送指令至$targetSuffix", "Sending input to$targetSuffix")
+                else tr("已发送指令至$targetSuffix", "Sent input to$targetSuffix")
+                "wait" -> when {
+                    running -> if (primaryTargetName.isNotBlank()) tr("等待$targetSuffix", "Waiting for$targetSuffix") else tr("等待子代理", "Waiting")
+                    failed -> tr("等待出错", "Finished waiting with an error")
+                    interrupted -> tr("已中断等待", "Interrupted")
+                    else -> tr("等待完成", "Finished waiting")
+                }
+                "closeagent" -> tr("已关闭$targetSuffix", "Closed$targetSuffix")
+                "resumeagent" -> tr("已恢复$targetSuffix", "Resumed$targetSuffix")
+                "interruptagent" -> tr("已中断$targetSuffix", "Interrupted$targetSuffix")
+                "listagents" -> tr("列出活跃子代理", "Listed subagents")
+                else -> item.toolName?.takeIf { it.isNotBlank() } ?: tr("并行子代理", "Subagent")
+            }
+        }
+    }
+
+    val modelEffortSubtitle = listOfNotNull(
+        item.subAgentModel?.substringAfterLast('/')?.takeIf { it.isNotBlank() },
+        item.subAgentReasoningEffort?.takeIf { it.isNotBlank() },
+        item.subAgentPath?.removePrefix("/root/")?.takeIf { it.isNotBlank() && it != primaryTargetName },
+    ).joinToString(" · ")
+
+    val promptPreview = item.subAgentPrompt?.trim()?.takeIf { it.isNotBlank() }
+    val detailBody = item.text.takeIf { it.isNotBlank() } ?: promptPreview.orEmpty()
+    val borderColor = when {
+        failed -> p.danger.copy(alpha = 0.45f)
+        running -> p.info.copy(alpha = 0.45f)
+        else -> p.borderLight
+    }
 
     Column(
         modifier = Modifier
@@ -1235,12 +1299,12 @@ internal fun SubAgentRow(
             .padding(vertical = 3.dp)
             .clip(shape)
             .background(p.surfaceWell, shape)
-            .border(0.5.dp, if (running) p.info.copy(alpha = 0.45f) else p.borderLight, shape),
+            .border(0.5.dp, borderColor, shape),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(enabled = item.text.isNotBlank() || item.agentStates.isNotEmpty()) {
+                .clickable(enabled = detailBody.isNotBlank() || item.agentStates.isNotEmpty()) {
                     toggleAnchor?.invoke()
                     expanded = !expanded
                 }
@@ -1251,37 +1315,46 @@ internal fun SubAgentRow(
             if (running) {
                 CodexMorphStatusOrb(status = CodexOrbStatus.Thinking, capabilities = capabilities, size = 8.dp)
             } else {
-                Icon(Lucide.Bot, null, tint = p.info, modifier = Modifier.size(14.dp))
+                Icon(
+                    imageVector = Lucide.Bot,
+                    contentDescription = null,
+                    tint = if (failed) p.danger else p.info,
+                    modifier = Modifier.size(14.dp),
+                )
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = title,
+                    text = semanticTitle,
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                     color = p.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.codexTextShimmer(active = running, capabilities = capabilities, isDark = p.isDark),
                 )
-                val sub = listOfNotNull(
-                    item.subAgentPath?.takeIf { it.isNotBlank() },
-                    item.subAgentModel?.substringAfterLast('/')?.takeIf { it.isNotBlank() },
-                ).joinToString(" · ")
-                if (sub.isNotBlank()) {
+                if (modelEffortSubtitle.isNotBlank()) {
                     Text(
-                        text = sub,
+                        text = modelEffortSubtitle,
                         style = CodexTabularMonoStyle.copy(fontSize = 10.sp),
+                        color = p.inkMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else if (!expanded && !promptPreview.isNullOrBlank()) {
+                    Text(
+                        text = promptPreview.lineSequence().firstOrNull().orEmpty().take(90),
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                         color = p.inkMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
-            if (!targetThreadId.isNullOrBlank() && onOpenSubAgentThread != null) {
+            if (!primaryTargetId.isNullOrBlank() && onOpenSubAgentThread != null) {
                 Row(
                     modifier = Modifier
                         .clip(codexSquircle(CodexRadii.Button))
                         .background(p.accentSoft)
-                        .clickable { onOpenSubAgentThread(targetThreadId) }
+                        .clickable { onOpenSubAgentThread(primaryTargetId) }
                         .padding(horizontal = 8.dp, vertical = 3.5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -1290,7 +1363,7 @@ internal fun SubAgentRow(
                     Icon(Lucide.ArrowUpRight, null, tint = p.accent, modifier = Modifier.size(11.dp))
                 }
             }
-            if (item.text.isNotBlank() || item.agentStates.isNotEmpty()) {
+            if (detailBody.isNotBlank() || item.agentStates.isNotEmpty()) {
                 Icon(
                     imageVector = if (expanded) Lucide.ChevronDown else Lucide.ChevronRight,
                     contentDescription = null,
@@ -1311,8 +1384,10 @@ internal fun SubAgentRow(
                         "completed" -> p.success
                         "errored", "failed", "notfound" -> p.danger
                         "running", "pendinginit" -> p.accent
+                        "interrupted" -> p.warning
                         else -> p.inkMuted
                     }
+                    val agentLabel = resolveAgentName(st.agentId).ifBlank { st.agentId.take(14) }
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
@@ -1331,9 +1406,11 @@ internal fun SubAgentRow(
                     ) {
                         Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
                         Text(
-                            text = st.agentId.take(16),
-                            style = CodexTabularMonoStyle.copy(fontSize = 10.sp),
+                            text = agentLabel,
+                            style = CodexTabularMonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
                             color = p.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = st.status,
@@ -1345,10 +1422,10 @@ internal fun SubAgentRow(
             }
         }
 
-        AnimatedVisibility(visible = expanded && item.text.isNotBlank()) {
+        AnimatedVisibility(visible = expanded && detailBody.isNotBlank()) {
             SelectionContainer {
                 Text(
-                    text = item.text.take(4000),
+                    text = detailBody.take(4000),
                     style = CodexTabularMonoStyle.copy(fontSize = 11.sp, lineHeight = 16.sp),
                     color = p.inkSecondary,
                     modifier = Modifier
@@ -1360,7 +1437,6 @@ internal fun SubAgentRow(
         }
     }
 }
-
 /**
  * Clean collapsible generic tool / hook / dynamic-tool row.
  */
