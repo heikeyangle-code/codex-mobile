@@ -17,6 +17,7 @@ import app.codex.protocol.RequestId
 import app.codex.protocol.SandboxPolicy
 import app.codex.protocol.ServiceTier
 import app.codex.protocol.ThreadGoalStatus
+import app.codex.protocol.ThreadItemType
 import app.codex.protocol.ThreadStartParams
 import app.codex.protocol.TurnSettingsUpdateParams
 import app.codex.protocol.TurnStartParams
@@ -661,7 +662,7 @@ internal fun CodexChatController.handleSlashCommand(context: Context, raw: Strin
         }
         "/copy" -> {
             val lastReply = session.value.items
-                .lastOrNull { it.type == "agentMessage" && !it.text.isNullOrBlank() }
+                .lastOrNull { it.type == ThreadItemType.AgentMessage && it.text.isNotBlank() }
                 ?.text
             if (!lastReply.isNullOrBlank()) {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -673,16 +674,27 @@ internal fun CodexChatController.handleSlashCommand(context: Context, raw: Strin
             true
         }
         "/pwd", "/cwd" -> {
-            val cwd = session.value.cwd?.takeIf { it.isNotBlank() } ?: tr("未挂载工作区", "No workspace mounted")
+            val cwd = session.value.activeCwd?.takeIf { it.isNotBlank() } ?: tr("未挂载工作区", "No workspace mounted")
             setStatus(cwd)
             true
         }
         "/ps" -> {
-            val terms = session.value.backgroundTerminals
-            if (terms.isEmpty()) {
-                setStatus(tr("当前没有后台运行中的终端进程", "No background terminals running"))
+            val tid = session.value.activeThreadId
+            val client = CodexAppServerHost.shared.client
+            if (tid.isNullOrBlank() || client == null) {
+                setStatus(tr("当前没有活跃线程", "No active thread"))
             } else {
-                setStatus(terms.joinToString(" · ") { "${it.command.take(28)} (${it.status})" })
+                controllerScope.launch {
+                    runCatching { client.workflow.backgroundTerminalsList(tid) }
+                        .onSuccess { terms ->
+                            if (terms.isEmpty()) {
+                                setStatus(tr("当前没有后台运行中的终端进程", "No background terminals running"))
+                            } else {
+                                setStatus(terms.joinToString(" · ") { "${it.command.take(28)} (${it.status})" })
+                            }
+                        }
+                        .onFailure { setError(it.message) }
+                }
             }
             true
         }

@@ -7,6 +7,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -369,7 +372,7 @@ fun CodexThumbCommandDock(
             val goalStatusColor = when (goal?.status) {
                 ThreadGoalStatus.Active -> p.accent
                 ThreadGoalStatus.Paused -> p.warning
-                ThreadGoalStatus.Blocked, ThreadGoalStatus.UsageLimited, ThreadGoalStatus.BudgetLimited -> p.error
+                ThreadGoalStatus.Blocked, ThreadGoalStatus.UsageLimited, ThreadGoalStatus.BudgetLimited -> p.danger
                 ThreadGoalStatus.Complete -> p.success
                 null -> if (session.isPersistentResting) p.info else p.accent
             }
@@ -467,7 +470,7 @@ fun CodexThumbCommandDock(
                                         label = if (isActive) tr("暂停", "Pause") else tr("继续", "Resume"),
                                         tint = p.accent,
                                         onClick = {
-                                            haptics.tick()
+                                            haptics.sliderTick(0)
                                             controller.toggleGoalPause()
                                         },
                                     )
@@ -477,7 +480,7 @@ fun CodexThumbCommandDock(
                                     label = tr("编辑", "Edit"),
                                     tint = p.ink,
                                     onClick = {
-                                        haptics.tick()
+                                        haptics.sliderTick(0)
                                         goalEditorDraft = goal.objective
                                         showGoalEditorDialog = true
                                     },
@@ -487,7 +490,7 @@ fun CodexThumbCommandDock(
                                     label = tr("清除", "Clear"),
                                     tint = p.inkMuted,
                                     onClick = {
-                                        haptics.tick()
+                                        haptics.sliderTick(0)
                                         showGoalDetails = false
                                         controller.clearGoal()
                                     },
@@ -538,7 +541,7 @@ fun CodexThumbCommandDock(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable(enabled = goal != null || plan != null) {
-                            haptics.tick()
+                            haptics.sliderTick(0)
                             if (goal != null) showGoalDetails = !showGoalDetails
                             else if (plan != null) showPlanChecklist = !showPlanChecklist
                         },
@@ -607,7 +610,7 @@ fun CodexThumbCommandDock(
                                 modifier = Modifier
                                     .size(16.dp)
                                     .clickable {
-                                        haptics.tick()
+                                        haptics.sliderTick(0)
                                         controller.toggleGoalPause()
                                     },
                             )
@@ -620,7 +623,7 @@ fun CodexThumbCommandDock(
                             modifier = Modifier
                                 .size(14.dp)
                                 .clickable {
-                                    haptics.tick()
+                                    haptics.sliderTick(0)
                                     goalEditorDraft = goal.objective
                                     showGoalEditorDialog = true
                                 },
@@ -633,7 +636,7 @@ fun CodexThumbCommandDock(
                             modifier = Modifier
                                 .size(15.dp)
                                 .clickable {
-                                    haptics.tick()
+                                    haptics.sliderTick(0)
                                     showGoalDetails = false
                                     controller.clearGoal()
                                 },
@@ -756,13 +759,29 @@ fun CodexThumbCommandDock(
             ) {
                 val modelLabel = session.activeModel?.substringAfterLast('/') ?: tr("模型", "Model")
                 val effortTag = if (ui.persistentMode) "∞" else effortShortLabel(ui.effort)
-                val ctxPct = session.tokenUsage?.contextUsedPercent?.toInt()?.takeIf { it > 0 }
                 DockPill(
                     icon = if (ui.persistentMode) Lucide.Infinity else Lucide.Cpu,
-                    label = if (ctxPct != null) "$modelLabel · $effortTag · $ctxPct%" else "$modelLabel · $effortTag",
-                    highlighted = ui.persistentMode || (ctxPct != null && ctxPct >= 80),
+                    label = "$modelLabel · $effortTag",
+                    highlighted = ui.persistentMode,
                     onClick = { showModelConsole = true },
                 )
+
+                val usage = session.tokenUsage
+                val ctxPct = usage?.contextUsedPercent?.toInt()?.takeIf { it > 0 }
+                if (ctxPct != null) {
+                    val usedTok = usage.last.totalTokens.takeIf { it > 0L } ?: usage.total.totalTokens
+                    val maxTok = usage.modelContextWindow
+                    val label = if (maxTok != null && maxTok > 0L && usedTok > 0L) {
+                        "${formatCompactGoalTokens(usedTok)}/${formatCompactGoalTokens(maxTok)}"
+                    } else {
+                        "$ctxPct%"
+                    }
+                    ContextUsageRingPill(
+                        percent = ctxPct,
+                        label = label,
+                        onClick = { showModelConsole = true },
+                    )
+                }
 
                 val cwdBadge = session.activeCwd?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
                     ?: tr("工作区", "Local")
@@ -1649,5 +1668,56 @@ private fun ImageAttachmentThumbnail(
         ) {
             Icon(Lucide.X, tr("移除图片", "Remove image"), tint = Color.White, modifier = Modifier.size(10.dp))
         }
+    }
+}
+
+@Composable
+private fun ContextUsageRingPill(
+    percent: Int,
+    label: String,
+    onClick: () -> Unit,
+) {
+    val p = LocalCodexPalette.current
+    val clamped = percent.coerceIn(0, 100)
+    val ringColor = when {
+        clamped >= 90 -> p.danger
+        clamped >= 75 -> p.warning
+        else -> p.accent
+    }
+    val shape = codexSquircle(CodexRadii.Pill)
+    Row(
+        modifier = Modifier
+            .clip(shape)
+            .background(if (clamped >= 75) ringColor.copy(alpha = 0.14f) else p.surfaceWell)
+            .border(0.75.dp, if (clamped >= 75) ringColor.copy(alpha = 0.40f) else p.borderLight, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        val trackColor = p.borderStrong
+        Canvas(modifier = Modifier.size(13.dp)) {
+            val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+            drawArc(
+                color = trackColor,
+                startAngle = 0f,
+                sweepAngle = 360f,
+                useCenter = false,
+                style = stroke,
+            )
+            drawArc(
+                color = ringColor,
+                startAngle = -90f,
+                sweepAngle = 360f * (clamped / 100f),
+                useCenter = false,
+                style = stroke,
+            )
+        }
+        Text(
+            text = label,
+            style = CodexTabularMonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+            color = if (clamped >= 75) ringColor else p.inkSecondary,
+            maxLines = 1,
+        )
     }
 }

@@ -516,7 +516,7 @@ internal fun CodexSideChatSheet(
                 Text(
                     text = err,
                     style = MaterialTheme.typography.bodySmall,
-                    color = p.error,
+                    color = p.danger,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
             }
@@ -540,14 +540,14 @@ internal fun CodexSideChatSheet(
                         modifier = Modifier
                             .size(36.dp)
                             .clip(CircleShape)
-                            .background(p.error.copy(alpha = 0.16f))
+                            .background(p.danger.copy(alpha = 0.16f))
                             .clickable { interruptSideTurn() },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = Lucide.Square,
                             contentDescription = tr("停止", "Stop"),
-                            tint = p.error,
+                            tint = p.danger,
                             modifier = Modifier.size(14.dp),
                         )
                     }
