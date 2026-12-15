@@ -96,10 +96,8 @@ import com.composables.icons.lucide.ShieldAlert
 import com.composables.icons.lucide.ShieldCheck
 import com.composables.icons.lucide.Terminal
 import com.composables.icons.lucide.X
+import app.codex.ui.effects.codexGlassSurface
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.HazeStyle
-import dev.chrisbanes.haze.HazeTint
-import dev.chrisbanes.haze.hazeEffect
 
 /**
  * Dedicated, custom-drawn Dual-System Setup, Switch & Recovery Overlay.
@@ -162,23 +160,17 @@ fun CodexRuntimeSetupOverlay(
             exit = fadeOut(tween(200, easing = FastOutSlowInEasing)),
             modifier = Modifier.fillMaxSize(),
         ) {
-            val backdropMod = if (hazeState != null && capabilities.blurEnabled) {
-                Modifier
-                    .fillMaxSize()
-                    .hazeEffect(
-                        state = hazeState,
-                        style = HazeStyle(
-                            backgroundColor = p.bgUnder,
-                            tint = HazeTint(p.scrim.copy(alpha = if (p.isDark) 0.72f else 0.56f)),
-                            blurRadius = 22.dp,
-                            noiseFactor = 0.03f,
-                        ),
-                    )
-            } else {
-                Modifier
-                    .fillMaxSize()
-                    .background(p.scrim.copy(alpha = if (p.isDark) 0.78f else 0.62f))
-            }
+            val backdropMod = Modifier
+                .fillMaxSize()
+                .codexGlassSurface(
+                    hazeState = hazeState,
+                    capabilities = capabilities,
+                    radius = 0.dp,
+                    tintColor = p.scrim.copy(alpha = if (p.isDark) 0.72f else 0.56f),
+                    opaqueFallbackColor = p.scrim.copy(alpha = if (p.isDark) 0.78f else 0.62f),
+                    isDark = p.isDark,
+                    showSpecularRim = false,
+                )
 
             Box(
                 modifier = backdropMod

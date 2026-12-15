@@ -128,6 +128,22 @@ function joinBaseUrl(baseUrl, suffix) {
   return `${clean}${suffix}`;
 }
 
+function formatGatewayErrorMessage(err, fallback = "Gateway upstream error") {
+  const raw = String(err?.message || err || fallback).trim() || fallback;
+  const activeProxy =
+    process.env.HTTPS_PROXY ||
+    process.env.https_proxy ||
+    process.env.HTTP_PROXY ||
+    process.env.http_proxy ||
+    process.env.ALL_PROXY ||
+    process.env.all_proxy ||
+    "";
+  if (activeProxy && /ECONNREFUSED|ENOTFOUND|EHOSTUNREACH/i.test(raw)) {
+    return `System proxy (${activeProxy}) refused connection: ${raw}. Please turn on your proxy app or clear the system/Wi-Fi proxy.`;
+  }
+  return raw;
+}
+
 function extractUpstreamErrorMessage(errText, status) {
   try {
     const parsed = JSON.parse(errText);
@@ -679,9 +695,9 @@ async function handleUpstreamOpenAIChat(body, provider, res, stream, ctx) {
   } catch (err) {
     console.error("[gateway] OpenAI chat stream error:", err);
     if (!headersSent) {
-      sendJson(res, 502, { error: { message: err?.message || "Gateway stream error" } });
+      sendJson(res, 502, { error: { message: formatGatewayErrorMessage(err, "Gateway stream error") } });
     } else {
-      emitter.fail(err?.message || "Gateway stream error");
+      emitter.fail(formatGatewayErrorMessage(err, "Gateway stream error"));
     }
   } finally {
     if (keepaliveTimer) clearInterval(keepaliveTimer);
@@ -889,9 +905,9 @@ async function handleUpstreamAnthropic(body, provider, res, stream, ctx) {
   } catch (err) {
     console.error("[gateway] Anthropic stream error:", err);
     if (!headersSent) {
-      sendJson(res, 502, { error: { message: err?.message || "Gateway stream error" } });
+      sendJson(res, 502, { error: { message: formatGatewayErrorMessage(err, "Gateway stream error") } });
     } else {
-      emitter.fail(err?.message || "Gateway stream error");
+      emitter.fail(formatGatewayErrorMessage(err, "Gateway stream error"));
     }
   } finally {
     if (keepaliveTimer) clearInterval(keepaliveTimer);
@@ -1042,9 +1058,9 @@ async function handleUpstreamGemini(body, provider, res, stream, ctx) {
   } catch (err) {
     console.error("[gateway] Gemini stream error:", err);
     if (!headersSent) {
-      sendJson(res, 502, { error: { message: err?.message || "Gateway stream error" } });
+      sendJson(res, 502, { error: { message: formatGatewayErrorMessage(err, "Gateway stream error") } });
     } else {
-      emitter.fail(err?.message || "Gateway stream error");
+      emitter.fail(formatGatewayErrorMessage(err, "Gateway stream error"));
     }
   } finally {
     if (keepaliveTimer) clearInterval(keepaliveTimer);
@@ -1425,9 +1441,9 @@ export function createGatewayServer({
         } catch (err) {
           console.error(`[gateway] Pi-AI stream error (${providerId}/${body.model}):`, err);
           if (!res.headersSent) {
-            sendJson(res, 502, { error: { message: err?.message || "Pi-AI upstream error" } });
+            sendJson(res, 502, { error: { message: formatGatewayErrorMessage(err, "Pi-AI upstream error") } });
           } else {
-            emitter.fail(err?.message || "Pi-AI upstream error");
+            emitter.fail(formatGatewayErrorMessage(err, "Pi-AI upstream error"));
           }
         }
         return;
@@ -1482,7 +1498,7 @@ export function createGatewayServer({
       } catch (err) {
         console.error(`[gateway] upstream request failed:`, err);
         if (!res.headersSent) {
-          sendJson(res, 502, { error: { message: err?.message || "Gateway upstream error" } });
+          sendJson(res, 502, { error: { message: formatGatewayErrorMessage(err, "Gateway upstream error") } });
         } else {
           res.end();
         }
