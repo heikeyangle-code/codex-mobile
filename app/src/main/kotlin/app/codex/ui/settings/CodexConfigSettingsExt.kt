@@ -378,34 +378,47 @@ fun CodexEcosystemController.addCustomMcpServer(
     val cleanName = name.trim().replace(Regex("[^A-Za-z0-9_-]"), "_")
     val target = urlOrCommand.trim()
     if (cleanName.isEmpty() || target.isEmpty()) {
-        setError(tr("请填写服务器名称与地址/命令", "Server name and URL/command are required"))
+        _state.update { it.copy(errorMessage = tr("请填写服务器名称与地址/命令", "Server name and URL/command are required")) }
+        return
+    }
+    val client = CodexAppServerHost.shared.client
+    if (client == null) {
+        _state.update { it.copy(errorMessage = tr("Codex 引擎尚未连接", "Codex server not connected")) }
         return
     }
     val payload = buildJsonObject {
-        put("enabled", true)
+        put("enabled", JsonPrimitive(true))
         if (isRemoteHttp) {
-            put("url", target)
-            if (bearerEnvVar.isNotBlank()) put("bearer_token_env_var", bearerEnvVar.trim())
+            put("url", JsonPrimitive(target))
+            if (bearerEnvVar.isNotBlank()) {
+                put("bearer_token_env_var", JsonPrimitive(bearerEnvVar.trim()))
+            }
         } else {
-            put("command", target)
-            val argsList = argsLine.trim().split(Regex("\s+")).filter { it.isNotBlank() }
+            put("command", JsonPrimitive(target))
+            val argsList = argsLine.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
             if (argsList.isNotEmpty()) {
-                put("args", buildJsonArray { argsList.forEach { add(JsonPrimitive(it)) } })
+                put("args", JsonArray(argsList.map { JsonPrimitive(it) }))
             }
         }
     }
-    controllerScope.launch {
-        val client = CodexAppServerHost.shared.client ?: run {
-            setError(tr("Codex 引擎未连接", "Codex engine is not connected"))
-            return@launch
-        }
+    scope.launch {
+        _state.update { it.copy(loading = true, errorMessage = null) }
         runCatching {
-            client.config.writeValue("mcp_servers.$cleanName", payload, mergeStrategy = "replace")
-            runCatching { client.config.reloadMcpServers() }
+            client.config.batchWrite(
+                edits = listOf(ConfigEdit(keyPath = "mcp_servers.$cleanName", value = payload, mergeStrategy = MergeStrategy.Replace)),
+                reloadUserConfig = true,
+            )
+            runCatching { client.ecosystem.mcpReload() }
         }.onSuccess {
-            setStatus(tr("已添加并重载 MCP 服务器：$cleanName", "Added & reloaded MCP server: $cleanName"))
+            _state.update {
+                it.copy(
+                    statusMessage = tr("已添加并重载 MCP 服务器：$cleanName", "Added & reloaded MCP server: $cleanName"),
+                )
+            }
             refresh(context)
-        }.onFailure { err -> setError(err.message) }
+        }.onFailure { err ->
+            _state.update { it.copy(loading = false, errorMessage = err.message) }
+        }
     }
 }
 

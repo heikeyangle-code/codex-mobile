@@ -537,7 +537,7 @@ internal fun CodexSettingsEcosystemTab(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 CodexDesktopSegmentedControl(
-                    options = listOf(tr("远程 HTTP / SSE", "Remote HTTP / SSE"), tr("本地 Stdio 命令", "Local Stdio")),
+                    labels = listOf(tr("远程 HTTP / SSE", "Remote HTTP / SSE"), tr("本地 Stdio 命令", "Local Stdio")),
                     selectedIndex = customMcpMode,
                     onSelect = { customMcpMode = it },
                 )

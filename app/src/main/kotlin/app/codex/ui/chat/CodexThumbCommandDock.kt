@@ -1192,7 +1192,7 @@ fun CodexThumbCommandDock(
     if (showAttachMenu) {
         CodexDesktopSheet(
             title = tr("插入与工具", "Add to Prompt"),
-            subtitle = tr("附件、文件引用、技能、斜杠命令与实时语音", "Photos, @files, $skills, /commands & voice"),
+            subtitle = tr("附件、文件引用、技能、斜杠命令与实时语音", "Photos, @files, \$skills, /commands & voice"),
             icon = Lucide.Plus,
             onDismiss = { showAttachMenu = false },
         ) {
