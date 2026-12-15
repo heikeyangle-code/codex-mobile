@@ -106,14 +106,14 @@ fun CodexDeck2Workbench(
         if (shouldWatch) {
             watchScope.launch {
                 val client = CodexAppServerHost.shared.client ?: return@launch
-                runCatching { client.fs.watch(watchId = watchId, path = watchPath) }
+                runCatching { client.workspace.watch(watchId = watchId, path = watchPath) }
             }
         }
         onDispose {
             if (shouldWatch) {
                 watchScope.launch {
                     val client = CodexAppServerHost.shared.client ?: return@launch
-                    runCatching { client.fs.unwatch(watchId) }
+                    runCatching { client.workspace.unwatch(watchId) }
                 }
             }
         }

@@ -1,5 +1,9 @@
 package app.codex.ui.chat
 
+import kotlinx.serialization.json.JsonPrimitive
+
+import app.codex.protocol.ThreadAttachment
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context

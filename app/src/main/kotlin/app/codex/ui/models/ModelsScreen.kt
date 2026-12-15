@@ -882,6 +882,7 @@ fun CodexModelsScreen(
                 controller.loginWithApiKey(context, apiKeyInput)
                 showApiKeyDialog = false
             },
+            cancelLabel = tr("取消", "Cancel"),
         ) {
             CodexInsetField(
                 value = apiKeyInput,

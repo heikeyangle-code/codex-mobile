@@ -400,7 +400,7 @@ fun CodexDeck0Sidebar(
                                                 icon = Lucide.Pin,
                                                 label = tr("移至项目列表顶部", "Move to Top"),
                                                 onClick = {
-                                                    val firstId = sidebar.projects.firstOrNull()?.id
+                                                    val firstId = sidebarUi.projects.firstOrNull()?.id
                                                     if (firstId != null && firstId != proj.id) {
                                                         CodexSidebarController.shared.moveProject(proj.id, beforeProjectId = firstId)
                                                     }

@@ -569,11 +569,12 @@ internal fun CodexProviderFormSheet(
             subtitle = tr("将从扩展配置及 config.toml 中移除该供应商及其自定义模型。", "Removes this provider and its models from Channel B config and config.toml."),
             onDismiss = { confirmDelete = false },
             confirmLabel = tr("删除", "Delete"),
-            destructiveConfirm = true,
+            confirmDestructive = true,
             onConfirm = {
                 confirmDelete = false
                 onDelete(initial.id)
             },
-        )
+            cancelLabel = tr("取消", "Cancel"),
+        ) {}
     }
 }

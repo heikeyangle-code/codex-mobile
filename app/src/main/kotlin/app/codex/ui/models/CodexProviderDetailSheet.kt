@@ -678,7 +678,7 @@ internal fun CodexProviderDetailSheet(
             subtitle = tr("将从 channel-b/auth.json 移除该供应商的 OAuth 令牌或 API Key。", "Removes this provider's OAuth token or API key from channel-b/auth.json."),
             onDismiss = { confirmLogout = false },
             confirmLabel = tr("清除", "Clear"),
-            destructiveConfirm = true,
+            confirmDestructive = true,
             onConfirm = {
                 confirmLogout = false
                 onLogoutPiProvider(facts.id) { ok, msg ->
@@ -686,7 +686,8 @@ internal fun CodexProviderDetailSheet(
                     note = msg
                 }
             },
-        )
+            cancelLabel = tr("取消", "Cancel"),
+        ) {}
     }
 
     if (confirmDelete) {
@@ -695,13 +696,14 @@ internal fun CodexProviderDetailSheet(
             subtitle = tr("将移除此供应商在 models.json 与 config.toml 中的自定义条目。", "Removes this provider's custom entry from models.json and config.toml."),
             onDismiss = { confirmDelete = false },
             confirmLabel = tr("删除", "Delete"),
-            destructiveConfirm = true,
+            confirmDestructive = true,
             onConfirm = {
                 confirmDelete = false
                 onDeleteProvider(facts.id)
                 if (!facts.builtin) onDismiss()
             },
-        )
+            cancelLabel = tr("取消", "Cancel"),
+        ) {}
     }
 }
 
