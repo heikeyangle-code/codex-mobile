@@ -545,4 +545,61 @@ class CodexProtocolUpstreamParityTest {
         assertEquals("explorer", hydrated.activeAgentRole)
         assertEquals(true, hydrated.isActiveThreadSubAgent)
     }
+
+    @Test
+    fun `all upstream Option unit RPCs omit params field on wire instead of sending empty object`() = runBlocking {
+        val c2sIn = PipedInputStream(64 * 1024)
+        val c2sOut = PipedOutputStream(c2sIn)
+        val s2cIn = PipedInputStream(64 * 1024)
+        val s2cOut = PipedOutputStream(s2cIn)
+
+        val transport = StdioCodexTransport(input = s2cIn, output = c2sOut)
+        val rpc = CodexRpcClient(transport = transport, defaultTimeoutMs = 5_000L)
+        val client = CodexClient(rpc)
+        val observedFrames = mutableListOf<JsonObject>()
+
+        val serverJob = async(Dispatchers.IO) {
+            val reader = BufferedReader(InputStreamReader(c2sIn, StandardCharsets.UTF_8))
+            val writer = BufferedWriter(OutputStreamWriter(s2cOut, StandardCharsets.UTF_8))
+            repeat(10) {
+                val line = reader.readLine() ?: return@async
+                val reqObj = CodexWireCodec.json.parseToJsonElement(line).jsonObject
+                observedFrames += reqObj
+                val id = reqObj["id"]!!
+                val resp = buildJsonObject {
+                    put("id", id)
+                    put("result", JsonObject(emptyMap()))
+                }
+                writer.write(CodexWireCodec.json.encodeToString(JsonObject.serializer(), resp))
+                writer.newLine()
+                writer.flush()
+            }
+        }
+
+        rpc.start()
+        try {
+            client.account.logout()
+            client.account.securitySetupRead()
+            client.account.workspaceMessagesRead()
+            client.account.gatewayOAuthCancel()
+            client.config.requirementsRead()
+            client.threads.memoryReset()
+            client.threads.rolloutCompress()
+            client.ecosystem.mcpReload()
+            client.ecosystem.remoteControlStatus()
+            client.remote.readExternalAgentImportHistories()
+            serverJob.await()
+        } finally {
+            rpc.close()
+        }
+
+        assertEquals(10, observedFrames.size)
+        for (frame in observedFrames) {
+            val method = frame["method"]?.jsonPrimitive?.content
+            assertFalse(
+                "Method $method has Option<()> params in upstream rust-v0.177.4 and must NOT send params={}",
+                frame.containsKey("params"),
+            )
+        }
+    }
 }

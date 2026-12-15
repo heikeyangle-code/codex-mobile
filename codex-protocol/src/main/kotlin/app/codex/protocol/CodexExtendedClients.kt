@@ -677,7 +677,7 @@ class RemoteAndSystemClient(private val rpc: CodexRpcClient) {
     suspend fun remoteControlClientsList(environmentId: String? = null, limit: Int? = 50): List<RemoteClientInfo> {
         val envId = environmentId?.takeIf { it.isNotBlank() } ?: run {
             val statusRaw = runCatching {
-                rpc.requestRaw(CodexMethods.REMOTE_CONTROL_STATUS_READ, JsonObject(emptyMap()))
+                rpc.requestRaw(CodexMethods.REMOTE_CONTROL_STATUS_READ, params = null)
             }.getOrNull()
             statusRaw?.jsonObject?.get("environmentId")?.jsonPrimitive?.contentOrNull
         } ?: return emptyList()
@@ -767,7 +767,7 @@ class RemoteAndSystemClient(private val rpc: CodexRpcClient) {
     }
 
     suspend fun readExternalAgentImportHistories(): List<ExternalAgentImportHistory> {
-        val raw = rpc.requestRaw(CodexMethods.EXTERNAL_AGENT_CONFIG_READ_HISTORIES, JsonObject(emptyMap()))
+        val raw = rpc.requestRaw(CodexMethods.EXTERNAL_AGENT_CONFIG_READ_HISTORIES, params = null)
         val arr = raw.jsonObject["data"] as? JsonArray ?: return emptyList()
         return arr.mapNotNull { elem ->
             val o = elem as? JsonObject ?: return@mapNotNull null

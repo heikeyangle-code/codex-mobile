@@ -196,16 +196,15 @@ class AccountClient(private val rpc: CodexRpcClient) {
     }
 
     suspend fun logout() {
-        rpc.requestRaw(CodexMethods.ACCOUNT_LOGOUT, JsonObject(emptyMap()))
+        rpc.requestRaw(CodexMethods.ACCOUNT_LOGOUT, params = null)
     }
 
-    suspend fun sessionsAdd(switchToAddedAccount: Boolean = false): JsonObject {
-        return rpc.requestRaw(
-            method = CodexMethods.ACCOUNT_SESSIONS_ADD,
-            params = buildJsonObject {
-                if (switchToAddedAccount) put("switchToAddedAccount", true)
-            },
-        ) as? JsonObject ?: JsonObject(emptyMap())
+    /**
+     * Upstream `rust-v0.177.4` has no `accountSession/add` RPC; adding an account uses
+     * `account/login/start` (`chatgpt`), then `accountSession/list` + `accountSession/switch`.
+     */
+    suspend fun sessionsAdd(switchToAddedAccount: Boolean = false): LoginAccountResponse {
+        return loginStart(LoginAccountParams.Chatgpt())
     }
 
     suspend fun sessionsList(refreshWorkspaceMetadata: Boolean = false): AccountSessionsResponse {
@@ -232,7 +231,7 @@ class AccountClient(private val rpc: CodexRpcClient) {
     ).jsonObject
 
     suspend fun securitySetupRead(): AccountSecuritySetupNotice? {
-        val raw = rpc.requestRaw(CodexMethods.ACCOUNT_SECURITY_SETUP_READ, JsonObject(emptyMap()))
+        val raw = rpc.requestRaw(CodexMethods.ACCOUNT_SECURITY_SETUP_READ, params = null)
         val notice = raw.jsonObject["notice"] ?: return null
         if (notice !is JsonObject) return null
         return runCatching {
@@ -276,7 +275,7 @@ class AccountClient(private val rpc: CodexRpcClient) {
     }
 
     suspend fun workspaceMessagesRead(): GetWorkspaceMessagesResponse {
-        val raw = rpc.requestRaw(CodexMethods.ACCOUNT_WORKSPACE_MESSAGES_READ, JsonObject(emptyMap()))
+        val raw = rpc.requestRaw(CodexMethods.ACCOUNT_WORKSPACE_MESSAGES_READ, params = null)
         return CodexWireCodec.json.decodeFromJsonElement(GetWorkspaceMessagesResponse.serializer(), raw)
     }
 
@@ -306,7 +305,7 @@ class AccountClient(private val rpc: CodexRpcClient) {
         ).jsonObject
 
     suspend fun gatewayOAuthCancel() {
-        rpc.requestRaw(CodexMethods.ACCOUNT_GATEWAY_OAUTH_CANCEL, JsonObject(emptyMap()))
+        rpc.requestRaw(CodexMethods.ACCOUNT_GATEWAY_OAUTH_CANCEL, params = null)
     }
 
     suspend fun bedrockDiscover(params: JsonObject = JsonObject(emptyMap())): JsonElement =
@@ -460,7 +459,7 @@ class ConfigClient(private val rpc: CodexRpcClient) {
         )
 
     suspend fun requirementsRead(): JsonElement =
-        rpc.requestRaw(CodexMethods.CONFIG_REQUIREMENTS_READ, JsonObject(emptyMap()))
+        rpc.requestRaw(CodexMethods.CONFIG_REQUIREMENTS_READ, params = null)
 }
 
 class ThreadsClient(private val rpc: CodexRpcClient) {
@@ -556,6 +555,10 @@ class ThreadsClient(private val rpc: CodexRpcClient) {
         return CodexWireCodec.json.decodeFromJsonElement(ThreadItemsPage.serializer(), raw)
     }
 
+    /**
+     * Upstream `rust-v0.177.4` has no `thread/images/read` RPC. Resolve the item via
+     * `thread/items/read` and, if `savedPath` / `path` is present, inspect via `fs/readFile`.
+     */
     suspend fun imagesRead(
         threadId: String,
         turnId: String,
@@ -563,16 +566,27 @@ class ThreadsClient(private val rpc: CodexRpcClient) {
         index: Int = 0,
         sourceKey: String? = null,
     ): JsonObject {
-        return rpc.requestRaw(
-            method = CodexMethods.THREAD_IMAGES_READ,
-            params = buildJsonObject {
-                put("threadId", threadId)
-                put("turnId", turnId)
-                put("itemId", itemId)
-                put("index", index)
-                sourceKey?.let { put("sourceKey", it) }
-            },
-        ) as? JsonObject ?: JsonObject(emptyMap())
+        val entries = itemsRead(threadId = threadId, turnId = turnId, itemIds = listOf(itemId))
+        val itemObj = entries.firstOrNull()?.item ?: return JsonObject(emptyMap())
+        val savedPath = itemObj["savedPath"]?.jsonPrimitive?.contentOrNull
+            ?: itemObj["path"]?.jsonPrimitive?.contentOrNull
+            ?: itemObj["savedImagePath"]?.jsonPrimitive?.contentOrNull
+        if (!savedPath.isNullOrBlank()) {
+            val fileResp = runCatching {
+                rpc.requestRaw(
+                    method = CodexMethods.FS_READ_FILE,
+                    params = buildJsonObject { put("path", savedPath) },
+                ).jsonObject
+            }.getOrNull()
+            if (fileResp != null) {
+                return buildJsonObject {
+                    put("path", savedPath)
+                    fileResp["dataBase64"]?.let { put("dataBase64", it) }
+                    put("item", itemObj)
+                }
+            }
+        }
+        return itemObj
     }
 
     suspend fun itemsRead(threadId: String, turnId: String, itemIds: List<String>): List<ThreadItemEntryRecord> {
@@ -787,10 +801,10 @@ class ThreadsClient(private val rpc: CodexRpcClient) {
     }
 
     suspend fun memoryReset(): JsonElement =
-        rpc.requestRaw(CodexMethods.MEMORY_RESET, JsonObject(emptyMap()))
+        rpc.requestRaw(CodexMethods.MEMORY_RESET, params = null)
 
     suspend fun rolloutCompress() {
-        rpc.requestRaw(CodexMethods.ROLLOUT_COMPRESS, JsonObject(emptyMap()))
+        rpc.requestRaw(CodexMethods.ROLLOUT_COMPRESS, params = null)
     }
 
     suspend fun sample(
@@ -1150,7 +1164,7 @@ class EcosystemClient(private val rpc: CodexRpcClient) {
     }
 
     suspend fun mcpReload() {
-        rpc.requestRaw(CodexMethods.MCP_SERVER_RELOAD, JsonObject(emptyMap()))
+        rpc.requestRaw(CodexMethods.MCP_SERVER_RELOAD, params = null)
     }
 
     suspend fun mcpOAuthLogin(serverName: String, threadId: String? = null): String? {
@@ -1234,7 +1248,7 @@ class EcosystemClient(private val rpc: CodexRpcClient) {
     }
 
     suspend fun remoteControlStatus(): RemoteControlStatus {
-        val raw = rpc.requestRaw(CodexMethods.REMOTE_CONTROL_STATUS_READ, JsonObject(emptyMap()))
+        val raw = rpc.requestRaw(CodexMethods.REMOTE_CONTROL_STATUS_READ, params = null)
         return CodexWireCodec.json.decodeFromJsonElement(RemoteControlStatus.serializer(), raw)
     }
 

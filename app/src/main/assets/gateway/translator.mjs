@@ -351,7 +351,7 @@ export function normalizeResponsesInput(body, toolCatalog = null, reasoningCache
     }
 
     if (item.type === "function_call") {
-      const callId = item.call_id || item.id || `call_${messages.length}`;
+      const callId = String(item.call_id || item.id || `call_${messages.length}`).trim() || `call_${messages.length}`;
       const wireName = catalog.resolveWireName(item.namespace, item.name);
       const cached = reasoningCache?.get(callId) || null;
       messages.push({
@@ -365,7 +365,7 @@ export function normalizeResponsesInput(body, toolCatalog = null, reasoningCache
     }
 
     if (item.type === "custom_tool_call") {
-      const callId = item.call_id || item.id || `call_${messages.length}`;
+      const callId = String(item.call_id || item.id || `call_${messages.length}`).trim() || `call_${messages.length}`;
       const wireName = catalog.resolveWireName(item.namespace, item.name);
       const cached = reasoningCache?.get(callId) || null;
       messages.push({
@@ -378,11 +378,45 @@ export function normalizeResponsesInput(body, toolCatalog = null, reasoningCache
       continue;
     }
 
-    if (item.type === "function_call_output" || item.type === "custom_tool_call_output") {
+    if (item.type === "local_shell_call") {
+      const callId = String(item.call_id || item.id || `call_${messages.length}`).trim() || `call_${messages.length}`;
+      const wireName = catalog.resolveWireName(null, "local_shell");
+      const cached = reasoningCache?.get(callId) || null;
+      const actionPayload = item.action && typeof item.action === "object" ? item.action : {};
+      messages.push({
+        role: "assistant_tool_call",
+        callId,
+        name: wireName,
+        arguments: JSON.stringify(actionPayload),
+        cachedReasoning: cached,
+      });
+      continue;
+    }
+
+    if (item.type === "mcp_call") {
+      const callId = String(item.call_id || item.id || `call_${messages.length}`).trim() || `call_${messages.length}`;
+      const wireName = catalog.resolveWireName(item.server_label || item.namespace || null, item.name || "mcp_call");
+      const cached = reasoningCache?.get(callId) || null;
+      messages.push({
+        role: "assistant_tool_call",
+        callId,
+        name: wireName,
+        arguments: typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments ?? {}),
+        cachedReasoning: cached,
+      });
+      continue;
+    }
+
+    if (
+      item.type === "function_call_output" ||
+      item.type === "custom_tool_call_output" ||
+      item.type === "local_shell_call_output" ||
+      item.type === "mcp_call_output"
+    ) {
       const norm = normalizeToolOutputPayload(item.output);
       messages.push({
         role: "tool",
-        callId: item.call_id || "",
+        callId: String(item.call_id || item.id || "").trim(),
         output: norm.text,
         images: norm.images,
       });
@@ -394,7 +428,8 @@ export function normalizeResponsesInput(body, toolCatalog = null, reasoningCache
       item.type === "tool_search_call" ||
       item.type === "tool_search_output" ||
       item.type === "compaction" ||
-      item.type === "image_generation_call"
+      item.type === "image_generation_call" ||
+      item.type === "configuration_update"
     ) {
       continue;
     }
@@ -418,7 +453,140 @@ export function normalizeResponsesInput(body, toolCatalog = null, reasoningCache
       messages.push({ role: role === "developer" ? "system" : role, parts });
     }
   }
-  return messages;
+  return sanitizeNormalizedTranscript(messages);
+}
+
+/**
+ * Enforces strict multi-provider tool-calling transcript invariants on normalized items:
+ *  1. Every `tool` result is paired strictly with its owning preceding `assistant_tool_call`.
+ *  2. If Codex interleaved `user` or mid-conversation `system`/`developer` items between an
+ *     assistant's tool calls and their tool outputs, all matching tool outputs are hoisted
+ *     immediately after that assistant turn and the interleaved items follow cleanly after.
+ *  3. Duplicate tool outputs for the same `callId` are deduplicated.
+ *  4. Unmatched `assistant_tool_call`s receive a synthetic `"(no tool output)"` tool result
+ *     immediately after their assistant turn so strict OpenAI/Anthropic/Gemini APIs never reject.
+ *  5. Truly orphaned `tool` outputs (no matching preceding `assistant_tool_call`, e.g. after
+ *     history truncation/compaction) are safely converted into a `user` text note instead of
+ *     emitting an illegal `role: "tool"` message.
+ */
+export function sanitizeNormalizedTranscript(items) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+
+  // Phase 1: Group consecutive assistant items into atomic turns while keeping system/user/tool separate.
+  const turns = [];
+  const callOwner = new Map(); // callId -> turn index
+
+  const getOrCreateAssistantTurn = () => {
+    const prev = turns[turns.length - 1];
+    if (prev && prev.kind === "assistant") return prev;
+    const turn = { kind: "assistant", items: [], callIds: [], callIdSet: new Set() };
+    turns.push(turn);
+    return turn;
+  };
+
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
+    if (
+      item.role === "assistant_reasoning" ||
+      item.role === "assistant_tool_call" ||
+      item.role === "assistant"
+    ) {
+      const turn = getOrCreateAssistantTurn();
+      const turnIdx = turns.length - 1;
+      if (item.role === "assistant_tool_call") {
+        let cid = String(item.callId || "").trim();
+        if (!cid || callOwner.has(cid)) {
+          cid = `call_${turnIdx}_${turn.callIds.length}`;
+        }
+        const fixed = cid === item.callId ? item : { ...item, callId: cid };
+        turn.items.push(fixed);
+        turn.callIds.push(cid);
+        turn.callIdSet.add(cid);
+        callOwner.set(cid, turnIdx);
+      } else {
+        turn.items.push(item);
+      }
+      continue;
+    }
+
+    if (item.role === "tool") {
+      turns.push({ kind: "tool", item });
+      continue;
+    }
+
+    turns.push({ kind: "other", item });
+  }
+
+  // Phase 2: Route every tool result directly to its owning assistant turn (or mark orphaned).
+  const resultsByTurn = new Map(); // turnIdx -> Map<callId, item>
+  const orphanIndices = new Set();
+
+  for (let i = 0; i < turns.length; i++) {
+    const t = turns[i];
+    if (t.kind !== "tool") continue;
+    const cid = String(t.item.callId || "").trim();
+    const ownerIdx = cid ? callOwner.get(cid) : undefined;
+    if (ownerIdx !== undefined && ownerIdx < i) {
+      let bucket = resultsByTurn.get(ownerIdx);
+      if (!bucket) {
+        bucket = new Map();
+        resultsByTurn.set(ownerIdx, bucket);
+      }
+      // Keep first valid result (or overwrite empty placeholder with non-empty)
+      if (!bucket.has(cid) || (!bucket.get(cid).output && t.item.output)) {
+        bucket.set(cid, t.item);
+      }
+    } else {
+      orphanIndices.add(i);
+    }
+  }
+
+  // Phase 3: Emit cleanly ordered items where EVERY assistant tool-call batch is IMMEDIATELY
+  // followed by ALL of its tool results (in call order), never interrupted by user/system items.
+  const out = [];
+  for (let i = 0; i < turns.length; i++) {
+    const t = turns[i];
+    if (t.kind === "assistant") {
+      for (const sub of t.items) out.push(sub);
+      if (t.callIds.length > 0) {
+        const bucket = resultsByTurn.get(i) || new Map();
+        for (const cid of t.callIds) {
+          const hit = bucket.get(cid);
+          if (hit) {
+            out.push(hit);
+          } else {
+            out.push({
+              role: "tool",
+              callId: cid,
+              output: "(no tool output)",
+              images: [],
+            });
+          }
+        }
+      }
+      continue;
+    }
+
+    if (t.kind === "tool") {
+      if (!orphanIndices.has(i)) continue; // already emitted immediately after its owner assistant turn
+      // Convert truly orphaned tool output into a safe user text/image note
+      const parts = [];
+      const text = String(t.item.output || "").trim();
+      const label = t.item.callId ? `[Previous tool output (${t.item.callId})]` : "[Previous tool output]";
+      parts.push({ type: "text", text: text ? `${label}\n${text}` : `${label}\n(empty)` });
+      if (Array.isArray(t.item.images)) {
+        for (const img of t.item.images) {
+          if (img?.url) parts.push({ type: "image", url: img.url, detail: img.detail });
+        }
+      }
+      out.push({ role: "user", parts });
+      continue;
+    }
+
+    out.push(t.item);
+  }
+
+  return out;
 }
 
 // ============================================================================
@@ -468,6 +636,20 @@ export function buildOpenAIChatRequest(body, provider = {}, options = {}) {
   const messages = [];
 
   let pendingReasoning = "";
+  let pendingToolImages = [];
+
+  const flushPendingToolImages = () => {
+    if (pendingToolImages.length === 0) return;
+    const content = [
+      { type: "text", text: "Attached image(s) from tool result:" },
+      ...pendingToolImages.map((img) => ({
+        type: "image_url",
+        image_url: { url: img.url, ...(img.detail ? { detail: img.detail } : {}) },
+      })),
+    ];
+    pendingToolImages = [];
+    messages.push({ role: "user", content });
+  };
 
   const ensureAssistantMessage = () => {
     const prev = messages[messages.length - 1];
@@ -478,6 +660,10 @@ export function buildOpenAIChatRequest(body, provider = {}, options = {}) {
   };
 
   for (const m of normalized) {
+    if (m.role !== "tool") {
+      flushPendingToolImages();
+    }
+
     if (m.role === "assistant_reasoning") {
       if (m.text) {
         pendingReasoning = pendingReasoning ? `${pendingReasoning}\n${m.text}` : m.text;
@@ -507,19 +693,12 @@ export function buildOpenAIChatRequest(body, provider = {}, options = {}) {
       messages.push({
         role: "tool",
         tool_call_id: m.callId,
-        content: m.output,
+        content: m.output || "(no tool output)",
       });
       if (Array.isArray(m.images) && m.images.length > 0) {
-        messages.push({
-          role: "user",
-          content: [
-            { type: "text", text: `[Image output from tool ${m.callId}]` },
-            ...m.images.map((img) => ({
-              type: "image_url",
-              image_url: { url: img.url, ...(img.detail ? { detail: img.detail } : {}) },
-            })),
-          ],
-        });
+        for (const img of m.images) {
+          if (img?.url) pendingToolImages.push(img);
+        }
       }
       continue;
     }
@@ -556,6 +735,7 @@ export function buildOpenAIChatRequest(body, provider = {}, options = {}) {
       });
     }
   }
+  flushPendingToolImages();
 
   // Thinking-mode safety: DeepSeek/Kimi/GLM/Qwen thinking endpoints reject tool-calling
   // assistant turns that omit `reasoning_content`. Ensure it's present whenever thinking
@@ -1137,7 +1317,7 @@ export class ResponsesSseEmitter {
     this.usage.total_tokens = this.usage.input_tokens + this.usage.output_tokens;
   }
 
-  fail(message) {
+  fail(message, { code = "upstream_stream_error", type = "upstream_error" } = {}) {
     if (this.finished) return;
     this.start();
     this.emit("response.failed", {
@@ -1146,7 +1326,11 @@ export class ResponsesSseEmitter {
         object: "response",
         status: "failed",
         model: this.model,
-        error: { code: "upstream_stream_error", message: String(message || "Upstream stream interrupted") },
+        error: {
+          code: String(code || "upstream_stream_error"),
+          type: String(type || "upstream_error"),
+          message: String(message || "Upstream stream interrupted"),
+        },
       },
     });
     this.finished = true;

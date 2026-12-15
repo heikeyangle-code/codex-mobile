@@ -304,6 +304,16 @@ class CodexAppServerHost {
             }
             if (reconnected.isSuccess) {
                 val c = reconnected.getOrThrow()
+                if (!isRemoteConnection) {
+                    val activeProv = _session.value.activeModelProvider
+                    val ctx = (context ?: lastContext)?.applicationContext
+                    if (ctx != null && activeProv?.startsWith(ChannelBRepository.MANAGED_PREFIX, ignoreCase = true) == true) {
+                        val edits = ChannelBRepository.ensureProviderGatewayReady(ctx, activeProv).getOrNull()
+                        if (!edits.isNullOrEmpty()) {
+                            runCatching { c.config.batchWrite(edits = edits, reloadUserConfig = true) }
+                        }
+                    }
+                }
                 if (!activeThreadId.isNullOrBlank()) {
                     reconcileActiveThread(c, activeThreadId)
                 }
@@ -531,6 +541,8 @@ class CodexAppServerHost {
             put("CODEX_HOME", layout.guestCodexHome)
             put("HOME", layout.guestHome)
             put("TERM", "xterm-256color")
+            put("NO_PROXY", "127.0.0.1,localhost,::1")
+            put("no_proxy", "127.0.0.1,localhost,::1")
             putAll(proxyEnv)
         }
         val builder = when (system) {
@@ -653,7 +665,9 @@ class CodexAppServerHost {
                     CodexMethods.NOTIFY_TURN_COMPLETED -> {
                         val tid = latest.activeThreadId
                         val turnId = latest.activeTurnId
-                        if (!tid.isNullOrBlank() && !turnId.isNullOrBlank()) {
+                        val providerId = latest.activeModelProvider.orEmpty()
+                        val isChannelB = providerId.startsWith(app.codex.models.ChannelBRepository.MANAGED_PREFIX, ignoreCase = true)
+                        if (!isChannelB && !tid.isNullOrBlank() && !turnId.isNullOrBlank()) {
                             scope.launch {
                                 runCatching { codexClient.workflow.requestPrediction(tid, turnId) }
                             }

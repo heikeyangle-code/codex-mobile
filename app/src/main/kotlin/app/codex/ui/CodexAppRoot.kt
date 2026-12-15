@@ -1,7 +1,6 @@
 package app.codex.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -27,7 +26,6 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -35,7 +33,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -251,43 +248,20 @@ fun CodexAppRoot(
                                 )
                             }
                         } else {
-                            Box(modifier = Modifier.fillMaxSize()) {
-                                CodexDeck1Canvas(
-                                    capabilities = capabilities,
-                                    showDrawerButton = true,
-                                    showWorkbenchButton = true,
-                                    onOpenDrawer = { scope.launch { drawerState.open() } },
-                                    onOpenCommandPalette = { showCommandPalette = true },
-                                    onOpenDiffWorkbench = { openWorkbenchTab(CodexWorkspaceController.WorkspaceTab.Diff) },
-                                    onOpenTerminalWorkbench = { openWorkbenchTab(CodexWorkspaceController.WorkspaceTab.Terminal) },
-                                    onOpenFileAtLine = ::openFileAtLine,
-                                    onOpenBrowserUrl = ::openBrowserUrl,
-                                    onOpenModelsScreen = { navigateTo(CodexRoute.Models) },
-                                    onOpenSettings = { navigateTo(CodexRoute.Settings) },
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                                // Right-edge swipe-left hotspot (24dp strip) to smoothly enter Deck 2 Workbench
-                                var edgeDragX by remember { mutableFloatStateOf(0f) }
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.CenterEnd)
-                                        .width(24.dp)
-                                        .fillMaxHeight(0.62f)
-                                        .pointerInput(Unit) {
-                                            detectHorizontalDragGestures(
-                                                onDragEnd = {
-                                                    if (edgeDragX < -54f) {
-                                                        haptics.swipeDetent(true)
-                                                        openWorkbenchTab(CodexWorkspaceController.WorkspaceTab.Diff)
-                                                    }
-                                                    edgeDragX = 0f
-                                                },
-                                                onDragCancel = { edgeDragX = 0f },
-                                                onHorizontalDrag = { _, delta -> edgeDragX += delta },
-                                            )
-                                        },
-                                )
-                            }
+                            CodexDeck1Canvas(
+                                capabilities = capabilities,
+                                showDrawerButton = true,
+                                showWorkbenchButton = true,
+                                onOpenDrawer = { scope.launch { drawerState.open() } },
+                                onOpenCommandPalette = { showCommandPalette = true },
+                                onOpenDiffWorkbench = { openWorkbenchTab(CodexWorkspaceController.WorkspaceTab.Diff) },
+                                onOpenTerminalWorkbench = { openWorkbenchTab(CodexWorkspaceController.WorkspaceTab.Terminal) },
+                                onOpenFileAtLine = ::openFileAtLine,
+                                onOpenBrowserUrl = ::openBrowserUrl,
+                                onOpenModelsScreen = { navigateTo(CodexRoute.Models) },
+                                onOpenSettings = { navigateTo(CodexRoute.Settings) },
+                                modifier = Modifier.fillMaxSize(),
+                            )
                         }
                     }
 

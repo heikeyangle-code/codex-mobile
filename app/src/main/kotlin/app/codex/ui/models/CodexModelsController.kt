@@ -224,15 +224,13 @@ class CodexModelsController {
             _state.value = _state.value.copy(loading = true, errorMessage = null)
             runCatching { client.account.sessionsAdd(switchToAddedAccount = switchToAdded) }
                 .onSuccess { resp ->
-                    val authUrl = (resp["authUrl"] as? JsonPrimitive)?.content.orEmpty()
+                    val authUrl = when (resp) {
+                        is LoginAccountResponse.Chatgpt -> resp.authUrl
+                        is LoginAccountResponse.ChatgptDeviceCode -> resp.verificationUrl
+                        else -> ""
+                    }
                     if (authUrl.startsWith("http://") || authUrl.startsWith("https://")) {
-                        runCatching {
-                            val intent = android.content.Intent(
-                                android.content.Intent.ACTION_VIEW,
-                                android.net.Uri.parse(authUrl),
-                            ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                            context.startActivity(intent)
-                        }
+                        openUrlInCustomTab(context, authUrl)
                     }
                     _state.value = _state.value.copy(
                         loading = false,

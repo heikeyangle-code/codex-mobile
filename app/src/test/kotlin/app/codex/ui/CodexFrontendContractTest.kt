@@ -54,4 +54,55 @@ class CodexFrontendContractTest {
         assertTrue(prompt.contains("app/CodexTheme.kt:99"))
         assertNull(ctrl.consumeAnnotationsPrompt())
     }
+
+    @Test
+    fun `short model name formatter strips redundant provider namespace prefixes`() {
+        assertEquals("deepseek-v4.1-flash", app.codex.ui.chat.formatShortModelName("global:deepseek-v4.1-flash"))
+        assertEquals("gpt-5.4", app.codex.ui.chat.formatShortModelName("openai/gpt-5.4"))
+        assertEquals("claude-sonnet-4-6", app.codex.ui.chat.formatShortModelName("anthropic/claude-sonnet-4-6"))
+        assertEquals("Codex", app.codex.ui.chat.formatShortModelName("   "))
+    }
+
+    @Test
+    fun `human thread title resolution suppresses raw uuid fragments and falls back to first user line`() {
+        assertTrue(app.codex.ui.chat.isRawUuidLike("01a278bb-149", "01a278bb-149f-7000-8000-000000000001"))
+        assertFalse(app.codex.ui.chat.isRawUuidLike("Fix gateway retry logic", "01a278bb-149f-7000"))
+
+        val userItem = app.codex.protocol.TranscriptItem(
+            id = "u1",
+            type = app.codex.protocol.ThreadItemType.UserMessage,
+            text = "Audit all RPC endpoints\nSecond line",
+        )
+        assertEquals(
+            "Audit all RPC endpoints",
+            app.codex.ui.chat.resolveHumanThreadTitle("01a278bb-149", "01a278bb-149f-7000", listOf(userItem)),
+        )
+        assertEquals(
+            "Custom Title",
+            app.codex.ui.chat.resolveHumanThreadTitle("Custom Title", "01a278bb-149f-7000", listOf(userItem)),
+        )
+    }
+
+    @Test
+    fun `inline composer autocomplete detects slash, mention, and skill tokens surgically`() {
+        val slash = app.codex.ui.chat.detectActiveAutocompleteToken("/rev")
+        assertNotNull(slash)
+        assertEquals(app.codex.ui.chat.ComposerAutocompleteKind.Slash, slash!!.kind)
+        assertEquals("rev", slash.query)
+
+        val mention = app.codex.ui.chat.detectActiveAutocompleteToken("Please inspect @CodexChat")
+        assertNotNull(mention)
+        assertEquals(app.codex.ui.chat.ComposerAutocompleteKind.Mention, mention!!.kind)
+        assertEquals("CodexChat", mention.query)
+        assertEquals("Please inspect", app.codex.ui.chat.replaceTokenInDraft("Please inspect @CodexChat", mention, "").trim())
+
+        val skill = app.codex.ui.chat.detectActiveAutocompleteToken("Run \$android-ui")
+        assertNotNull(skill)
+        assertEquals(app.codex.ui.chat.ComposerAutocompleteKind.Skill, skill!!.kind)
+        assertEquals("android-ui", skill.query)
+
+        // Email address should NOT trigger @ mention autocomplete
+        assertNull(app.codex.ui.chat.detectActiveAutocompleteToken("user@example.com"))
+    }
 }
+

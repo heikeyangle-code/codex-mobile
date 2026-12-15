@@ -46,29 +46,61 @@ import kotlinx.serialization.json.put
 
 fun CodexChatController.syncActiveTurnSettings() {
     val s = session.value
-    if (!s.turnInFlight) return
     val tid = s.activeThreadId ?: return
-    val turnId = s.activeTurnId ?: return
     val client = CodexAppServerHost.shared.client ?: return
     val cfg = ui.value
+    val tierWire = when (cfg.serviceTier) {
+        ServiceTier.Fast -> "fast"
+        ServiceTier.Flex -> "flex"
+        null -> null
+    }
     controllerScope.launch {
-        runCatching {
-            client.turns.updateSettings(
-                TurnSettingsUpdateParams(
+        if (s.turnInFlight && !s.activeTurnId.isNullOrBlank()) {
+            runCatching {
+                client.turns.updateSettings(
+                    TurnSettingsUpdateParams(
+                        threadId = tid,
+                        turnId = s.activeTurnId!!,
+                        approvalsReviewer = cfg.approvalsReviewer,
+                        model = s.activeModel,
+                        effort = cfg.effectiveEffort,
+                        serviceTier = tierWire,
+                    ),
+                )
+            }
+        } else {
+            runCatching {
+                client.workflow.updateThreadSettings(
                     threadId = tid,
-                    turnId = turnId,
-                    approvalsReviewer = cfg.approvalsReviewer,
-                    model = s.activeModel,
-                    effort = cfg.effectiveEffort,
-                    serviceTier = when (cfg.serviceTier) {
-                        ServiceTier.Fast -> "fast"
-                        ServiceTier.Flex -> "flex"
-                        null -> null
+                    settings = buildJsonObject {
+                        put(
+                            "approvalPolicy",
+                            when (cfg.approvalPolicy) {
+                                app.codex.protocol.AskForApproval.Never -> "never"
+                                app.codex.protocol.AskForApproval.OnRequest -> "on-request"
+                                app.codex.protocol.AskForApproval.UnlessTrusted -> "on-request"
+                            },
+                        )
+                        put(
+                            "approvalsReviewer",
+                            when (cfg.approvalsReviewer) {
+                                app.codex.protocol.ApprovalsReviewer.AutoReview -> "auto_review"
+                                app.codex.protocol.ApprovalsReviewer.User -> "user"
+                            },
+                        )
+                        put("effort", cfg.effectiveEffort.name.lowercase())
+                        if (tierWire != null) put("serviceTier", tierWire)
+                        cfg.selectedPermissionProfile?.takeIf { it.isNotBlank() }?.let { put("permissions", it) }
                     },
-                ),
-            )
+                )
+            }
         }
     }
+}
+
+fun CodexChatController.setPermissionProfile(profileId: String?) {
+    updateUi { it.copy(selectedPermissionProfile = profileId?.takeIf { p -> p.isNotBlank() }) }
+    syncActiveTurnSettings()
 }
 
 fun CodexChatController.loadEarlierTurns() {
@@ -1085,13 +1117,69 @@ internal fun CodexChatController.inspectThreadImage(turnId: String, itemId: Stri
     controllerScope.launch {
         runCatching { client.threads.imagesRead(threadId = tid, turnId = turnId, itemId = itemId, index = index) }
             .onSuccess { obj ->
-                val mime = obj["mimeType"]?.toString()?.trim('"') ?: "image"
-                val size = obj["data"]?.toString()?.length ?: 0
-                val summary = tr("已读取历史图片（$mime · ${size / 1024} KB）", "Loaded thread image ($mime · ${size / 1024} KB)")
+                val path = obj["path"]?.toString()?.trim('"').orEmpty()
+                val base64Len = obj["dataBase64"]?.toString()?.length ?: obj["data"]?.toString()?.length ?: 0
+                val kb = (base64Len * 3 / 4) / 1024
+                val summary = if (path.isNotBlank()) {
+                    tr("已读取图片：${path.substringAfterLast('/')}（$kb KB）", "Loaded image: ${path.substringAfterLast('/')} ($kb KB)")
+                } else {
+                    tr("已读取历史图片条目（$kb KB）", "Loaded thread image item ($kb KB)")
+                }
                 updateUi { it.copy(inspectedImageSummary = summary) }
                 setStatus(summary)
             }
             .onFailure { err -> setError(err.message) }
+    }
+}
+
+internal fun CodexChatController.renameActiveThread(newName: String) {
+    val clean = newName.trim()
+    val tid = session.value.activeThreadId ?: return
+    if (clean.isEmpty()) return
+    val client = CodexAppServerHost.shared.client ?: return
+    controllerScope.launch {
+        runCatching { client.threads.rename(tid, clean) }
+            .onSuccess {
+                CodexAppServerHost.shared.updateSession { it.copy(activeThreadName = clean) }
+                refreshThreads()
+                setStatus(tr("已重命名对话：$clean", "Renamed thread: $clean"))
+            }
+            .onFailure { err -> setError(err.message) }
+    }
+}
+
+internal fun CodexChatController.forkActiveThread(context: Context) {
+    val tid = session.value.activeThreadId ?: return
+    val client = CodexAppServerHost.shared.client ?: return
+    controllerScope.launch {
+        runCatching { client.threads.fork(threadId = tid) }
+            .onSuccess { forked ->
+                val newId = forked.thread.id
+                if (newId.isNotBlank()) {
+                    openThread(newId)
+                    refreshThreads()
+                    setStatus(tr("已创建分支对话", "Forked thread"))
+                }
+            }
+            .onFailure { err -> setError(err.message) }
+    }
+}
+
+internal fun CodexChatController.updateActiveThreadCwd(newCwd: String) {
+    val clean = newCwd.trim()
+    val tid = session.value.activeThreadId ?: return
+    if (clean.isEmpty()) return
+    val client = CodexAppServerHost.shared.client ?: return
+    controllerScope.launch {
+        runCatching {
+            client.workflow.updateThreadSettings(
+                threadId = tid,
+                settings = buildJsonObject { put("cwd", clean) },
+            )
+        }.onSuccess {
+            CodexAppServerHost.shared.updateSession { it.copy(activeCwd = clean) }
+            setStatus(tr("已切换工作目录：$clean", "Workspace switched: $clean"))
+        }.onFailure { err -> setError(err.message) }
     }
 }
 

@@ -20,6 +20,8 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { PiRuntime } from "./pi-runtime.mjs";
+import { buildCodexCatalogModelInfo } from "./catalog-builder.mjs";
+import { buildCodexErrorPayload, classifyUpstreamError } from "./error-classifier.mjs";
 import {
   GATEWAY_WEB_OPEN_TOOL,
   GATEWAY_WEB_SEARCH_TOOL,
@@ -30,6 +32,8 @@ import {
   buildToolCatalog,
   consumeSseStream,
 } from "./translator.mjs";
+
+export { buildCodexCatalogModelInfo };
 
 const DEFAULT_HOST = "127.0.0.1";
 const MAX_WEB_HOPS = 5;
@@ -128,57 +132,71 @@ function joinBaseUrl(baseUrl, suffix) {
   return `${clean}${suffix}`;
 }
 
-function formatGatewayErrorMessage(err, fallback = "Gateway upstream error") {
-  const raw = String(err?.message || err || fallback).trim() || fallback;
-  const activeProxy =
+function getActiveProxyEnv() {
+  return (
     process.env.HTTPS_PROXY ||
     process.env.https_proxy ||
     process.env.HTTP_PROXY ||
     process.env.http_proxy ||
     process.env.ALL_PROXY ||
     process.env.all_proxy ||
-    "";
-  if (activeProxy && /ECONNREFUSED|ENOTFOUND|EHOSTUNREACH/i.test(raw)) {
-    return `System proxy (${activeProxy}) refused connection: ${raw}. Please turn on your proxy app or clear the system/Wi-Fi proxy.`;
-  }
-  return raw;
+    ""
+  );
 }
 
-function extractUpstreamErrorMessage(errText, status) {
-  try {
-    const parsed = JSON.parse(errText);
-    const msg = parsed?.error?.message || parsed?.message || parsed?.detail;
-    if (typeof msg === "string" && msg.trim()) return msg.trim().slice(0, 600);
-  } catch {
-    // plain text body
+function sendClassifiedError(res, emitter, headersSent, rawErr, { status = null, headers = null } = {}) {
+  const classified =
+    rawErr?.classified ||
+    classifyUpstreamError(rawErr, { status, headers, activeProxy: getActiveProxyEnv() });
+  if (!headersSent && !res.headersSent) {
+    const extraHeaders = {};
+    if (classified.retryAfterMs && classified.retryAfterMs > 0) {
+      extraHeaders["retry-after"] = String(Math.max(1, Math.ceil(classified.retryAfterMs / 1000)));
+    }
+    sendJson(res, classified.httpStatus, buildCodexErrorPayload(classified), extraHeaders);
+  } else if (emitter) {
+    emitter.fail(classified.message, {
+      code: classified.codexCode,
+      type: classified.errorType,
+    });
+  } else if (!res.writableEnded) {
+    res.end();
   }
-  const trimmed = String(errText || "").trim();
-  return trimmed ? trimmed.slice(0, 600) : `Upstream HTTP ${status}`;
+  return classified;
 }
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-async function fetchWithRetry(url, init, { maxRetries = 2 } = {}) {
+async function fetchWithRetry(url, init, { maxRetries = 1 } = {}) {
+  const activeProxy = getActiveProxyEnv();
   let lastErr = null;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
       const resp = await fetch(url, init);
-      if ((resp.status === 429 || resp.status === 502 || resp.status === 503 || resp.status === 504) && attempt < maxRetries) {
-        try {
-          await resp.body?.cancel();
-        } catch {
-          // ignore
+      if (
+        (resp.status === 429 || resp.status === 502 || resp.status === 503 || resp.status === 504) &&
+        attempt < maxRetries
+      ) {
+        const errText = await resp.text().catch(() => "");
+        const classified = classifyUpstreamError(errText, {
+          status: resp.status,
+          headers: resp.headers,
+          activeProxy,
+        });
+        if (!classified.retryable) {
+          return new Response(errText, { status: resp.status, headers: resp.headers });
         }
-        await sleep(400 * (attempt + 1));
+        await sleep(classified.retryAfterMs ?? 500 * (attempt + 1));
         continue;
       }
       return resp;
     } catch (err) {
       lastErr = err;
-      if (attempt < maxRetries) {
-        await sleep(400 * (attempt + 1));
+      const classified = classifyUpstreamError(err, { activeProxy });
+      if (classified.retryable && attempt < maxRetries) {
+        await sleep(500 * (attempt + 1));
         continue;
       }
       throw lastErr;
@@ -544,13 +562,11 @@ async function handleUpstreamOpenAIChat(body, provider, res, stream, ctx) {
 
       if (!upstream.ok) {
         const errText = await upstream.text();
-        const message = extractUpstreamErrorMessage(errText, upstream.status);
-        console.error(`[gateway] upstream ${upstreamUrl} returned ${upstream.status}: ${message}`);
-        if (!headersSent) {
-          sendJson(res, upstream.status, { error: { message, type: "upstream_error" } });
-        } else {
-          emitter.fail(message);
-        }
+        const classified = sendClassifiedError(res, emitter, headersSent, errText, {
+          status: upstream.status,
+          headers: upstream.headers,
+        });
+        console.error(`[gateway] upstream ${upstreamUrl} returned ${upstream.status} (${classified.codexCode}): ${classified.message}`);
         return;
       }
 
@@ -694,11 +710,7 @@ async function handleUpstreamOpenAIChat(body, provider, res, stream, ctx) {
     }
   } catch (err) {
     console.error("[gateway] OpenAI chat stream error:", err);
-    if (!headersSent) {
-      sendJson(res, 502, { error: { message: formatGatewayErrorMessage(err, "Gateway stream error") } });
-    } else {
-      emitter.fail(formatGatewayErrorMessage(err, "Gateway stream error"));
-    }
+    sendClassifiedError(res, emitter, headersSent, err);
   } finally {
     if (keepaliveTimer) clearInterval(keepaliveTimer);
   }
@@ -764,12 +776,10 @@ async function handleUpstreamAnthropic(body, provider, res, stream, ctx) {
       }
       if (!upstream.ok) {
         const errText = await upstream.text();
-        const message = extractUpstreamErrorMessage(errText, upstream.status);
-        if (!headersSent) {
-          sendJson(res, upstream.status, { error: { message, type: "upstream_error" } });
-        } else {
-          emitter.fail(message);
-        }
+        sendClassifiedError(res, emitter, headersSent, errText, {
+          status: upstream.status,
+          headers: upstream.headers,
+        });
         return;
       }
 
@@ -904,11 +914,7 @@ async function handleUpstreamAnthropic(body, provider, res, stream, ctx) {
     }
   } catch (err) {
     console.error("[gateway] Anthropic stream error:", err);
-    if (!headersSent) {
-      sendJson(res, 502, { error: { message: formatGatewayErrorMessage(err, "Gateway stream error") } });
-    } else {
-      emitter.fail(formatGatewayErrorMessage(err, "Gateway stream error"));
-    }
+    sendClassifiedError(res, emitter, headersSent, err);
   } finally {
     if (keepaliveTimer) clearInterval(keepaliveTimer);
   }
@@ -963,12 +969,10 @@ async function handleUpstreamGemini(body, provider, res, stream, ctx) {
       });
       if (!upstream.ok) {
         const errText = await upstream.text();
-        const message = extractUpstreamErrorMessage(errText, upstream.status);
-        if (!headersSent) {
-          sendJson(res, upstream.status, { error: { message, type: "upstream_error" } });
-        } else {
-          emitter.fail(message);
-        }
+        sendClassifiedError(res, emitter, headersSent, errText, {
+          status: upstream.status,
+          headers: upstream.headers,
+        });
         return;
       }
 
@@ -1057,11 +1061,7 @@ async function handleUpstreamGemini(body, provider, res, stream, ctx) {
     }
   } catch (err) {
     console.error("[gateway] Gemini stream error:", err);
-    if (!headersSent) {
-      sendJson(res, 502, { error: { message: formatGatewayErrorMessage(err, "Gateway stream error") } });
-    } else {
-      emitter.fail(formatGatewayErrorMessage(err, "Gateway stream error"));
-    }
+    sendClassifiedError(res, emitter, headersSent, err);
   } finally {
     if (keepaliveTimer) clearInterval(keepaliveTimer);
   }
@@ -1070,69 +1070,6 @@ async function handleUpstreamGemini(body, provider, res, stream, ctx) {
 // ============================================================================
 // HTTP Loopback Server
 // ============================================================================
-
-const DEFAULT_CODEX_REASONING_LEVELS = [
-  { effort: "none", description: "Fast direct response without extra reasoning" },
-  { effort: "minimal", description: "Minimal reasoning for quick tasks" },
-  { effort: "low", description: "Light reasoning with fast turnaround" },
-  { effort: "medium", description: "Balanced reasoning depth and speed" },
-  { effort: "high", description: "Deep reasoning for complex coding & debugging" },
-  { effort: "xhigh", description: "Maximum reasoning depth for hard problems" },
-];
-
-/**
- * Builds a spec-compliant upstream Codex `ModelInfo` entry for any Channel B model.
- * Exposed via `GET /p/<providerId>/v1/models` (`model_catalog_url`) so upstream `codex-cli`
- * unlocks full native Codex capabilities (`apply_patch`, `unified_exec`, `web_search`,
- * `multi_agent` v2, skills/plugins/apps instructions, verbosity, reasoning levels)
- * for every third-party model without modifying upstream `codex-cli`!
- */
-export function buildCodexCatalogModelInfo(m, priority = 10) {
-  const slug = String(m.id || "").trim();
-  const displayName = String(m.name || slug).trim() || slug;
-  const ctxWindow = Number(m.contextWindow || m.context_window || 200_000);
-  const supportsReasoning = m.reasoning !== false;
-  const rawInput = Array.isArray(m.input) ? m.input : ["text", "image"];
-  const modalities = ["text"];
-  if (rawInput.includes("image")) modalities.push("image");
-  return {
-    slug,
-    display_name: displayName,
-    description: `${m.provider ? `[${m.provider}] ` : ""}${displayName} via Pi-AI Gateway`,
-    default_reasoning_level: supportsReasoning ? "medium" : null,
-    supported_reasoning_levels: supportsReasoning ? DEFAULT_CODEX_REASONING_LEVELS : [],
-    shell_type: "unified_exec",
-    visibility: "list",
-    supported_in_api: true,
-    priority,
-    additional_speed_tiers: [],
-    service_tiers: [],
-    default_service_tier: null,
-    availability_nux: null,
-    upgrade: null,
-    include_skills_usage_instructions: true,
-    include_plugin_usage_instructions: true,
-    include_apps_usage_instructions: true,
-    supports_reasoning_summary_parameter: true,
-    default_reasoning_summary: "auto",
-    support_verbosity: true,
-    default_verbosity: "medium",
-    apply_patch_tool_type: "freeform",
-    web_search_tool_type: "text",
-    truncation_policy: { mode: "tokens", limit: 10_000 },
-    supports_image_detail_original: modalities.includes("image"),
-    context_window: ctxWindow,
-    max_context_window: ctxWindow,
-    auto_compact_token_limit: null,
-    effective_context_window_percent: 95,
-    experimental_supported_tools: ["clock"],
-    input_modalities: modalities,
-    supports_search_tool: false,
-    use_responses_lite: false,
-    tool_mode: null,
-    multi_agent_version: "v2",
-  };
-}
 
 export function createGatewayServer({
   port = 0,
@@ -1440,11 +1377,7 @@ export function createGatewayServer({
           });
         } catch (err) {
           console.error(`[gateway] Pi-AI stream error (${providerId}/${body.model}):`, err);
-          if (!res.headersSent) {
-            sendJson(res, 502, { error: { message: formatGatewayErrorMessage(err, "Pi-AI upstream error") } });
-          } else {
-            emitter.fail(formatGatewayErrorMessage(err, "Pi-AI upstream error"));
-          }
+          sendClassifiedError(res, emitter, res.headersSent, err);
         }
         return;
       }
@@ -1470,6 +1403,14 @@ export function createGatewayServer({
               headers: buildUpstreamHeaders(effectiveProvider, effectiveProvider.api),
               body: JSON.stringify(body),
             });
+            if (!upstream.ok) {
+              const errText = await upstream.text();
+              sendClassifiedError(res, null, false, errText, {
+                status: upstream.status,
+                headers: upstream.headers,
+              });
+              return;
+            }
             const ct = upstream.headers.get("content-type") || (stream ? "text/event-stream; charset=utf-8" : "application/json");
             res.writeHead(upstream.status, { "content-type": ct });
             if (upstream.body) {
@@ -1497,11 +1438,7 @@ export function createGatewayServer({
         }
       } catch (err) {
         console.error(`[gateway] upstream request failed:`, err);
-        if (!res.headersSent) {
-          sendJson(res, 502, { error: { message: formatGatewayErrorMessage(err, "Gateway upstream error") } });
-        } else {
-          res.end();
-        }
+        sendClassifiedError(res, null, res.headersSent, err);
         return;
       }
     }

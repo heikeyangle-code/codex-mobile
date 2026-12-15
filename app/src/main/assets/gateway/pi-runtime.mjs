@@ -19,6 +19,7 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import * as piAi from "./pi-ai.bundle.mjs";
+import { classifyUpstreamError } from "./error-classifier.mjs";
 import {
   GATEWAY_WEB_OPEN_TOOL,
   GATEWAY_WEB_SEARCH_TOOL,
@@ -1510,7 +1511,11 @@ export class PiRuntime {
         let args = {};
         try {
           const parsed = JSON.parse(m.arguments || "{}");
-          if (parsed && typeof parsed === "object") args = parsed;
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            args = parsed;
+          } else if (parsed !== undefined && parsed !== null) {
+            args = { input: parsed };
+          }
         } catch {
           args = m.arguments ? { input: String(m.arguments) } : {};
         }
@@ -1542,7 +1547,7 @@ export class PiRuntime {
             if (parsed) content.push({ type: "image", data: parsed.data, mimeType: parsed.mediaType });
           }
         }
-        if (content.length === 0) content.push({ type: "text", text: "" });
+        if (content.length === 0) content.push({ type: "text", text: "(empty)" });
         messages.push({
           role: "toolResult",
           toolCallId: m.callId,
@@ -1554,9 +1559,12 @@ export class PiRuntime {
         continue;
       }
       if (m.role === "assistant") {
-        const asst = ensureAssistant();
-        for (const p of m.parts) {
-          if (p.type === "text" && p.text) asst.content.push({ type: "text", text: p.text });
+        const textParts = m.parts.filter((p) => p.type === "text" && p.text);
+        if (textParts.length > 0) {
+          const asst = ensureAssistant();
+          for (const p of textParts) {
+            asst.content.push({ type: "text", text: p.text });
+          }
         }
         continue;
       }
@@ -1567,9 +1575,13 @@ export class PiRuntime {
       }
     }
 
+    const cleanedMessages = messages.filter(
+      (msg) => msg.role !== "assistant" || (Array.isArray(msg.content) && msg.content.length > 0),
+    );
+
     return {
       ...(systemParts.length > 0 ? { systemPrompt: systemParts.join("\n\n") } : {}),
-      messages,
+      messages: cleanedMessages,
       ...(toolCatalog.functions.length > 0
         ? {
             tools: toolCatalog.functions.map((fn) => ({
@@ -1589,7 +1601,12 @@ export class PiRuntime {
     const rawEffort = body?.reasoning?.effort || prefs.modelThinkingLevels?.[prefKey];
     if (!rawEffort) return undefined;
     const normalized = String(rawEffort).trim().toLowerCase();
-    const mapped = normalized === "none" ? "off" : normalized === "persistent" || normalized === "ultra" ? "high" : normalized;
+    const mapped =
+      normalized === "none"
+        ? "off"
+        : normalized === "persistent" || normalized === "ultra"
+          ? "high"
+          : normalized;
     if (!THINKING_ORDER.includes(mapped)) return undefined;
     if (mapped === "off") return undefined;
     try {
@@ -1614,29 +1631,48 @@ export class PiRuntime {
   }) {
     const model = this.resolveModelForRequest(providerId, body.model);
     if (!model) {
-      throw new Error(`Channel B provider "${providerId}" not found in Pi-AI runtime`);
+      const err = new Error(`Channel B provider "${providerId}" not found in Pi-AI runtime`);
+      err.classified = classifyUpstreamError(err, { status: 404 });
+      throw err;
     }
 
     const toolCatalog = buildToolCatalog(body);
     const piContext = this._buildPiContext(body, model, toolCatalog, reasoningCache);
     const prefs = this.getPrefs();
     const reasoning = this._resolveReasoningLevel(body, model);
+    const activeProxy =
+      process.env.HTTPS_PROXY ||
+      process.env.https_proxy ||
+      process.env.HTTP_PROXY ||
+      process.env.http_proxy ||
+      process.env.ALL_PROXY ||
+      process.env.all_proxy ||
+      "";
+
+    const REQUEST_TIMEOUT_MS = 180_000;
+    const STREAM_IDLE_TIMEOUT_MS = 120_000;
+    const POST_START_KEEPALIVE_DELAY_MS = 2_500;
 
     let headersSent = false;
     let keepaliveTimer = null;
-    let ttftWatchdog = null;
+    let postStartFlushTimer = null;
+
+    const clearPostStartTimer = () => {
+      if (postStartFlushTimer) {
+        clearTimeout(postStartFlushTimer);
+        postStartFlushTimer = null;
+      }
+    };
 
     const ensureStreamStarted = () => {
-      if (ttftWatchdog) {
-        clearTimeout(ttftWatchdog);
-        ttftWatchdog = null;
-      }
+      clearPostStartTimer();
       if (stream && !headersSent) {
         res.writeHead(200, {
           "content-type": "text/event-stream; charset=utf-8",
           "cache-control": "no-cache, no-transform",
           connection: "keep-alive",
           "x-accel-buffering": "no",
+          "x-reasoning-included": "true",
         });
         headersSent = true;
         emitter.start();
@@ -1644,49 +1680,184 @@ export class PiRuntime {
       }
     };
 
-    const isRetryableUpstreamError = (msg) =>
-      /(?:429|500|502|503|504|529|overloaded|rate.?limit|econnreset|etimedout|socket|terminated|fetch failed|network|temporarily unavailable)/i.test(
-        String(msg || ""),
-      );
+    const compatMode = {
+      forceReasoningContent: false,
+      stripReasoningContent: false,
+      stripDeveloperRole: false,
+      stripOptionalParams: false,
+    };
+
+    const buildClassifiedError = (rawErr, status, headers) => {
+      const classified = classifyUpstreamError(rawErr, { status, headers, activeProxy });
+      const err = new Error(classified.message);
+      err.classified = classified;
+      return { err, classified };
+    };
+
+    const maybeEnableCompatRecovery = (rawText, status) => {
+      if (status !== 400 && status !== 422 && !/\b(?:400|422)\b/.test(rawText)) return false;
+      const lower = String(rawText || "").toLowerCase();
+      if (
+        !compatMode.forceReasoningContent &&
+        lower.includes("reasoning_content") &&
+        (lower.includes("must be passed") || lower.includes("missing") || lower.includes("required"))
+      ) {
+        compatMode.forceReasoningContent = true;
+        return true;
+      }
+      if (!compatMode.stripReasoningContent && lower.includes("reasoning_content")) {
+        compatMode.stripReasoningContent = true;
+        return true;
+      }
+      if (!compatMode.stripDeveloperRole && lower.includes("developer") && lower.includes("role")) {
+        compatMode.stripDeveloperRole = true;
+        return true;
+      }
+      if (
+        !compatMode.stripOptionalParams &&
+        /(?:reasoning_effort|enable_thinking|stream_options|parallel_tool_calls|response_format|thinking\b)/i.test(lower)
+      ) {
+        compatMode.stripOptionalParams = true;
+        return true;
+      }
+      return false;
+    };
 
     try {
       for (let hop = 0; hop <= maxWebHops; hop++) {
-        const streamOpts = {
-          signal,
-          cacheRetention: prefs.cacheRetention || "short",
-          ...(reasoning ? { reasoning } : {}),
-          ...(typeof body.max_output_tokens === "number" && body.max_output_tokens > 0
-            ? { maxTokens: body.max_output_tokens }
-            : {}),
-          ...(typeof body.temperature === "number" ? { temperature: body.temperature } : {}),
-        };
-
         let finalMessage = null;
         const hopGatewayToolCalls = [];
         const startedExternalTools = new Map();
-        const maxAttempts = 3;
+        const maxTransientRetries = 1;
+        let transientRetriesUsed = 0;
+        let compatRecovered = false;
 
-        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        for (;;) {
           let emittedVisibleOutput = false;
-          let retryableErrMsg = null;
+          let upstreamStatus = null;
+          let upstreamHeaders = null;
+          let idleTimedOut = false;
+          let idleTimer = null;
 
-          // Flush SSE headers + keepalive if a slow reasoning model takes >8s for first token
-          if (stream && !headersSent && !ttftWatchdog) {
-            ttftWatchdog = setTimeout(() => {
-              if (!signal?.aborted) {
-                ensureStreamStarted();
-                emitter.writeKeepalive();
-              }
-            }, 8_000);
+          const attemptAbort = new AbortController();
+          const onOuterAbort = () => attemptAbort.abort();
+          if (signal) {
+            if (signal.aborted) {
+              attemptAbort.abort();
+            } else {
+              signal.addEventListener("abort", onOuterAbort, { once: true });
+            }
           }
 
+          const resetIdleTimer = () => {
+            if (idleTimer) clearTimeout(idleTimer);
+            idleTimer = setTimeout(() => {
+              idleTimedOut = true;
+              attemptAbort.abort();
+            }, STREAM_IDLE_TIMEOUT_MS);
+          };
+
+          const streamOpts = {
+            signal: attemptAbort.signal,
+            timeoutMs: REQUEST_TIMEOUT_MS,
+            maxRetries: 0,
+            cacheRetention: prefs.cacheRetention || "short",
+            ...(reasoning && !compatMode.stripOptionalParams ? { reasoning } : {}),
+            ...(typeof body.max_output_tokens === "number" && body.max_output_tokens > 0
+              ? { maxTokens: body.max_output_tokens }
+              : {}),
+            ...(typeof body.temperature === "number" ? { temperature: body.temperature } : {}),
+            onResponse: (resp) => {
+              if (resp && typeof resp === "object") {
+                if (typeof resp.status === "number") upstreamStatus = resp.status;
+                if (resp.headers) upstreamHeaders = resp.headers;
+              }
+            },
+            onPayload: (payload, targetModel) => {
+              if (!payload || typeof payload !== "object" || !Array.isArray(payload.messages)) {
+                return undefined;
+              }
+              const patched = { ...payload };
+              const shouldEnsureReasoningField =
+                compatMode.forceReasoningContent || (!compatMode.stripReasoningContent && Boolean(targetModel?.reasoning));
+              patched.messages = payload.messages.map((msg) => {
+                if (!msg || typeof msg !== "object") return msg;
+                let nextMsg = msg;
+                if (compatMode.stripDeveloperRole && nextMsg.role === "developer") {
+                  nextMsg = { ...nextMsg, role: "system" };
+                }
+                if (compatMode.stripReasoningContent && "reasoning_content" in nextMsg) {
+                  nextMsg = { ...nextMsg };
+                  delete nextMsg.reasoning_content;
+                } else if (
+                  shouldEnsureReasoningField &&
+                  nextMsg.role === "assistant" &&
+                  Array.isArray(nextMsg.tool_calls) &&
+                  nextMsg.tool_calls.length > 0 &&
+                  nextMsg.reasoning_content === undefined
+                ) {
+                  nextMsg = { ...nextMsg, reasoning_content: "" };
+                }
+                return nextMsg;
+              });
+
+              if (compatMode.stripOptionalParams) {
+                delete patched.reasoning_effort;
+                delete patched.enable_thinking;
+                delete patched.thinking;
+                delete patched.stream_options;
+                delete patched.parallel_tool_calls;
+                delete patched.response_format;
+              } else {
+                const fmt = body?.text?.format;
+                if (fmt && typeof fmt === "object" && patched.response_format === undefined) {
+                  if (fmt.type === "json_object") {
+                    patched.response_format = { type: "json_object" };
+                  } else if (fmt.type === "json_schema" && fmt.schema) {
+                    patched.response_format = {
+                      type: "json_schema",
+                      json_schema: {
+                        name: fmt.name || "response",
+                        schema: fmt.schema,
+                        ...(typeof fmt.strict === "boolean" ? { strict: fmt.strict } : {}),
+                      },
+                    };
+                  }
+                }
+                if (
+                  typeof body?.parallel_tool_calls === "boolean" &&
+                  Array.isArray(patched.tools) &&
+                  patched.tools.length > 0 &&
+                  patched.parallel_tool_calls === undefined
+                ) {
+                  patched.parallel_tool_calls = body.parallel_tool_calls;
+                }
+              }
+              return patched;
+            },
+          };
+
+          let retryDelayMs = null;
+
           try {
+            resetIdleTimer();
             const eventStream = this.models.streamSimple(model, piContext, streamOpts);
             for await (const ev of eventStream) {
+              resetIdleTimer();
               if (signal?.aborted) break;
 
               if (ev.type === "start") {
-                ensureStreamStarted();
+                // Upstream confirmed HTTP 200. Delay flushing SSE headers briefly so if a relay
+                // emits an immediate frame-1 error inside a 200 stream, we can still return an
+                // exact HTTP 403/400/404 status. Slow reasoning models flush keepalives after 2.5s.
+                if (stream && !headersSent && !postStartFlushTimer) {
+                  postStartFlushTimer = setTimeout(() => {
+                    if (!signal?.aborted && !attemptAbort.signal.aborted) {
+                      ensureStreamStarted();
+                      emitter.writeKeepalive();
+                    }
+                  }, POST_START_KEEPALIVE_DELAY_MS);
+                }
               } else if (ev.type === "thinking_delta") {
                 emittedVisibleOutput = true;
                 ensureStreamStarted();
@@ -1702,16 +1873,28 @@ export class PiRuntime {
                 const block = ev.partial?.content?.[ev.contentIndex];
                 const name = block?.name || "";
                 const route = name ? toolCatalog.wireToRoute.get(name) : null;
-                if (route?.isGatewayWebTool) continue; // execute internally after turn
+                if (route?.isGatewayWebTool) continue; // executed internally after turn
+                // Custom tools (e.g. apply_patch) wrap raw patch text inside JSON {"input":"..."};
+                // wait for toolcall_end so Codex receives clean unwrapped input without raw JSON deltas.
+                if (route?.kind === "custom") continue;
                 if (name) {
                   emittedVisibleOutput = true;
                   ensureStreamStarted();
-                  const key = `pi_${hop}_${ev.contentIndex}`;
-                  startedExternalTools.set(ev.contentIndex, key);
+                  let tracked = startedExternalTools.get(ev.contentIndex);
+                  if (!tracked) {
+                    tracked = {
+                      key: `pi_${hop}_${ev.contentIndex}`,
+                      callId: block?.id || `call_${hop}_${ev.contentIndex}`,
+                      name,
+                    };
+                    startedExternalTools.set(ev.contentIndex, tracked);
+                  } else if (block?.id && (!tracked.callId || /^call_\d+/.test(tracked.callId))) {
+                    tracked.callId = block.id;
+                  }
                   emitter.pushToolCallDelta({
-                    key,
-                    callId: block?.id || `call_${hop}_${ev.contentIndex}`,
-                    name,
+                    key: tracked.key,
+                    callId: tracked.callId,
+                    name: tracked.name,
                     argsDelta: ev.type === "toolcall_delta" ? ev.delta : "",
                   });
                 }
@@ -1724,11 +1907,13 @@ export class PiRuntime {
                 } else if (tc) {
                   emittedVisibleOutput = true;
                   ensureStreamStarted();
-                  const key = startedExternalTools.get(ev.contentIndex) || `pi_${hop}_${ev.contentIndex}`;
-                  startedExternalTools.set(ev.contentIndex, key);
+                  const tracked = startedExternalTools.get(ev.contentIndex);
+                  const key = tracked?.key || `pi_${hop}_${ev.contentIndex}`;
+                  const callId = tc.id || tracked?.callId || `call_${hop}_${ev.contentIndex}`;
+                  startedExternalTools.set(ev.contentIndex, { key, callId, name: tc.name });
                   emitter.finalizeToolCall({
                     key,
-                    callId: tc.id || `call_${hop}_${ev.contentIndex}`,
+                    callId,
                     name: tc.name,
                     serializedArgs: JSON.stringify(tc.arguments ?? {}),
                   });
@@ -1751,33 +1936,113 @@ export class PiRuntime {
                   }
                 }
               } else if (ev.type === "error") {
-                const msg = ev.error?.errorMessage || "Pi-AI upstream error";
-                if (!emittedVisibleOutput && attempt + 1 < maxAttempts && !signal?.aborted && isRetryableUpstreamError(msg)) {
-                  retryableErrMsg = msg;
+                clearPostStartTimer();
+                const rawErr = ev.error?.errorMessage || ev.error || "Pi-AI upstream error";
+                const rawMsg = typeof rawErr === "string" ? rawErr : rawErr?.message || String(rawErr);
+
+                if (
+                  !emittedVisibleOutput &&
+                  !headersSent &&
+                  !compatRecovered &&
+                  !signal?.aborted &&
+                  maybeEnableCompatRecovery(rawMsg, upstreamStatus)
+                ) {
+                  compatRecovered = true;
+                  retryDelayMs = 100;
                   break;
                 }
-                if (!headersSent) {
-                  throw new Error(msg);
+
+                const { err, classified } = buildClassifiedError(rawErr, upstreamStatus, upstreamHeaders);
+                if (
+                  classified.retryable &&
+                  !emittedVisibleOutput &&
+                  !headersSent &&
+                  transientRetriesUsed < maxTransientRetries &&
+                  !signal?.aborted
+                ) {
+                  transientRetriesUsed++;
+                  retryDelayMs = classified.retryAfterMs ?? 700;
+                  break;
                 }
-                emitter.fail(msg);
+
+                if (!headersSent) {
+                  throw err;
+                }
+                emitter.fail(classified.message, {
+                  code: classified.codexCode,
+                  type: classified.errorType,
+                });
                 return;
               }
             }
+
+            if (idleTimedOut && !signal?.aborted) {
+              const timeoutMsg = `Upstream stream idle timeout (${Math.round(STREAM_IDLE_TIMEOUT_MS / 1000)}s without data)`;
+              const { err, classified } = buildClassifiedError(timeoutMsg, 504, null);
+              if (!headersSent) throw err;
+              emitter.fail(classified.message, {
+                code: classified.codexCode,
+                type: classified.errorType,
+              });
+              return;
+            }
           } catch (streamErr) {
-            const msg = streamErr?.message || String(streamErr);
-            if (!emittedVisibleOutput && attempt + 1 < maxAttempts && !signal?.aborted && isRetryableUpstreamError(msg)) {
-              retryableErrMsg = msg;
-            } else {
+            clearPostStartTimer();
+            if (signal?.aborted) return;
+            if (streamErr?.classified) {
               throw streamErr;
             }
+            const rawMsg = idleTimedOut
+              ? `Upstream stream idle timeout (${Math.round(STREAM_IDLE_TIMEOUT_MS / 1000)}s without data)`
+              : streamErr?.message || String(streamErr);
+
+            if (
+              !emittedVisibleOutput &&
+              !headersSent &&
+              !compatRecovered &&
+              !idleTimedOut &&
+              maybeEnableCompatRecovery(rawMsg, upstreamStatus)
+            ) {
+              compatRecovered = true;
+              retryDelayMs = 100;
+            } else {
+              const { err, classified } = buildClassifiedError(
+                idleTimedOut ? rawMsg : streamErr,
+                idleTimedOut ? 504 : upstreamStatus,
+                upstreamHeaders,
+              );
+              if (
+                classified.retryable &&
+                !emittedVisibleOutput &&
+                !headersSent &&
+                transientRetriesUsed < maxTransientRetries
+              ) {
+                transientRetriesUsed++;
+                retryDelayMs = classified.retryAfterMs ?? 700;
+              } else if (!headersSent) {
+                throw err;
+              } else {
+                emitter.fail(classified.message, {
+                  code: classified.codexCode,
+                  type: classified.errorType,
+                });
+                return;
+              }
+            }
+          } finally {
+            if (idleTimer) clearTimeout(idleTimer);
+            clearPostStartTimer();
+            if (signal) signal.removeEventListener("abort", onOuterAbort);
           }
 
-          if (retryableErrMsg) {
-            await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+          if (retryDelayMs !== null) {
+            await new Promise((r) => setTimeout(r, retryDelayMs));
             continue;
           }
           break;
         }
+
+        if (signal?.aborted) return;
 
         if (hopGatewayToolCalls.length > 0 && startedExternalTools.size === 0 && hop < maxWebHops && finalMessage) {
           ensureStreamStarted();
@@ -1810,7 +2075,7 @@ export class PiRuntime {
               role: "toolResult",
               toolCallId: tc.id,
               toolName: tc.name,
-              content: [{ type: "text", text: resultText }],
+              content: [{ type: "text", text: resultText || "(empty)" }],
               isError: isToolError,
               timestamp: Date.now(),
             });
@@ -1819,6 +2084,8 @@ export class PiRuntime {
         }
         break;
       }
+
+      if (signal?.aborted) return;
 
       if (stream) {
         ensureStreamStarted();
@@ -1829,11 +2096,12 @@ export class PiRuntime {
         res.writeHead(200, {
           "content-type": "application/json; charset=utf-8",
           "content-length": Buffer.byteLength(payload),
+          "x-reasoning-included": "true",
         });
         res.end(payload);
       }
     } finally {
-      if (ttftWatchdog) clearTimeout(ttftWatchdog);
+      clearPostStartTimer();
       if (keepaliveTimer) clearInterval(keepaliveTimer);
     }
   }

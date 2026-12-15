@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createGatewayServer, buildCodexCatalogModelInfo } from "./server.mjs";
-import { buildAnthropicRequest, buildGeminiRequest, buildOpenAIChatRequest } from "./translator.mjs";
+import { classifyUpstreamError } from "./error-classifier.mjs";
+import { buildAnthropicRequest, buildGeminiRequest, buildOpenAIChatRequest, sanitizeNormalizedTranscript } from "./translator.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ASSETS_GATEWAY_DIR = resolve(__dirname, "../../app/src/main/assets/gateway");
@@ -27,7 +28,15 @@ function startMockUpstream(handler) {
 
 async function runTests() {
   // 0. Guard against stale Android asset copies
-  for (const file of ["server.mjs", "translator.mjs", "pi-runtime.mjs", "pi-ai.bundle.mjs", "package.json"]) {
+  for (const file of [
+    "server.mjs",
+    "translator.mjs",
+    "pi-runtime.mjs",
+    "error-classifier.mjs",
+    "catalog-builder.mjs",
+    "pi-ai.bundle.mjs",
+    "package.json",
+  ]) {
     const src = readFileSync(join(__dirname, file));
     const dst = readFileSync(join(ASSETS_GATEWAY_DIR, file));
     assert.ok(src.equals(dst), `Asset out of sync: app/src/main/assets/gateway/${file}`);
@@ -410,32 +419,253 @@ async function runTests() {
     const logoutRes = await fetch(`${piBase}/_gw/auth/deepseek`, { method: "DELETE", headers: piHeaders });
     assert.equal(logoutRes.status, 200);
 
-    
-  // Verify full Codex ModelInfo catalog unlock for third-party Channel B models
-  const codexInfo = buildCodexCatalogModelInfo({
-    id: "deepseek-reasoner",
-    name: "DeepSeek Reasoner",
-    provider: "deepseek",
-    reasoning: true,
-    input: ["text", "image"],
-    contextWindow: 128000,
-  }, 1);
-  assert.equal(codexInfo.slug, "deepseek-reasoner");
-  assert.equal(codexInfo.shell_type, "unified_exec");
-  assert.equal(codexInfo.apply_patch_tool_type, "freeform");
-  assert.equal(codexInfo.web_search_tool_type, "text");
-  assert.equal(codexInfo.multi_agent_version, "v2");
-  assert.equal(codexInfo.tool_mode, null);
-  assert.equal(codexInfo.include_skills_usage_instructions, true);
-  assert.equal(codexInfo.include_plugin_usage_instructions, true);
-  assert.equal(codexInfo.include_apps_usage_instructions, true);
-  assert.equal(codexInfo.support_verbosity, true);
-  assert.equal(codexInfo.context_window, 128000);
-  assert.deepEqual(codexInfo.input_modalities, ["text", "image"]);
-  assert.equal(codexInfo.supported_reasoning_levels.length, 6);
+    // 5. Verify error classifier exact zero-retry mapping (402 billing, 502-wrapped 11128, context, 404, policy)
+    const c402 = classifyUpstreamError('402: {"error":{"message":"Insufficient Balance"}}', { status: 402 });
+    assert.equal(c402.retryable, false);
+    assert.equal(c402.httpStatus, 403);
+    assert.equal(c402.codexCode, "inference_hook_denied");
+    assert.ok(c402.message.includes("Insufficient Balance"));
 
-  console.log(
-      `gateway/pi-ai-responses-gateway: OK (Pi-AI v1.10.0: ${catalog.providers.length} providers, ${catalog.models.length} models, real streamSimple + OAuth + probe + catalog + assets synced)`,
+    const c502Auth = classifyUpstreamError(
+      '502: {"message":"{\\"code\\":11128,\\"msg\\":\\"Illegal API invocation from region US\\"}"}',
+      { status: 502 },
+    );
+    assert.equal(c502Auth.retryable, false);
+    assert.equal(c502Auth.httpStatus, 403);
+    assert.equal(c502Auth.codexCode, "inference_hook_denied");
+    assert.ok(c502Auth.message.includes("Illegal API invocation"));
+
+    const cCtx = classifyUpstreamError("This model's maximum context length is 128000 tokens", { status: 400 });
+    assert.equal(cCtx.retryable, false);
+    assert.equal(cCtx.httpStatus, 400);
+    assert.equal(cCtx.codexCode, "context_length_exceeded");
+
+    const c404 = classifyUpstreamError("model 'foo-bar' not found", { status: 404 });
+    assert.equal(c404.retryable, false);
+    assert.equal(c404.httpStatus, 404);
+    assert.equal(c404.codexCode, "model_not_found");
+
+    const cPolicy = classifyUpstreamError("Request blocked by content policy violation", { status: 400 });
+    assert.equal(cPolicy.retryable, false);
+    assert.equal(cPolicy.httpStatus, 400);
+    assert.equal(cPolicy.codexCode, "content_policy_violation");
+
+    // 6. Real Pi-AI end-to-end ZERO-RETRY verification on 402 Insufficient Balance & 502-wrapped 11128
+    let errorMode = "402";
+    let errorUpstreamHits = 0;
+    let capturedToolPayload = null;
+    const mockErrorAndTools = await startMockUpstream((req, res, body) => {
+      if (req.url === "/v1/chat/completions") {
+        if (errorMode === "402") {
+          errorUpstreamHits++;
+          res.writeHead(402, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: { message: "Insufficient Balance: please top up" } }));
+          return;
+        }
+        if (errorMode === "502_11128") {
+          errorUpstreamHits++;
+          res.writeHead(502, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              message: JSON.stringify({ code: 11128, msg: "Illegal API invocation from unsupported region" }),
+            }),
+          );
+          return;
+        }
+        if (errorMode === "tools_ok") {
+          capturedToolPayload = body;
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.write(
+            `data: ${JSON.stringify({
+              id: "chatcmpl-t",
+              object: "chat.completion.chunk",
+              created: 1,
+              model: "deepseek-reasoner",
+              choices: [{ index: 0, delta: { content: "Tools transcript valid!" }, finish_reason: "stop" }],
+            })}\n\n`,
+          );
+          res.write("data: [DONE]\n\n");
+          res.end();
+          return;
+        }
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    try {
+      await fetch(`${piBase}/_gw/auth/api-key`, {
+        method: "POST",
+        headers: piHeaders,
+        body: JSON.stringify({ providerId: "deepseek", apiKey: "sk-deepseek-test" }),
+      });
+      await fetch(`${piBase}/_gw/models-config/provider/deepseek`, {
+        method: "PUT",
+        headers: piHeaders,
+        body: JSON.stringify({
+          entry: {
+            baseUrl: `${mockErrorAndTools.url}/v1`,
+            api: "openai-completions",
+            models: [{ id: "deepseek-reasoner", name: "DeepSeek Reasoner", reasoning: true }],
+          },
+        }),
+      });
+
+      // 402 Insufficient Balance must hit upstream EXACTLY ONCE (0 retries!) and return 403 inference_hook_denied
+      errorMode = "402";
+      errorUpstreamHits = 0;
+      const r402 = await fetch(`${piBase}/p/deepseek/v1/responses`, {
+        method: "POST",
+        headers: piHeaders,
+        body: JSON.stringify({ model: "deepseek-reasoner", stream: true, input: "hi" }),
+      });
+      assert.equal(r402.status, 403, "402 billing maps to zero-retry HTTP 403");
+      assert.equal(errorUpstreamHits, 1, "402 billing must NEVER retry upstream");
+      const j402 = await r402.json();
+      assert.equal(j402.error.code, "inference_hook_denied");
+      assert.ok(j402.error.message.includes("Insufficient Balance"));
+
+      // 502 wrapping {"code":11128,"msg":"Illegal API invocation..."} must hit upstream ONCE (0 retries!)
+      errorMode = "502_11128";
+      errorUpstreamHits = 0;
+      const r502 = await fetch(`${piBase}/p/deepseek/v1/responses`, {
+        method: "POST",
+        headers: piHeaders,
+        body: JSON.stringify({ model: "deepseek-reasoner", stream: true, input: "hi" }),
+      });
+      assert.equal(r502.status, 403, "502-wrapped 11128 auth denial maps to zero-retry HTTP 403");
+      assert.equal(errorUpstreamHits, 1, "502-wrapped 11128 auth denial must NEVER retry upstream");
+      const j502 = await r502.json();
+      assert.equal(j502.error.code, "inference_hook_denied");
+      assert.ok(j502.error.message.includes("Illegal API invocation"));
+
+      // 7. Stress-test tool transcript sanitization (orphaned tool output + interleaved user + parallel tools + image + missing tool result)
+      const messyToolReq = {
+        model: "deepseek-reasoner",
+        stream: true,
+        instructions: "You are Codex.",
+        input: [
+          { type: "function_call_output", call_id: "orphan_call_0", output: "stale compacted output" },
+          { role: "user", content: [{ type: "input_text", text: "Fix build" }] },
+          { type: "function_call", call_id: "c1", name: "read_file", arguments: "{\"path\":\"a.kt\"}" },
+          { type: "custom_tool_call", call_id: "c2", name: "apply_patch", input: "*** Begin Patch\n*** End Patch" },
+          { type: "function_call", call_id: "c3", name: "read_file", arguments: "{\"path\":\"b.kt\"}" },
+          // Interleaved user note BEFORE tool outputs arrive (breaks strict OpenAI APIs without sanitizer!)
+          { role: "user", content: [{ type: "input_text", text: "Also check tests" }] },
+          {
+            type: "function_call_output",
+            call_id: "c1",
+            output: [
+              { type: "input_text", text: "file a contents" },
+              { type: "input_image", image_url: "data:image/png;base64,AAAA" },
+            ],
+          },
+          { type: "custom_tool_call_output", call_id: "c2", output: "patched ok" },
+          // Note: c3 has NO tool output at all -> sanitizer must synthesize one!
+        ],
+        tools: [
+          {
+            type: "function",
+            name: "read_file",
+            description: "Read file",
+            parameters: { type: "object", properties: { path: { type: "string" } } },
+          },
+          { type: "custom", name: "apply_patch", description: "Apply patch" },
+        ],
+      };
+
+      // Verify direct buildOpenAIChatRequest invariants
+      const directChat = buildOpenAIChatRequest(messyToolReq, { modelReasoning: true });
+      const assertStrictOpenAiToolOrdering = (msgs, label) => {
+        let pendingCalls = new Set();
+        for (const msg of msgs) {
+          if (msg.role === "assistant" && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+            assert.equal(pendingCalls.size, 0, `${label}: new assistant tool_calls before previous calls resolved`);
+            pendingCalls = new Set(msg.tool_calls.map((tc) => tc.id));
+            assert.ok("reasoning_content" in msg, `${label}: thinking model assistant tool_calls must include reasoning_content`);
+          } else if (msg.role === "tool") {
+            assert.ok(pendingCalls.has(msg.tool_call_id), `${label}: role='tool' (${msg.tool_call_id}) without preceding matching tool_calls`);
+            pendingCalls.delete(msg.tool_call_id);
+          } else {
+            assert.equal(pendingCalls.size, 0, `${label}: ${msg.role} message interleaved while tool_calls still pending: ${[...pendingCalls]}`);
+          }
+        }
+        assert.equal(pendingCalls.size, 0, `${label}: unmatched tool_calls at end of messages`);
+      };
+      assertStrictOpenAiToolOrdering(directChat.messages, "buildOpenAIChatRequest");
+
+      // Verify real Pi-AI `streamSimple` sends strictly valid tool ordering to upstream!
+      errorMode = "tools_ok";
+      capturedToolPayload = null;
+      const rTools = await fetch(`${piBase}/p/deepseek/v1/responses`, {
+        method: "POST",
+        headers: piHeaders,
+        body: JSON.stringify(messyToolReq),
+      });
+      assert.equal(rTools.status, 200);
+      const toolsSse = await rTools.text();
+      assert.ok(toolsSse.includes("Tools transcript valid!"));
+      assert.ok(capturedToolPayload && Array.isArray(capturedToolPayload.messages));
+      assertStrictOpenAiToolOrdering(capturedToolPayload.messages, "Pi-AI streamSimple");
+
+      // Verify GET /p/deepseek/v1/models returns valid upstream Codex ModelsResponse
+      const modelsResp = await (await fetch(`${piBase}/p/deepseek/v1/models`, { headers: piHeaders })).json();
+      assert.equal(modelsResp.object, "list");
+      assert.ok(Array.isArray(modelsResp.models) && modelsResp.models.length > 0);
+      const dsModel = modelsResp.models.find((m) => m.slug === "deepseek-reasoner");
+      assert.ok(dsModel, "deepseek-reasoner present in /p/deepseek/v1/models");
+      assert.ok(typeof dsModel.base_instructions === "string" && dsModel.base_instructions.length > 20);
+      assert.ok(typeof dsModel.model_messages?.instructions_template === "string");
+    } finally {
+      await mockErrorAndTools.close();
+    }
+
+    // Verify full Codex ModelInfo catalog unlock for third-party Channel B models
+    const codexInfo = buildCodexCatalogModelInfo(
+      {
+        id: "deepseek-reasoner",
+        name: "DeepSeek Reasoner",
+        provider: "deepseek",
+        reasoning: true,
+        input: ["text", "image"],
+        contextWindow: 128000,
+      },
+      1,
+    );
+    assert.equal(codexInfo.slug, "deepseek-reasoner");
+    assert.ok(typeof codexInfo.base_instructions === "string" && codexInfo.base_instructions.length > 20);
+    assert.ok(typeof codexInfo.model_messages?.instructions_template === "string");
+    assert.equal(codexInfo.shell_type, "unified_exec");
+    assert.equal(codexInfo.apply_patch_tool_type, "freeform");
+    assert.equal(codexInfo.web_search_tool_type, "text_and_image");
+    assert.equal(codexInfo.multi_agent_version, "v2");
+    assert.equal(codexInfo.multi_agent_reasoning_effort, "high");
+    assert.equal(codexInfo.tool_mode, null);
+    assert.equal(codexInfo.supports_parallel_tool_calls, true);
+    assert.equal(codexInfo.supports_reasoning_summaries, true);
+    assert.equal(codexInfo.supports_reasoning_effort_updates, true);
+    assert.equal(codexInfo.include_skills_usage_instructions, true);
+    assert.equal(codexInfo.include_plugin_usage_instructions, true);
+    assert.equal(codexInfo.include_apps_usage_instructions, true);
+    assert.equal(codexInfo.support_verbosity, true);
+    assert.equal(codexInfo.context_window, 128000);
+    assert.deepEqual(codexInfo.input_modalities, ["text", "image"]);
+    assert.equal(codexInfo.supported_reasoning_levels.length, 6);
+    assert.ok(codexInfo.experimental_supported_tools.includes("clock"));
+    assert.ok(codexInfo.experimental_supported_tools.includes("send_message_to_user_async"));
+
+    const textOnlyInfo = buildCodexCatalogModelInfo(
+      { id: "deepseek-chat", name: "DeepSeek Chat", provider: "deepseek", reasoning: false, input: ["text"] },
+      2,
+    );
+    assert.equal(textOnlyInfo.web_search_tool_type, "text");
+    assert.equal(textOnlyInfo.supports_image_detail_original, false);
+
+    // Quick direct sanity check for sanitizeNormalizedTranscript export
+    assert.equal(typeof sanitizeNormalizedTranscript, "function");
+
+    console.log(
+      `gateway/pi-ai-responses-gateway: OK (Pi-AI v1.10.0: ${catalog.providers.length} providers, ${catalog.models.length} models, zero-retry 402/502-auth + strict tool-ordering + unlocked Codex catalog + assets synced)`,
     );
   } finally {
     await gw.stop();

@@ -71,6 +71,7 @@ class CodexChatController {
         val collaborationModes: List<CollaborationModeMask> = emptyList(),
         val selectedCollaborationMode: String? = null,
         val permissionProfiles: List<PermissionProfileSummary> = emptyList(),
+        val selectedPermissionProfile: String? = null,
         val providerCapabilities: ModelProviderCapabilities? = null,
         val threadMemorySummary: String? = null,
         val threadMemoryEnabled: Boolean = true,
@@ -325,10 +326,8 @@ class CodexChatController {
     private fun isRemoteHost(): Boolean =
         (CodexAppServerHost.shared.status.value as? CodexAppServerHost.HostStatus.Connected)?.isRemote == true
 
-    private fun effectiveEffortForProvider(cfg: ChatUiState, providerId: String?): ReasoningEffort {
-        val isChannelB = providerId?.startsWith("cb_", ignoreCase = true) == true
-        return if (isChannelB && cfg.persistentMode) cfg.effort else cfg.effectiveEffort
-    }
+    private fun effectiveEffortForProvider(cfg: ChatUiState, @Suppress("UNUSED_PARAMETER") providerId: String?): ReasoningEffort =
+        cfg.effectiveEffort
 
     private suspend fun ensureChannelBGatewayForProvider(
         context: Context?,
@@ -557,16 +556,25 @@ class CodexChatController {
                 val activeModel = session.value.activeModel
                 val activeProvider = session.value.activeModelProvider
                 val turnEffort = effectiveEffortForProvider(cfg, activeProvider)
-                val collabMode = if (cfg.planMode && !activeModel.isNullOrBlank()) {
-                    CollaborationMode(
+                val selectedMask = cfg.selectedCollaborationMode?.let { sel ->
+                    cfg.collaborationModes.firstOrNull { it.name.equals(sel, ignoreCase = true) || it.mode.equals(sel, ignoreCase = true) }
+                }
+                val collabMode = when {
+                    cfg.planMode && !activeModel.isNullOrBlank() -> CollaborationMode(
                         mode = CollaborationModeKind.Plan,
                         settings = CollaborationModeSettings(
-                            model = activeModel,
-                            reasoningEffort = turnEffort,
+                            model = selectedMask?.model?.takeIf { it.isNotBlank() } ?: activeModel,
+                            reasoningEffort = selectedMask?.reasoningEffort ?: turnEffort,
                         ),
                     )
-                } else {
-                    null
+                    selectedMask != null && !activeModel.isNullOrBlank() -> CollaborationMode(
+                        mode = if (selectedMask.mode.equals("plan", ignoreCase = true)) CollaborationModeKind.Plan else CollaborationModeKind.Default,
+                        settings = CollaborationModeSettings(
+                            model = selectedMask.model?.takeIf { it.isNotBlank() } ?: activeModel,
+                            reasoningEffort = selectedMask.reasoningEffort ?: turnEffort,
+                        ),
+                    )
+                    else -> null
                 }
                 runCatching {
                     client.turns.start(
@@ -577,6 +585,7 @@ class CodexChatController {
                             approvalPolicy = cfg.approvalPolicy,
                             approvalsReviewer = cfg.approvalsReviewer,
                             sandboxPolicy = if (remote) null else SandboxPolicy.ExternalSandbox(NetworkAccess.Enabled),
+                            permissions = cfg.selectedPermissionProfile,
                             model = activeModel,
                             effort = turnEffort,
                             serviceTier = cfg.serviceTier,

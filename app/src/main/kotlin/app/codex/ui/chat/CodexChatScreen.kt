@@ -113,6 +113,7 @@ import com.composables.icons.lucide.Paperclip
 import com.composables.icons.lucide.Trash2
 import com.composables.icons.lucide.Menu
 import com.composables.icons.lucide.MessageSquareDashed
+import com.composables.icons.lucide.MessageSquarePlus
 import com.composables.icons.lucide.Search
 import com.composables.icons.lucide.ShieldAlert
 import com.composables.icons.lucide.Terminal
@@ -726,27 +727,32 @@ fun CodexDeck1Canvas(
                     }
                 }
 
-                // Clean Codex Desktop Thread / Workspace Trigger (zero Dual-OS clutter)
+                // Clean Codex Desktop Thread / Workspace Trigger (never shows raw UUID IDs)
+                val humanTitle = remember(session.activeThreadName, session.activeThreadId, session.items) {
+                    resolveHumanThreadTitle(
+                        rawName = session.activeThreadName,
+                        threadId = session.activeThreadId,
+                        items = session.items,
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .weight(1f)
                         .clip(codexSquircle(CodexRadii.Pill))
                         .clickable { showExecutionSheet = true }
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     CodexMorphStatusOrb(
                         status = orbStatus,
                         capabilities = capabilities,
-                        size = 10.dp,
+                        size = 9.dp,
                     )
                     Spacer(Modifier.width(8.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = session.activeThreadName?.takeIf { it.isNotBlank() }
-                                ?: session.activeCwd?.substringAfterLast('/')?.ifBlank { "Codex" }
-                                ?: "Codex",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            text = humanTitle,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 13.sp),
                             color = p.ink,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -766,7 +772,7 @@ fun CodexDeck1Canvas(
                                     tr("远程主机", "Remote")
                                 } else {
                                     val folder = session.activeCwd?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-                                    val model = session.activeModel?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                                    val model = session.activeModel?.takeIf { it.isNotBlank() }?.let(::formatShortModelName)
                                     listOfNotNull(folder, model).joinToString(" · ").ifBlank { tr("就绪", "Ready") }
                                 }
                             }
@@ -786,17 +792,28 @@ fun CodexDeck1Canvas(
                     }
                 }
 
-                // Side Chat button (ephemeral Codex side thread)
-                IconButton(onClick = { showSideChatSheet = true }, modifier = Modifier.size(32.dp)) {
-                    Icon(Lucide.MessageSquareDashed, null, tint = p.inkSecondary, modifier = Modifier.size(15.5.dp))
+                // 1:1 Codex Desktop New Thread button right in top bar
+                IconButton(
+                    onClick = {
+                        haptics.sliderTick(1)
+                        controller.startNewThread(ctx)
+                    },
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(
+                        Lucide.MessageSquarePlus,
+                        tr("新建对话", "New Chat"),
+                        tint = p.inkSecondary,
+                        modifier = Modifier.size(16.dp),
+                    )
                 }
 
-                // Command Palette (⌘K) button
+                // Command Palette (⌘K) button (consolidates Search, Side Chat, Agents, Quick Actions)
                 IconButton(onClick = onOpenCommandPalette, modifier = Modifier.size(32.dp)) {
-                    Icon(Lucide.Search, null, tint = p.inkSecondary, modifier = Modifier.size(15.5.dp))
+                    Icon(Lucide.Search, tr("命令面板", "Command Palette"), tint = p.inkSecondary, modifier = Modifier.size(15.5.dp))
                 }
 
-                // Unified Diff (+N -M) OR Deck 2 Workbench toggle (zero redundant dual icons!)
+                // Unified Diff (+N -M) OR Deck 2 Workbench toggle
                 if (session.diffStats.hasChanges) {
                     Spacer(Modifier.width(2.dp))
                     Row(
@@ -814,7 +831,7 @@ fun CodexDeck1Canvas(
                     }
                 } else if (showWorkbenchButton) {
                     IconButton(onClick = onOpenDiffWorkbench, modifier = Modifier.size(32.dp)) {
-                        Icon(Lucide.Layers, null, tint = p.accent, modifier = Modifier.size(16.5.dp))
+                        Icon(Lucide.Layers, tr("工作台", "Workbench"), tint = p.accent, modifier = Modifier.size(16.5.dp))
                     }
                 }
             }
@@ -931,44 +948,79 @@ fun CodexDeck1Canvas(
                 }
             }
 
-            // Inline error / warning / retry / status banners
+            // Inline error / warning / retry / status banners (tap to expand/copy full details)
             if (hasBanner) {
                 val isErr = !bannerError.isNullOrBlank()
-                Row(
+                val rawBannerText = bannerError ?: bannerInfo.orEmpty()
+                var bannerExpanded by remember(rawBannerText) { mutableStateOf(false) }
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(codexSquircle(CodexRadii.Panel))
                         .background(if (isErr) p.dangerSoft else p.surfaceElevated.copy(alpha = 0.94f))
                         .border(0.5.dp, if (isErr) p.danger.copy(alpha = 0.45f) else p.border, codexSquircle(CodexRadii.Panel))
+                        .clickable { bannerExpanded = !bannerExpanded }
                         .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        text = bannerError ?: bannerInfo.orEmpty(),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (isErr) p.danger else p.ink,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Icon(
-                        imageVector = Lucide.X,
-                        contentDescription = null,
-                        tint = p.inkMuted,
-                        modifier = Modifier
-                            .size(15.dp)
-                            .clickable {
-                                controller.clearAlerts()
-                                CodexAppServerHost.shared.updateSession {
-                                    it.copy(
-                                        lastErrorMessage = null,
-                                        lastWarningMessage = null,
-                                        transientRetryMessage = null,
-                                        authRecoveryMessage = null,
-                                    )
-                                }
-                            },
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = rawBannerText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isErr) p.danger else p.ink,
+                            maxLines = if (bannerExpanded) 12 else 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            imageVector = Lucide.X,
+                            contentDescription = tr("关闭提示", "Dismiss"),
+                            tint = p.inkMuted,
+                            modifier = Modifier
+                                .size(15.dp)
+                                .clickable {
+                                    controller.clearAlerts()
+                                    CodexAppServerHost.shared.updateSession {
+                                        it.copy(
+                                            lastErrorMessage = null,
+                                            lastWarningMessage = null,
+                                            transientRetryMessage = null,
+                                            authRecoveryMessage = null,
+                                        )
+                                    }
+                                },
+                        )
+                    }
+                    if (bannerExpanded && rawBannerText.length > 72) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(codexSquircle(8.dp))
+                                    .background(p.surfaceWell)
+                                    .clickable {
+                                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("codex-notice", rawBannerText))
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Lucide.Copy, null, tint = p.inkSecondary, modifier = Modifier.size(11.dp))
+                                Text(
+                                    text = tr("复制完整信息", "Copy full details"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = p.inkSecondary,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1165,6 +1217,16 @@ fun CodexDeck1Canvas(
             onCompact = {
                 showExecutionSheet = false
                 controller.compactActiveThread()
+            },
+            onRenameThread = { newName ->
+                controller.renameActiveThread(newName)
+            },
+            onForkThread = {
+                showExecutionSheet = false
+                controller.forkActiveThread(ctx)
+            },
+            onSwitchWorkspaceCwd = { newCwd ->
+                controller.updateActiveThreadCwd(newCwd)
             },
             onOpenNewThreadInCwd = { newCwd ->
                 showExecutionSheet = false
@@ -1584,7 +1646,7 @@ private fun CodexEmptyThreadStage(
                 ) {
                     Icon(Lucide.Cpu, null, tint = p.inkSecondary, modifier = Modifier.size(12.5.dp))
                     Text(
-                        text = session.activeModel?.substringAfterLast('/')
+                        text = session.activeModel?.takeIf { it.isNotBlank() }?.let(::formatShortModelName)
                             ?: tr("选择模型", "Select Model"),
                         style = CodexTabularMonoStyle.copy(fontSize = 11.5.sp),
                         color = p.ink,

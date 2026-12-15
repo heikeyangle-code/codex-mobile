@@ -258,7 +258,28 @@ internal fun CodexRealtimeVoiceSheet(
                 }
             }
 
-            // Start / Stop session bar
+            // Output modality toggle (Audio vs Text) + Start / Stop session bar
+            var outputModality by remember { mutableStateOf("audio") }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CodexChip(
+                    text = tr("语音+字幕", "Audio + Text"),
+                    selected = outputModality == "audio",
+                    onClick = { if (!isActive) outputModality = "audio" },
+                )
+                CodexChip(
+                    text = tr("纯字幕", "Text Only"),
+                    selected = outputModality == "text",
+                    onClick = { if (!isActive) outputModality = "text" },
+                )
+                Spacer(Modifier.weight(1f))
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -268,16 +289,34 @@ internal fun CodexRealtimeVoiceSheet(
                 if (!isActive) {
                     PrimaryAction(
                         text = if (busy) tr("正在连接…", "Connecting…") else tr("启动实时会话", "Start Realtime Session"),
-                        enabled = !busy && tid != null,
+                        enabled = !busy,
                         modifier = Modifier.weight(1f),
                         onClick = {
-                            val targetTid = tid ?: return@PrimaryAction
-                            val client = CodexAppServerHost.shared.client ?: return@PrimaryAction
                             busy = true
                             errorMsg = null
                             scope.launch {
                                 runCatching {
-                                    client.realtime.start(threadId = targetTid, outputModality = "text")
+                                    val client = CodexAppServerHost.shared.ensureConnected(context = ctx).getOrThrow()
+                                    val targetTid = session.activeThreadId ?: run {
+                                        val started = client.threads.start(
+                                            app.codex.protocol.ThreadStartParams(
+                                                model = session.activeModel,
+                                                modelProvider = session.activeModelProvider,
+                                                cwd = CodexChatController.shared.defaultGuestWorkspace(ctx),
+                                            ),
+                                        )
+                                        CodexAppServerHost.shared.updateSession { s ->
+                                            app.codex.protocol.CodexStateReducer.onThreadHydrated(
+                                                state = s,
+                                                thread = started.thread,
+                                                model = started.model,
+                                                modelProvider = started.modelProvider,
+                                                cwd = started.cwd,
+                                            )
+                                        }
+                                        started.thread.id
+                                    }
+                                    client.realtime.start(threadId = targetTid, outputModality = outputModality)
                                 }.onFailure { err ->
                                     errorMsg = err.message
                                 }

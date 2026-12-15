@@ -275,7 +275,7 @@ fun CodexDeck0Sidebar(
                             Box(Modifier.size(7.dp).clip(CircleShape).background(color))
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = act.thread.displayTitle,
+                                text = resolveHumanThreadTitle(act.thread.displayTitle, act.thread.id),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = p.ink,
                                 maxLines = 1,
@@ -898,7 +898,7 @@ private fun SidebarThreadRow(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = thread.displayTitle,
+                    text = resolveHumanThreadTitle(thread.displayTitle, thread.id),
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontSize = 13.sp,
                         fontWeight = if (selected || hasUnread) FontWeight.Medium else FontWeight.Normal,
@@ -1007,7 +1007,7 @@ private fun SidebarThreadRow(
                 )
             }
             CodexDesktopActionSheet(
-                title = thread.displayTitle,
+                title = resolveHumanThreadTitle(thread.displayTitle, thread.id),
                 subtitle = branch ?: thread.cwd.substringAfterLast('/').takeIf { it.isNotBlank() },
                 icon = Lucide.FolderGit2,
                 actions = actions,

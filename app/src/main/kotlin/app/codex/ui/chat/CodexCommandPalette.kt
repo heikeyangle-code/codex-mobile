@@ -366,7 +366,7 @@ fun CodexCommandPaletteOverlay(
                     items(filteredThreads, key = { "chat_${it.first.id}" }) { (t, snippet) ->
                         PaletteActionRow(
                             icon = if (t.isSubAgent) Lucide.Bot else Lucide.MessageSquare,
-                            title = if (t.isSubAgent) t.formattedAgentLabel else t.displayTitle,
+                            title = if (t.isSubAgent) t.formattedAgentLabel else resolveHumanThreadTitle(t.displayTitle, t.id),
                             subtitle = snippet.ifBlank { t.cwd.substringAfterLast('/').ifBlank { "workspace" } },
                             badge = if (t.isActive) tr("运行中", "Live") else t.gitInfo?.branch?.take(14).orEmpty(),
                             tintAccent = t.isActive,

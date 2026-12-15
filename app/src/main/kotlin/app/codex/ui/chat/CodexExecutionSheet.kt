@@ -100,6 +100,9 @@ internal fun CodexExecutionSheet(
     onConnectRemote: (String, String) -> Unit,
     onStartReview: () -> Unit,
     onCompact: () -> Unit,
+    onRenameThread: (String) -> Unit = {},
+    onForkThread: () -> Unit = {},
+    onSwitchWorkspaceCwd: (String) -> Unit = {},
     onOpenNewThreadInCwd: (String) -> Unit,
     onOpenRuntimeSettings: () -> Unit = {},
     onDismiss: () -> Unit,
@@ -235,7 +238,11 @@ internal fun CodexExecutionSheet(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        text = session.activeThreadName?.takeIf { it.isNotBlank() } ?: tr("线程与工作区", "Thread & Workspace"),
+                        text = resolveHumanThreadTitle(
+                            rawName = session.activeThreadName,
+                            threadId = session.activeThreadId,
+                            items = session.items,
+                        ),
                         style = MaterialTheme.typography.titleMedium,
                         color = p.ink,
                         maxLines = 1,
@@ -277,6 +284,14 @@ internal fun CodexExecutionSheet(
                 when (tab) {
                     0 -> {
                         item(key = "thread_actions") {
+                            var renameDraft by remember(session.activeThreadName, session.activeThreadId) {
+                                mutableStateOf(
+                                    session.activeThreadName
+                                        ?.takeIf { !isRawUuidLike(it, session.activeThreadId) }
+                                        .orEmpty(),
+                                )
+                            }
+                            var cwdDraft by remember(cwd) { mutableStateOf(cwd) }
                             ModelsCard {
                                 Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Text(tr("线程操作", "Thread Actions"), style = MaterialTheme.typography.labelMedium, color = p.inkSecondary)
@@ -291,6 +306,52 @@ internal fun CodexExecutionSheet(
                                             modifier = Modifier.weight(1f),
                                             onClick = onCompact,
                                         )
+                                        SecondaryAction(
+                                            text = tr("分叉对话", "Fork"),
+                                            modifier = Modifier.weight(1f),
+                                            onClick = onForkThread,
+                                        )
+                                    }
+                                    if (session.activeThreadId != null) {
+                                        ModelsDivider()
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            CodexInsetField(
+                                                value = renameDraft,
+                                                onValueChange = { renameDraft = it },
+                                                placeholder = tr("重命名当前对话…", "Rename active thread…"),
+                                                monospace = false,
+                                                clearable = true,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            FormActionChip(
+                                                label = tr("重命名", "Rename"),
+                                                accent = true,
+                                                enabled = renameDraft.isNotBlank(),
+                                                onClick = { onRenameThread(renameDraft.trim()) },
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            CodexInsetField(
+                                                value = cwdDraft,
+                                                onValueChange = { cwdDraft = it },
+                                                placeholder = tr("工作目录路径…", "Workspace directory…"),
+                                                clearable = true,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            FormActionChip(
+                                                label = tr("切换目录", "Set CWD"),
+                                                enabled = cwdDraft.isNotBlank() && cwdDraft.trim() != cwd,
+                                                onClick = { onSwitchWorkspaceCwd(cwdDraft.trim()) },
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -463,32 +524,34 @@ internal fun CodexExecutionSheet(
                                             icon = Lucide.Plus,
                                             accent = true,
                                             enabled = newBranchName.isNotBlank() && !gitBusy,
-                                            onClick = {
-                                                val br = newBranchName.trim()
-                                                newBranchName = ""
-                                                scope.launch {
-                                                    val (code, out) = runGit("git checkout -b '$br'")
-                                                    gitNotice = if (code == 0) tr("已切至新分支 $br", "Checked out new branch $br") else out
-                                                    refreshGit()
-                                                }
-                                            },
-                                        )
-                                    }
-                                    if (branches.isNotEmpty()) {
-                                        ModelsDivider()
-                                        branches.forEachIndexed { idx, br ->
-                                            if (idx > 0) ModelsDivider()
-                                            val isCur = br == currentBranch
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clickable(enabled = !isCur && !gitBusy) {
-                                                        scope.launch {
-                                                            val (code, out) = runGit("git checkout '$br'")
-                                                            gitNotice = if (code == 0) tr("已切换至分支 $br", "Switched to $br") else out
-                                                            refreshGit()
-                                                        }
+                                                onClick = {
+                                                    val br = newBranchName.trim()
+                                                    newBranchName = ""
+                                                    scope.launch {
+                                                        val quoted = shellSingleQuote(br)
+                                                        val (code, out) = runGit("git checkout -b $quoted")
+                                                        gitNotice = if (code == 0) tr("已切至新分支 $br", "Checked out new branch $br") else out
+                                                        refreshGit()
                                                     }
+                                                },
+                                            )
+                                        }
+                                        if (branches.isNotEmpty()) {
+                                            ModelsDivider()
+                                            branches.forEachIndexed { idx, br ->
+                                                if (idx > 0) ModelsDivider()
+                                                val isCur = br == currentBranch
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable(enabled = !isCur && !gitBusy) {
+                                                            scope.launch {
+                                                                val quoted = shellSingleQuote(br)
+                                                                val (code, out) = runGit("git checkout $quoted")
+                                                                gitNotice = if (code == 0) tr("已切换至分支 $br", "Switched to $br") else out
+                                                                refreshGit()
+                                                            }
+                                                        }
                                                     .padding(vertical = 8.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -648,3 +711,7 @@ internal fun CodexExecutionSheet(
         }
     }
 }
+
+private fun shellSingleQuote(value: String): String =
+    "'" + value.replace("'", "'\"'\"'") + "'"
+

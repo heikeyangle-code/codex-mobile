@@ -122,7 +122,8 @@ internal fun CodexModelConsoleSheet(
         modelsUi.nativeModels.firstOrNull { it.model == activeModelId }
     }
     val activeModelDisplayName = activeModelMeta?.displayName?.takeIf { it.isNotBlank() }
-        ?: activeModelId.ifBlank { tr("默认模型", "Default Model") }
+        ?: activeModelId.takeIf { it.isNotBlank() }?.let(::formatShortModelName)
+        ?: tr("默认模型", "Default Model")
 
     // Drive effort stops dynamically from ModelInfo.supportedReasoningEfforts when present
     val effortStops = remember(activeModelMeta) {
@@ -355,6 +356,34 @@ internal fun CodexModelConsoleSheet(
                                                 onClick = {
                                                     CodexChatController.shared.selectCollaborationMode(cm.name)
                                                 },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (chatUi.permissionProfiles.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Text(
+                                        text = tr("权限配置档", "Permission Profile"),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = p.inkMuted,
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        CodexChip(
+                                            text = tr("默认", "Default"),
+                                            selected = chatUi.selectedPermissionProfile.isNullOrBlank(),
+                                            onClick = { CodexChatController.shared.setPermissionProfile(null) },
+                                        )
+                                        chatUi.permissionProfiles.forEach { prof ->
+                                            val isSel = chatUi.selectedPermissionProfile == prof.id
+                                            CodexChip(
+                                                text = prof.id,
+                                                selected = isSel,
+                                                onClick = { CodexChatController.shared.setPermissionProfile(prof.id) },
                                             )
                                         }
                                     }

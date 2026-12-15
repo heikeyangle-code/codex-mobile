@@ -34,9 +34,12 @@ import kotlinx.serialization.json.jsonObject
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
+import java.net.HttpURLConnection
 import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URL
 import java.security.SecureRandom
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -64,6 +67,8 @@ object ChannelBRepository {
     const val MANAGED_PREFIX = "cb_"
     private val GATEWAY_ASSETS = listOf(
         "package.json",
+        "error-classifier.mjs",
+        "catalog-builder.mjs",
         "translator.mjs",
         "pi-runtime.mjs",
         "pi-ai.bundle.mjs",
@@ -106,6 +111,8 @@ object ChannelBRepository {
 
     private var gatewayProcess: Process? = null
     private var gatewayPid: Int = -1
+    private var lastGatewayPort: Int? = null
+    private var lastGatewayToken: String? = null
     private var activeGatewayProxySignature: String? = null
     private var gatewayDrainJob: Job? = null
     private val gatewayLogs = CopyOnWriteArrayList<String>()
@@ -575,12 +582,17 @@ object ChannelBRepository {
         val proxySig = proxyEnv["HTTP_PROXY"].orEmpty()
 
         val current = _gatewayState.value
-        if (current.running && current.port != null && gatewayProcess?.isAlive == true && activeGatewayProxySignature == proxySig) {
-            return current
+        val currentPort = current.port
+        if (current.running && currentPort != null && gatewayProcess?.isAlive == true && activeGatewayProxySignature == proxySig) {
+            val healthy = withContext(Dispatchers.IO) { isGatewayHealthy(currentPort) }
+            if (healthy) return current
+            Log.w(TAG, "Channel B gateway on 127.0.0.1:$currentPort failed /healthz; restarting")
         }
         if (gatewayProcess?.isAlive == true && activeGatewayProxySignature != proxySig) {
             Log.i(TAG, "System proxy changed ($activeGatewayProxySignature -> $proxySig); restarting Channel B gateway")
         }
+        val prevPort = current.port ?: lastGatewayPort
+        val prevToken = current.token ?: lastGatewayToken
         stopGatewayLocked()
         val prefs = RuntimePreferences.get(app)
         val system = systemOverride ?: prefs.selectedSystem
@@ -613,8 +625,9 @@ object ChannelBRepository {
         var lastErr = "Channel B Pi-AI loopback gateway failed to start"
 
         for (candidateEngine in enginesToTry) {
-            val port = ServerSocket(0, 1, InetSocketAddress("127.0.0.1", 0).address).use { it.localPort }
-            val token = ByteArray(24).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+            val port = withContext(Dispatchers.IO) { allocateLoopbackPort(prevPort) }
+            val token = prevToken?.takeIf { it.isNotBlank() }
+                ?: ByteArray(24).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
             val guestDataDir = "${layout.guestCodexHome}/$DIR_NAME"
             val guestConfigPath = "$guestDataDir/$MODELS_FILE"
             val guestServerJs = "${layout.guestGatewayDir}/server.mjs"
@@ -624,6 +637,8 @@ object ChannelBRepository {
                 put("CODEX_GATEWAY_DATA_DIR", guestDataDir)
                 put("CODEX_GATEWAY_CONFIG", guestConfigPath)
                 put("HOME", layout.guestHome)
+                put("NO_PROXY", "127.0.0.1,localhost,::1")
+                put("no_proxy", "127.0.0.1,localhost,::1")
                 put("NODE_USE_ENV_PROXY", if (proxyEnv.isNotEmpty()) "1" else "0")
                 putAll(proxyEnv)
             }
@@ -680,16 +695,21 @@ object ChannelBRepository {
             var ready = false
             while (System.currentTimeMillis() < deadline) {
                 if (!proc.isAlive) break
-                ready = runCatching {
-                    Socket().use { s -> s.connect(InetSocketAddress("127.0.0.1", port), 200) }
-                    true
-                }.getOrDefault(false)
+                ready = withContext(Dispatchers.IO) { isGatewayHealthy(port) }
                 if (ready) break
-                delay(100)
+                delay(120)
             }
 
             if (ready) {
+                val endpointChanged = prevPort != port || prevToken != token
+                lastGatewayPort = port
+                lastGatewayToken = token
                 activeGatewayProxySignature = proxySig
+                if (endpointChanged) {
+                    withContext(Dispatchers.IO) {
+                        refreshAllManagedTablesInConfig(layout.hostCodexHome, port, token)
+                    }
+                }
                 val state = GatewayState(running = true, port = port, token = token, error = null)
                 _gatewayState.value = state
                 return state
@@ -703,6 +723,66 @@ object ChannelBRepository {
 
         _gatewayState.value = GatewayState(running = false, error = lastErr)
         error(lastErr)
+    }
+
+    private fun allocateLoopbackPort(preferredPort: Int?): Int {
+        if (preferredPort != null && preferredPort in 1024..65535) {
+            val reused = runCatching {
+                ServerSocket().use { s ->
+                    s.reuseAddress = true
+                    s.bind(InetSocketAddress("127.0.0.1", preferredPort), 1)
+                    s.localPort
+                }
+            }.getOrNull()
+            if (reused != null) return reused
+        }
+        return ServerSocket(0, 1, InetSocketAddress("127.0.0.1", 0).address).use { it.localPort }
+    }
+
+    private fun isGatewayHealthy(port: Int, timeoutMs: Int = 450): Boolean {
+        return runCatching {
+            val conn = (URL("http://127.0.0.1:$port/healthz").openConnection(Proxy.NO_PROXY) as HttpURLConnection)
+            try {
+                conn.requestMethod = "GET"
+                conn.connectTimeout = timeoutMs
+                conn.readTimeout = timeoutMs
+                conn.instanceFollowRedirects = false
+                conn.responseCode == 200
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun refreshAllManagedTablesInConfig(codexHome: File, port: Int, token: String) {
+        val configFile = File(codexHome, CodexConfigBootstrapper.CONFIG_FILE_NAME)
+        if (!configFile.isFile) return
+        val existing = runCatching { configFile.readText() }.getOrNull() ?: return
+        val tableRe = Regex("""^\[model_providers\.(cb_[A-Za-z0-9_]+)\]\s*$""", RegexOption.MULTILINE)
+        val matches = tableRe.findAll(existing).map { it.groupValues[1] }.distinct().toList()
+        if (matches.isEmpty()) return
+        var updated = existing
+        val baseUrlRe = Regex("""http://127\.0\.0\.1:\d+(/p/[^"\s]+)""")
+        for (codexId in matches) {
+            val sectionHeader = "[model_providers.$codexId]"
+            val start = updated.indexOf(sectionHeader)
+            if (start < 0) continue
+            val nextHeader = updated.indexOf("\n[", start + sectionHeader.length)
+            val end = if (nextHeader >= 0) nextHeader else updated.length
+            var section = updated.substring(start, end)
+            section = baseUrlRe.replace(section) { m -> "http://127.0.0.1:$port${m.groupValues[1]}" }
+            if (token.isNotBlank()) {
+                val escapedToken = CodexConfigBootstrapper.escapeTomlString(token)
+                section = section.replace(
+                    Regex("""^experimental_bearer_token\s*=\s*".*"$""", RegexOption.MULTILINE),
+                    "experimental_bearer_token = \"$escapedToken\"",
+                )
+            }
+            updated = updated.substring(0, start) + section + updated.substring(end)
+        }
+        if (updated != existing) {
+            runCatching { configFile.writeText(updated) }
+        }
     }
 
     private fun stopGatewayLocked() {
@@ -729,6 +809,12 @@ object ChannelBRepository {
         put("wire_api", JsonPrimitive("responses"))
         put("supports_websockets", JsonPrimitive(false))
         put("requires_openai_auth", JsonPrimitive(false))
+        put("request_max_retries", JsonPrimitive(1))
+        put("stream_max_retries", JsonPrimitive(1))
+        put("stream_idle_timeout_ms", JsonPrimitive(300_000))
+        put("capabilities", buildJsonObject {
+            put("external_web_access", JsonPrimitive(true))
+        })
         if (token.isNotBlank()) {
             put("experimental_bearer_token", JsonPrimitive(token))
         }
@@ -752,6 +838,10 @@ object ChannelBRepository {
             "wire_api" to "\"responses\"",
             "supports_websockets" to "false",
             "requires_openai_auth" to "false",
+            "request_max_retries" to "1",
+            "stream_max_retries" to "1",
+            "stream_idle_timeout_ms" to "300000",
+            "capabilities" to "{ external_web_access = true }",
         )
         if (token.isNotBlank()) {
             entries += "experimental_bearer_token" to "\"${CodexConfigBootstrapper.escapeTomlString(token)}\""
@@ -838,13 +928,18 @@ object ChannelBRepository {
         )
     }
 
-    private fun isProxyReachable(host: String, port: Int, timeoutMs: Int = 250): Boolean {
-        return runCatching {
-            Socket().use { s ->
-                s.connect(InetSocketAddress(host, port), timeoutMs)
-            }
-            true
-        }.getOrDefault(false)
+    private fun isProxyReachable(host: String, port: Int, timeoutMs: Int = 350): Boolean {
+        repeat(2) { attempt ->
+            val ok = runCatching {
+                Socket().use { s ->
+                    s.connect(InetSocketAddress(host, port), timeoutMs)
+                }
+                true
+            }.getOrDefault(false)
+            if (ok) return true
+            if (attempt == 0) runCatching { Thread.sleep(80) }
+        }
+        return false
     }
 
     private fun runtimePaths(context: Context, systemOverride: GuestSystem? = null): RuntimePaths {
