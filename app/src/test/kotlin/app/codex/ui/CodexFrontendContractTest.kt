@@ -197,5 +197,55 @@ class CodexFrontendContractTest {
         assertEquals("Bearer xyz", parsedHeaders["Authorization"])
         assertEquals(listOf("read_file", "search"), app.codex.ui.settings.parseCsvList("read_file, search, read_file"))
     }
+
+    @Test
+    fun `turn start sandbox policy and permission profile are strictly mutually exclusive`() {
+        val (defaultSandbox, defaultPerms) = app.codex.ui.chat.resolveTurnSandboxAndPermissions(
+            isRemote = false,
+            selectedPermissionProfile = null,
+        )
+        assertNotNull(defaultSandbox)
+        assertNull(defaultPerms)
+
+        val (profileSandbox, profilePerms) = app.codex.ui.chat.resolveTurnSandboxAndPermissions(
+            isRemote = false,
+            selectedPermissionProfile = ":danger-full-access",
+        )
+        assertNull("sandboxPolicy must be null when permissions profile is set", profileSandbox)
+        assertNotNull("permissions profile payload must be populated", profilePerms)
+
+        val (remoteSandbox, remotePerms) = app.codex.ui.chat.resolveTurnSandboxAndPermissions(
+            isRemote = true,
+            selectedPermissionProfile = null,
+        )
+        assertNull(remoteSandbox)
+        assertNull(remotePerms)
+    }
+
+    @Test
+    fun `permission profile labels strip leading colons and activity groups never stay live when idle`() {
+        assertFalse(app.codex.ui.chat.formatPermissionProfileLabel(":danger-full-access").startsWith(":"))
+        assertEquals("custom-profile", app.codex.ui.chat.formatPermissionProfileLabel(":custom-profile"))
+
+        val staleReasoning = app.codex.protocol.TranscriptItem(
+            id = "rs-stale",
+            type = app.codex.protocol.ThreadItemType.Reasoning,
+            text = "Still marked incomplete in history",
+            completed = false,
+        )
+        val staleCmd = app.codex.protocol.TranscriptItem(
+            id = "cmd-stale",
+            type = app.codex.protocol.ThreadItemType.CommandExecution,
+            command = "ls -la",
+            completed = false,
+        )
+        val idleFeed = app.codex.ui.cards.buildCodexChatFeed(listOf(staleReasoning, staleCmd), turnInFlight = false)
+        val group = idleFeed.filterIsInstance<app.codex.ui.cards.ChatFeedEntry.ActivityGroup>().single()
+        assertFalse("Activity group must never render live/spinning when turnInFlight=false", group.isLive)
+
+        val activeFeed = app.codex.ui.cards.buildCodexChatFeed(listOf(staleReasoning, staleCmd), turnInFlight = true)
+        val liveGroup = activeFeed.filterIsInstance<app.codex.ui.cards.ChatFeedEntry.ActivityGroup>().single()
+        assertTrue(liveGroup.isLive)
+    }
 }
 

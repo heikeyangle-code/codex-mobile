@@ -288,33 +288,82 @@ fun CodexDeck0Sidebar(
                     }
                 }
             } else {
-                // Projects section (with multi-folder CRUD & new thread in project)
-                item(key = "hdr_projects") {
-                    SidebarSectionHeader(
-                        title = tr("项目", "Projects"),
-                        actionLabel = if (sidebarUi.projects.isNotEmpty()) tr("折叠", "Collapse") else null,
-                        onAction = if (sidebarUi.projects.isNotEmpty()) {
-                            { CodexSidebarController.shared.collapseAllProjects() }
-                        } else null,
-                        trailingIcon = Lucide.FolderPlus,
-                        onTrailingIcon = {
-                            editingProject = null
-                            projectNameDraft = ""
-                            projectRootsDraft = session.activeCwd ?: "/root/projects/default"
-                            showProjectDialog = true
-                        },
-                    )
+                // Compact Quick-Add Strip when Projects or Sections are empty (keeps real threads at the top!)
+                if (sidebarUi.projects.isEmpty() || sidebarUi.sections.isEmpty()) {
+                    item(key = "quick_org_strip") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (sidebarUi.projects.isEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(codexSquircle(CodexRadii.Button))
+                                        .background(p.surface)
+                                        .border(0.5.dp, p.borderLight, codexSquircle(CodexRadii.Button))
+                                        .clickable {
+                                            editingProject = null
+                                            projectNameDraft = ""
+                                            projectRootsDraft = session.activeCwd ?: "/root/projects/default"
+                                            showProjectDialog = true
+                                        }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(Lucide.FolderPlus, null, tint = p.inkSecondary, modifier = Modifier.size(12.dp))
+                                    Text(
+                                        text = tr("添加项目", "Add Project"),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                        color = p.inkSecondary,
+                                    )
+                                }
+                            }
+                            if (sidebarUi.sections.isEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(codexSquircle(CodexRadii.Button))
+                                        .background(p.surface)
+                                        .border(0.5.dp, p.borderLight, codexSquircle(CodexRadii.Button))
+                                        .clickable {
+                                            editingSection = null
+                                            sectionNameDraft = ""
+                                            showSectionDialog = true
+                                        }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(Lucide.Tag, null, tint = p.inkSecondary, modifier = Modifier.size(12.dp))
+                                    Text(
+                                        text = tr("新建分组", "New Section"),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                        color = p.inkSecondary,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
-                if (sidebarUi.projects.isEmpty()) {
-                    item(key = "empty_projects") {
-                        Text(
-                            text = tr("点击右上角图标添加工作区目录", "Tap + to pin a project workspace"),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = p.inkMuted,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+
+                // Projects section (only shown when user has configured projects)
+                if (sidebarUi.projects.isNotEmpty()) {
+                    item(key = "hdr_projects") {
+                        SidebarSectionHeader(
+                            title = tr("项目", "Projects"),
+                            actionLabel = tr("折叠", "Collapse"),
+                            onAction = { CodexSidebarController.shared.collapseAllProjects() },
+                            trailingIcon = Lucide.FolderPlus,
+                            onTrailingIcon = {
+                                editingProject = null
+                                projectNameDraft = ""
+                                projectRootsDraft = session.activeCwd ?: "/root/projects/default"
+                                showProjectDialog = true
+                            },
                         )
                     }
-                } else {
                     sidebarUi.projects.forEach { proj ->
                         val collapsed = proj.id in sidebarUi.collapsedProjectIds
                         val projRoots = proj.roots.map { it.path.trimEnd('/') }.filter { it.isNotEmpty() }
@@ -446,20 +495,22 @@ fun CodexDeck0Sidebar(
                             }
                         }
                     }
+                    item(key = "sp_proj") { Spacer(Modifier.height(6.dp)) }
                 }
-                item(key = "sp_proj") { Spacer(Modifier.height(6.dp)) }
 
-                // Custom Thread Sections (with rename & delete)
-                item(key = "hdr_sections") {
-                    SidebarSectionHeader(
-                        title = tr("分组", "Sections"),
-                        trailingIcon = Lucide.Plus,
-                        onTrailingIcon = {
-                            editingSection = null
-                            sectionNameDraft = ""
-                            showSectionDialog = true
-                        },
-                    )
+                // Custom Thread Sections (only shown when user has created sections)
+                if (sidebarUi.sections.isNotEmpty()) {
+                    item(key = "hdr_sections") {
+                        SidebarSectionHeader(
+                            title = tr("分组", "Sections"),
+                            trailingIcon = Lucide.Plus,
+                            onTrailingIcon = {
+                                editingSection = null
+                                sectionNameDraft = ""
+                                showSectionDialog = true
+                            },
+                        )
+                    }
                 }
                 sidebarUi.sections.forEach { sec ->
                     val collapsed = sec.id in sidebarUi.collapsedSectionIds
@@ -670,8 +721,7 @@ fun CodexDeck0Sidebar(
             is Account.ApiKey -> "OpenAI API Key"
             is Account.AmazonBedrock -> "Amazon Bedrock"
             Account.Gcp -> "Google Cloud"
-            null -> session.activeModel?.substringAfterLast('/')
-                ?.takeIf { it.isNotBlank() }
+            null -> session.activeModel?.takeIf { it.isNotBlank() }?.let { formatShortModelName(it) }
                 ?: tr("未登录", "Sign in")
         }
         val quotaPct = modelsUi.rateLimits?.primary?.usedPercent?.toInt()

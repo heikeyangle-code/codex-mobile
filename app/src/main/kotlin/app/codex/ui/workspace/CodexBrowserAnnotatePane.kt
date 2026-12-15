@@ -80,15 +80,22 @@ import com.composables.icons.lucide.ArrowRight
 import com.composables.icons.lucide.ArrowUp
 import com.composables.icons.lucide.Bug
 import com.composables.icons.lucide.Crosshair
+import com.composables.icons.lucide.FileCode2
+import com.composables.icons.lucide.Globe
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Monitor
 import com.composables.icons.lucide.RefreshCw
 import com.composables.icons.lucide.Search
 import com.composables.icons.lucide.Send
 import com.composables.icons.lucide.Smartphone
+import com.composables.icons.lucide.Terminal
 import com.composables.icons.lucide.X
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
 import kotlin.math.roundToInt
 
 /**
@@ -196,12 +203,14 @@ private val ANNOTATE_BRIDGE_JS = """
 @Composable
 fun CodexBrowserAnnotatePane(
     url: String,
+    activeCwd: String? = null,
     annotateEnabled: Boolean,
     desktopMode: Boolean,
     haptics: CodexHaptics,
     onUrlChange: (String) -> Unit,
     onToggleAnnotate: () -> Unit,
     onToggleDesktopMode: () -> Unit,
+    onOpenTerminal: () -> Unit = {},
     onAttachScreenshotToChat: (String) -> Unit,
     onSendAnnotationToChat: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -224,6 +233,26 @@ fun CodexBrowserAnnotatePane(
     var findQuery by remember { mutableStateOf("") }
     var showConsoleDrawer by remember { mutableStateOf(false) }
     val consoleLogs = remember { mutableStateListOf<BrowserLogEntry>() }
+
+    var mainFrameError by remember { mutableStateOf<String?>(null) }
+    var scanNonce by remember { mutableIntStateOf(0) }
+    var scanningPreview by remember { mutableStateOf(false) }
+    var liveLocalPorts by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var localHtmlFiles by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+
+    LaunchedEffect(mainFrameError, scanNonce, activeCwd) {
+        if (mainFrameError != null) {
+            scanningPreview = true
+            val (ports, htmls) = withContext(Dispatchers.IO) {
+                val detectedPorts = probeActiveLocalPorts()
+                val detectedHtmls = scanWorkspaceHtmlFiles(ctx, activeCwd)
+                detectedPorts to detectedHtmls
+            }
+            liveLocalPorts = ports
+            localHtmlFiles = htmls
+            scanningPreview = false
+        }
+    }
 
     fun saveActivePinDraft() {
         if (activePickedIndex in pickedList.indices) {
@@ -249,7 +278,10 @@ fun CodexBrowserAnnotatePane(
     LaunchedEffect(url, webViewRef) {
         val wv = webViewRef ?: return@LaunchedEffect
         val dest = normalizeUrl(url)
-        if (wv.url != dest) wv.loadUrl(dest)
+        if (wv.url != dest) {
+            mainFrameError = null
+            wv.loadUrl(dest)
+        }
     }
 
     LaunchedEffect(annotateEnabled, webViewRef) {
@@ -331,7 +363,13 @@ fun CodexBrowserAnnotatePane(
             IconButton(onClick = { webViewRef?.goForward() }, modifier = Modifier.size(28.dp)) {
                 Icon(Lucide.ArrowRight, null, tint = p.inkSecondary, modifier = Modifier.size(14.dp))
             }
-            IconButton(onClick = { webViewRef?.reload() }, modifier = Modifier.size(28.dp)) {
+            IconButton(
+                onClick = {
+                    mainFrameError = null
+                    webViewRef?.reload()
+                },
+                modifier = Modifier.size(28.dp),
+            ) {
                 Icon(Lucide.RefreshCw, null, tint = p.inkSecondary, modifier = Modifier.size(13.dp))
             }
 
@@ -350,6 +388,7 @@ fun CodexBrowserAnnotatePane(
                     .background(p.surfaceRaised)
                     .clickable {
                         val dest = normalizeUrl(urlInput)
+                        mainFrameError = null
                         onUrlChange(dest)
                         webViewRef?.loadUrl(dest)
                     }
@@ -450,6 +489,8 @@ fun CodexBrowserAnnotatePane(
                     WebView(viewCtx).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
+                        settings.allowFileAccess = true
+                        settings.allowContentAccess = true
                         webChromeClient = object : WebChromeClient() {
                             override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
                                 if (cm != null && (cm.messageLevel() == ConsoleMessage.MessageLevel.ERROR || cm.messageLevel() == ConsoleMessage.MessageLevel.WARNING)) {
@@ -496,6 +537,10 @@ fun CodexBrowserAnnotatePane(
                             "CodexAnnotateBridge",
                         )
                         webViewClient = object : WebViewClient() {
+                            override fun onPageStarted(view: WebView?, startedUrl: String?, favicon: Bitmap?) {
+                                post { mainFrameError = null }
+                            }
+
                             override fun onPageFinished(view: WebView?, loadedUrl: String?) {
                                 if (!loadedUrl.isNullOrBlank()) {
                                     urlInput = loadedUrl
@@ -508,8 +553,13 @@ fun CodexBrowserAnnotatePane(
                             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                                 if (request != null && error != null) {
                                     post {
-                                        if (consoleLogs.size > 60) consoleLogs.removeAt(0)
-                                        consoleLogs += BrowserLogEntry("NET", "${error.description} · ${request.url}")
+                                        if (request.isForMainFrame) {
+                                            mainFrameError = error.description?.toString()?.takeIf { it.isNotBlank() }
+                                                ?: "ERR_CONNECTION_REFUSED"
+                                        } else {
+                                            if (consoleLogs.size > 60) consoleLogs.removeAt(0)
+                                            consoleLogs += BrowserLogEntry("NET", "${error.description} · ${request.url}")
+                                        }
                                     }
                                 }
                             }
@@ -530,7 +580,30 @@ fun CodexBrowserAnnotatePane(
                 modifier = Modifier.fillMaxSize(),
             )
 
-            if (annotateEnabled) {
+            // Native Codex Preview Launcher overlay (eliminates ugly Android dead-robot ERR_CONNECTION_REFUSED page)
+            if (mainFrameError != null) {
+                CodexPreviewLauncherOverlay(
+                    failedUrl = urlInput.ifBlank { url },
+                    errorCode = mainFrameError.orEmpty(),
+                    scanning = scanningPreview,
+                    livePorts = liveLocalPorts,
+                    localHtmlFiles = localHtmlFiles,
+                    onOpenUrl = { dest ->
+                        mainFrameError = null
+                        urlInput = dest
+                        onUrlChange(dest)
+                        webViewRef?.loadUrl(dest)
+                    },
+                    onRetry = {
+                        mainFrameError = null
+                        webViewRef?.loadUrl(normalizeUrl(urlInput.ifBlank { url }))
+                    },
+                    onRescan = { scanNonce++ },
+                    onOpenTerminal = onOpenTerminal,
+                )
+            }
+
+            if (annotateEnabled && mainFrameError == null) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -800,7 +873,240 @@ private fun captureWebViewScreenshotToCodex(context: Context, webView: WebView):
 private fun normalizeUrl(raw: String): String {
     val clean = raw.trim()
     if (clean.isEmpty()) return "http://127.0.0.1:3000"
-    if (clean.startsWith("http://") || clean.startsWith("https://")) return clean
+    if (clean.startsWith("http://") || clean.startsWith("https://") || clean.startsWith("file://")) return clean
     return if (clean.startsWith("127.0.0.1") || clean.startsWith("localhost")) "http://$clean"
     else "https://$clean"
+}
+
+private fun probeActiveLocalPorts(): List<Int> {
+    val candidates = listOf(3000, 5173, 8000, 8080, 4173, 4200, 8888, 5000)
+    return candidates.filter { port ->
+        runCatching {
+            Socket().use { sock ->
+                sock.connect(InetSocketAddress("127.0.0.1", port), 120)
+            }
+            true
+        }.getOrDefault(false)
+    }
+}
+
+private fun scanWorkspaceHtmlFiles(context: Context, activeCwd: String?): List<Pair<String, String>> = runCatching {
+    val cleanCwd = activeCwd?.trim().orEmpty()
+    if (cleanCwd.isEmpty()) return@runCatching emptyList()
+    val app = context.applicationContext
+    val paths = RuntimePaths(
+        filesDir = app.filesDir,
+        nativeLibDir = File(app.applicationInfo.nativeLibraryDir),
+        systemOverride = RuntimePreferences.get(app).selectedSystem,
+    )
+    val hostDir = paths.layout().guestToHost(cleanCwd)?.takeIf { it.isDirectory }
+        ?: File(cleanCwd).takeIf { it.isDirectory }
+        ?: return@runCatching emptyList()
+    val skipDirs = setOf("node_modules", ".git", "build", "dist", ".gradle", ".next", "__pycache__")
+    hostDir.walkTopDown()
+        .maxDepth(2)
+        .onEnter { dir -> dir == hostDir || dir.name !in skipDirs }
+        .filter { it.isFile && (it.name.endsWith(".html", ignoreCase = true) || it.name.endsWith(".htm", ignoreCase = true)) }
+        .sortedByDescending { it.lastModified() }
+        .take(8)
+        .map { file ->
+            val rel = file.relativeTo(hostDir).path.ifBlank { file.name }
+            rel to "file://${file.absolutePath}"
+        }
+        .toList()
+}.getOrDefault(emptyList())
+
+@Composable
+private fun CodexPreviewLauncherOverlay(
+    failedUrl: String,
+    errorCode: String,
+    scanning: Boolean,
+    livePorts: List<Int>,
+    localHtmlFiles: List<Pair<String, String>>,
+    onOpenUrl: (String) -> Unit,
+    onRetry: () -> Unit,
+    onRescan: () -> Unit,
+    onOpenTerminal: () -> Unit,
+) {
+    val p = LocalCodexPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(p.bg)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(codexSquircle(14.dp))
+                .background(p.surfaceWell)
+                .border(0.5.dp, p.borderLight, codexSquircle(14.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Lucide.Globe, null, tint = p.accent, modifier = Modifier.size(22.dp))
+        }
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = tr("预览服务尚未就绪", "No Preview Server Listening"),
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = p.ink,
+            )
+            Text(
+                text = "$failedUrl · $errorCode",
+                style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
+                color = p.inkMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(codexSquircle(10.dp))
+                    .background(p.ctaBg)
+                    .clickable(onClick = onRetry)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(Lucide.RefreshCw, null, tint = p.ctaInk, modifier = Modifier.size(13.dp))
+                Text(
+                    text = tr("重试连接", "Retry"),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = p.ctaInk,
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .clip(codexSquircle(10.dp))
+                    .background(p.surfaceWell)
+                    .border(0.5.dp, p.borderLight, codexSquircle(10.dp))
+                    .clickable(onClick = onOpenTerminal)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(Lucide.Terminal, null, tint = p.inkSecondary, modifier = Modifier.size(13.dp))
+                Text(
+                    text = tr("打开终端", "Terminal"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = p.ink,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(codexSquircle(10.dp))
+                    .background(p.surfaceWell)
+                    .border(0.5.dp, p.borderLight, codexSquircle(10.dp))
+                    .clickable(onClick = onRescan)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = if (scanning) tr("扫描中…", "Scanning…") else tr("重新扫描", "Rescan"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = p.inkSecondary,
+                )
+            }
+        }
+
+        if (livePorts.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(codexSquircle(14.dp))
+                    .background(p.surface)
+                    .border(0.5.dp, p.borderLight, codexSquircle(14.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = tr("检测到的本地运行服务", "Detected Local Dev Servers"),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = p.ink,
+                )
+                livePorts.forEach { port ->
+                    val target = "http://127.0.0.1:$port"
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(codexSquircle(10.dp))
+                            .background(p.surfaceWell)
+                            .clickable { onOpenUrl(target) }
+                            .padding(horizontal = 11.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(p.success))
+                        Text(
+                            text = target,
+                            style = CodexTabularMonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                            color = p.ink,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = tr("打开", "Open"),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = p.accent,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (localHtmlFiles.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(codexSquircle(14.dp))
+                    .background(p.surface)
+                    .border(0.5.dp, p.borderLight, codexSquircle(14.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = tr("工作区本地 HTML 页面（一键预览）", "Workspace HTML Files (1-Tap Preview)"),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = p.ink,
+                )
+                localHtmlFiles.forEach { (relPath, fileUrl) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(codexSquircle(10.dp))
+                            .background(p.surfaceWell)
+                            .clickable { onOpenUrl(fileUrl) }
+                            .padding(horizontal = 11.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Lucide.FileCode2, null, tint = p.accent, modifier = Modifier.size(14.dp))
+                        Text(
+                            text = relPath,
+                            style = CodexTabularMonoStyle.copy(fontSize = 12.sp),
+                            color = p.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = tr("预览", "Preview"),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = p.accent,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

@@ -114,6 +114,7 @@ private val FILE_LINE_REF_REGEX = Regex(
 @Composable
 fun CodexTranscriptCard(
     item: TranscriptItem,
+    turnInFlight: Boolean = false,
     autoReview: AutoApprovalReviewInfo?,
     capabilities: CodexVisualCapabilities,
     speakingItemId: String?,
@@ -156,12 +157,14 @@ fun CodexTranscriptCard(
         ThreadItemType.Reasoning -> ReasoningTimelineRow(
             item = item,
             capabilities = capabilities,
+            turnInFlight = turnInFlight,
         )
 
         ThreadItemType.CommandExecution -> CommandExecutionRow(
             item = item,
             autoReview = autoReview,
             capabilities = capabilities,
+            turnInFlight = turnInFlight,
             onOpenTerminal = onOpenTerminalWorkbench,
             onOpenFileAtLine = onOpenFileAtLine,
             onApproveGuardianDenied = onApproveGuardianDenied,
@@ -189,6 +192,7 @@ fun CodexTranscriptCard(
         ThreadItemType.McpToolCall -> McpToolCallRow(
             item = item,
             capabilities = capabilities,
+            turnInFlight = turnInFlight,
         )
 
         ThreadItemType.DynamicToolCall,
@@ -205,7 +209,7 @@ fun CodexTranscriptCard(
                     append(item.text)
                 }
             }.trim(),
-            inProgress = !item.completed,
+            inProgress = !item.completed && turnInFlight,
             capabilities = capabilities,
             accent = LocalCodexPalette.current.info,
         )
@@ -214,6 +218,7 @@ fun CodexTranscriptCard(
         ThreadItemType.SubAgentActivity -> SubAgentRow(
             item = item,
             capabilities = capabilities,
+            turnInFlight = turnInFlight,
             subAgentMeta = subAgentMeta,
             onOpenSubAgentThread = onOpenSubAgentThread,
         )
@@ -221,6 +226,7 @@ fun CodexTranscriptCard(
         ThreadItemType.WebSearch -> WebSearchRow(
             item = item,
             capabilities = capabilities,
+            turnInFlight = turnInFlight,
         )
 
         ThreadItemType.ImageView,

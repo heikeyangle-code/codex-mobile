@@ -65,6 +65,7 @@ import app.codex.ui.theme.CodexRadii
 import app.codex.ui.theme.CodexTabularMonoStyle
 import app.codex.ui.theme.LocalCodexPalette
 import com.composables.icons.lucide.ArrowUp
+import com.composables.icons.lucide.Folder
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.MessageSquareDashed
 import com.composables.icons.lucide.Plus
@@ -395,13 +396,32 @@ internal fun CodexSideChatSheet(
                 }
             }
 
-            if (!activeCwd.isNullOrBlank()) {
-                Text(
-                    text = activeCwd,
-                    style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp),
-                    color = p.inkMuted,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-                )
+            val shortWorkspace = activeCwd?.trimEnd('/')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            if (shortWorkspace != null) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(codexSquircle(7.dp))
+                            .background(p.surfaceWell)
+                            .border(0.5.dp, p.borderLight, codexSquircle(7.dp))
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Lucide.Folder, null, tint = p.inkMuted, modifier = Modifier.size(11.dp))
+                        Text(
+                            text = shortWorkspace,
+                            style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp),
+                            color = p.inkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
 
             LazyColumn(

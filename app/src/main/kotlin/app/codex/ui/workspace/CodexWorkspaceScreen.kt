@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -136,21 +137,19 @@ fun CodexDeck2Workbench(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // --- Top Deck 2 Floating Pill Segmented Chrome Bar (1:1 Codex Desktop Workbench) ---
+        // --- Single Crisp Codex Desktop Workbench Top Bar (replaces stacked floating pill + repo bar) ---
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp)
-                .clip(codexSquircle(CodexRadii.Pill))
-                .background(p.surfaceDock)
-                .border(0.75.dp, p.borderStrong, codexSquircle(CodexRadii.Pill))
-                .padding(horizontal = 6.dp, vertical = 5.dp),
+                .height(50.dp)
+                .background(p.bg)
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (showBackToChat) {
                 IconButton(onClick = onBackToChat, modifier = Modifier.size(34.dp)) {
-                    Icon(Lucide.ArrowLeft, null, tint = p.ink, modifier = Modifier.size(18.dp))
+                    Icon(Lucide.ArrowLeft, tr("返回对话", "Back to chat"), tint = p.ink, modifier = Modifier.size(18.dp))
                 }
             }
             val tabs = listOf(
@@ -159,37 +158,63 @@ fun CodexDeck2Workbench(
                 Triple(CodexWorkspaceController.WorkspaceTab.Terminal, Lucide.Terminal, tr("终端", "Term")),
                 Triple(CodexWorkspaceController.WorkspaceTab.Browser, Lucide.Globe, tr("预览", "Web")),
             )
-            tabs.forEach { (tab, icon, label) ->
-                val selected = state.selectedTab == tab
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(codexSquircle(CodexRadii.Pill))
-                        .background(if (selected) p.surfaceRaised else Color.Transparent)
-                        .border(
-                            width = if (selected) 0.75.dp else 0.dp,
-                            color = if (selected) p.borderStrong else Color.Transparent,
-                            shape = codexSquircle(CodexRadii.Pill),
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(codexSquircle(11.dp))
+                    .background(p.surfaceWell)
+                    .border(0.5.dp, p.borderLight, codexSquircle(11.dp))
+                    .padding(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                tabs.forEach { (tab, icon, label) ->
+                    val selected = state.selectedTab == tab
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(codexSquircle(9.dp))
+                            .background(if (selected) p.surfaceRaised else Color.Transparent)
+                            .border(
+                                width = if (selected) 0.5.dp else 0.dp,
+                                color = if (selected) p.border else Color.Transparent,
+                                shape = codexSquircle(9.dp),
+                            )
+                            .clickable { controller.selectTab(ctx, tab) }
+                            .padding(vertical = 6.dp, horizontal = 3.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            icon,
+                            null,
+                            tint = if (selected) p.accent else p.inkSecondary,
+                            modifier = Modifier.size(13.dp),
                         )
-                        .clickable { controller.selectTab(ctx, tab) }
-                        .padding(vertical = 7.dp, horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        icon,
-                        null,
-                        tint = if (selected) p.accent else p.inkSecondary,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
-                        color = if (selected) p.ink else p.inkSecondary,
-                        maxLines = 1,
-                    )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
+                            color = if (selected) p.ink else p.inkSecondary,
+                            maxLines = 1,
+                        )
+                    }
                 }
+            }
+            // Compact AI Review trigger right in the top bar (saves a full 36dp vertical strip)
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(codexSquircle(9.dp))
+                    .background(p.surfaceWell)
+                    .border(0.5.dp, p.borderLight, codexSquircle(9.dp))
+                    .clickable {
+                        onSendPromptToChat("/review")
+                        if (showBackToChat) onBackToChat()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Lucide.Sparkles, tr("AI 审查", "AI Review"), tint = p.accent, modifier = Modifier.size(15.dp))
             }
         }
 
@@ -258,69 +283,7 @@ fun CodexDeck2Workbench(
             }
         }
 
-        // Unified Workspace Repo, Branch & Live Diff Context Strip
-        val repoFolder = chatSession.activeCwd?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-            ?: state.currentGuestDir.substringAfterLast('/').takeIf { it.isNotBlank() }
-        if (!repoFolder.isNullOrBlank() || state.gitBranchName.isNotBlank() || chatSession.diffStats.hasChanges) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(p.surface)
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (!repoFolder.isNullOrBlank()) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Icon(Lucide.FolderGit2, null, tint = p.inkMuted, modifier = Modifier.size(12.dp))
-                        Text(
-                            text = repoFolder,
-                            style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp),
-                            color = p.inkSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                if (state.gitBranchName.isNotBlank()) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Icon(Lucide.GitBranch, null, tint = p.accent, modifier = Modifier.size(11.dp))
-                        Text(
-                            text = state.gitBranchName,
-                            style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp),
-                            color = p.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                Spacer(Modifier.weight(1f))
-                if (chatSession.diffStats.hasChanges) {
-                    Text("+${chatSession.diffStats.added}", style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp), color = p.diffAddedFg)
-                    Text("-${chatSession.diffStats.removed}", style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp), color = p.diffRemovedFg)
-                }
-                Row(
-                    modifier = Modifier
-                        .clip(codexSquircle(CodexRadii.Pill))
-                        .background(p.surfaceWell)
-                        .border(0.5.dp, p.border, codexSquircle(CodexRadii.Pill))
-                        .clickable {
-                            onSendPromptToChat("/review")
-                            if (showBackToChat) onBackToChat()
-                        }
-                        .padding(horizontal = 7.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(Lucide.Sparkles, null, tint = p.accent, modifier = Modifier.size(11.dp))
-                    Text(
-                        text = tr("AI 审查", "AI Review"),
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                        color = p.inkSecondary,
-                    )
-                }
-            }
-        }
+        // (Repo folder & diff context now live inline inside Diff/Files panes to eliminate stacked chrome bars.)
 
         // Inline workbench toast banner
         val msg = state.errorMessage ?: state.statusMessage
@@ -436,12 +399,14 @@ fun CodexDeck2Workbench(
 
                 CodexWorkspaceController.WorkspaceTab.Browser -> CodexBrowserAnnotatePane(
                     url = state.browserUrl,
+                    activeCwd = chatSession.activeCwd ?: state.currentGuestDir,
                     annotateEnabled = state.browserAnnotateEnabled,
                     desktopMode = state.browserDesktopMode,
                     haptics = haptics,
                     onUrlChange = { controller.updateBrowserUrl(it) },
                     onToggleAnnotate = { controller.toggleBrowserAnnotate() },
                     onToggleDesktopMode = { controller.toggleBrowserDesktopMode() },
+                    onOpenTerminal = { controller.selectTab(ctx, CodexWorkspaceController.WorkspaceTab.Terminal) },
                     onAttachScreenshotToChat = { pngPath -> onAttachImageToChat(pngPath) },
                     onSendAnnotationToChat = { prompt ->
                         onSendPromptToChat(prompt)

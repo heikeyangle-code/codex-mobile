@@ -224,4 +224,63 @@ class CodexProtocolContractTest {
         }
         serverJob.await()
     }
+
+    @Test
+    fun stateReducerFinalizesInProgressItemsOnTurnCompletedAndSuppressesCodeModeWarning() {
+        var state = CodexSessionState(activeThreadId = "thr-1")
+        state = CodexStateReducer.onNotification(
+            state,
+            RpcMessage.Notification(
+                method = CodexMethods.NOTIFY_TURN_STARTED,
+                params = buildJsonObject {
+                    put("threadId", "thr-1")
+                    put("turnId", "turn-9")
+                },
+            ),
+        )
+        state = CodexStateReducer.onNotification(
+            state,
+            RpcMessage.Notification(
+                method = CodexMethods.NOTIFY_REASONING_SUMMARY_DELTA,
+                params = buildJsonObject {
+                    put("threadId", "thr-1")
+                    put("itemId", "rs-1")
+                    put("delta", "Thinking about pelican SVG...")
+                },
+            ),
+        )
+        assertTrue(state.turnInFlight)
+        assertFalse(state.items.first { it.id == "rs-1" }.completed)
+
+        state = CodexStateReducer.onNotification(
+            state,
+            RpcMessage.Notification(
+                method = CodexMethods.NOTIFY_TURN_COMPLETED,
+                params = buildJsonObject {
+                    put("threadId", "thr-1")
+                    put("turnId", "turn-9")
+                },
+            ),
+        )
+        assertFalse(state.turnInFlight)
+        assertTrue(
+            "All in-progress items must be finalized when turn completes so timers stop",
+            state.items.all { it.completed },
+        )
+
+        val beforeWarning = state.lastWarningMessage
+        state = CodexStateReducer.onNotification(
+            state,
+            RpcMessage.Notification(
+                method = CodexMethods.NOTIFY_CONFIG_WARNING,
+                params = buildJsonObject {
+                    put(
+                        "summary",
+                        "Code Mode is enabled, but model `global:deepseek-v4.1-flash` does not advertise Code Mode support.",
+                    )
+                },
+            ),
+        )
+        assertEquals(beforeWarning, state.lastWarningMessage)
+    }
 }

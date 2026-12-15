@@ -281,7 +281,7 @@ fun CodexAgentsCenterSheet(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 val meta = listOfNotNull(
-                                    sub.model?.substringAfterLast('/')?.takeIf { it.isNotBlank() },
+                                    sub.model?.takeIf { it.isNotBlank() }?.let { formatShortModelName(it) },
                                     sub.reasoningEffort?.name?.lowercase(),
                                     sub.preview.lineSequence().firstOrNull { it.isNotBlank() }?.take(48),
                                 ).joinToString(" · ")
@@ -373,7 +373,16 @@ fun CodexAgentsCenterSheet(
                         else -> OverviewFilter.Inactive
                     }
                     t to bucket
-                }
+                }.sortedWith(
+                    compareBy<Pair<app.codex.protocol.ThreadRecord, OverviewFilter>> { (_, bucket) ->
+                        when (bucket) {
+                            OverviewFilter.NeedsYou -> 0
+                            OverviewFilter.Working -> 1
+                            OverviewFilter.Ready -> 2
+                            else -> 3
+                        }
+                    }.thenByDescending { (t, _) -> t.recencyAt ?: t.updatedAt },
+                )
             }
 
             val counts = remember(classified) {
@@ -494,8 +503,9 @@ fun CodexAgentsCenterSheet(
                                 )
                                 val sub = listOfNotNull(
                                     t.cwd.substringAfterLast('/').takeIf { it.isNotBlank() },
-                                    t.model?.substringAfterLast('/')?.takeIf { it.isNotBlank() },
+                                    t.model?.takeIf { it.isNotBlank() }?.let { formatShortModelName(it) },
                                     if (childCount > 0) tr("$childCount 子代理", "$childCount subagents") else null,
+                                    formatCompactAgentAge(t.recencyAt ?: t.updatedAt),
                                 ).joinToString(" · ")
                                 if (sub.isNotBlank()) {
                                     Text(
@@ -524,5 +534,17 @@ fun CodexAgentsCenterSheet(
                 }
             }
         }
+    }
+}
+
+private fun formatCompactAgentAge(epochSec: Long): String? {
+    if (epochSec <= 0L) return null
+    val nowSec = System.currentTimeMillis() / 1000L
+    val diff = (nowSec - epochSec).coerceAtLeast(0L)
+    return when {
+        diff < 60L -> tr("刚刚", "now")
+        diff < 3600L -> "${diff / 60L}m"
+        diff < 86400L -> "${diff / 3600L}h"
+        else -> "${diff / 86400L}d"
     }
 }

@@ -107,10 +107,11 @@ import kotlinx.serialization.json.JsonElement
 internal fun ReasoningTimelineRow(
     item: TranscriptItem,
     capabilities: CodexVisualCapabilities,
+    turnInFlight: Boolean = false,
 ) {
     val p = LocalCodexPalette.current
     val toggleAnchor = LocalRowToggleAnchor.current
-    val streaming = !item.completed
+    val streaming = !item.completed && turnInFlight
     // 1:1 Codex Desktop mobile-tuned rhythm: collapsed by default both while thinking and after completion,
     // persisting manual expand/collapse across LazyColumn recycling via rememberSaveable.
     var expanded by rememberSaveable(item.id) { mutableStateOf(false) }
@@ -254,6 +255,7 @@ internal fun CommandExecutionRow(
     item: TranscriptItem,
     autoReview: AutoApprovalReviewInfo?,
     capabilities: CodexVisualCapabilities,
+    turnInFlight: Boolean = false,
     onOpenTerminal: () -> Unit,
     onOpenFileAtLine: ((guestPath: String, lineNumber: Int?) -> Unit)? = null,
     onApproveGuardianDenied: ((AutoApprovalReviewInfo) -> Unit)? = null,
@@ -261,7 +263,7 @@ internal fun CommandExecutionRow(
     val p = LocalCodexPalette.current
     val ctx = LocalContext.current
     val toggleAnchor = LocalRowToggleAnchor.current
-    val running = !item.completed
+    val running = !item.completed && turnInFlight
     val exitCode = item.exitCode
     val isSuccess = exitCode == null || exitCode == 0
     val isGuardianDenied = autoReview != null && (
@@ -953,11 +955,12 @@ internal fun PlanProposalCard(
 internal fun McpToolCallRow(
     item: TranscriptItem,
     capabilities: CodexVisualCapabilities,
+    turnInFlight: Boolean = false,
 ) {
     val p = LocalCodexPalette.current
     val toggleAnchor = LocalRowToggleAnchor.current
     var expanded by remember(item.id) { mutableStateOf(false) }
-    val running = !item.completed
+    val running = !item.completed && turnInFlight
     val hasError = !item.errorMessage.isNullOrBlank() || item.status.equals("failed", ignoreCase = true)
 
     val label = listOfNotNull(
@@ -1082,12 +1085,13 @@ internal fun McpToolCallRow(
 internal fun WebSearchRow(
     item: TranscriptItem,
     capabilities: CodexVisualCapabilities,
+    turnInFlight: Boolean = false,
 ) {
     val p = LocalCodexPalette.current
     val linkHandler = LocalCodexLinkHandler.current
     val toggleAnchor = LocalRowToggleAnchor.current
     var expanded by remember(item.id) { mutableStateOf(false) }
-    val running = !item.completed
+    val running = !item.completed && turnInFlight
     val action = item.webSearchAction
 
     val headline = remember(action, item.text, running) {
@@ -1218,6 +1222,7 @@ internal fun WebSearchRow(
 internal fun SubAgentRow(
     item: TranscriptItem,
     capabilities: CodexVisualCapabilities,
+    turnInFlight: Boolean = false,
     subAgentMeta: Map<String, ThreadRecord> = emptyMap(),
     onOpenSubAgentThread: ((String) -> Unit)? = null,
 ) {
@@ -1225,7 +1230,7 @@ internal fun SubAgentRow(
     val toggleAnchor = LocalRowToggleAnchor.current
     var expanded by remember(item.id) { mutableStateOf(false) }
     val shape = codexSquircle(CodexRadii.Panel)
-    val running = !item.completed && item.status.lowercase() !in setOf("completed", "failed", "interrupted")
+    val running = turnInFlight && !item.completed && item.status.lowercase() !in setOf("completed", "failed", "interrupted")
     val failed = item.status.equals("failed", ignoreCase = true)
     val interrupted = item.status.equals("interrupted", ignoreCase = true)
 

@@ -221,6 +221,20 @@ fun CodexThumbCommandDock(
         }
     }
 
+    // Prevent composer dialogs/sheets from trapping behind Side Chat or Agents Center modals.
+    LaunchedEffect(ui.sideChatRequestNonce, ui.agentsSheetRequestNonce) {
+        if (ui.sideChatRequestNonce > 0 || ui.agentsSheetRequestNonce > 0) {
+            showGoalEditorDialog = false
+            showAttachMenu = false
+            showPermissionsSheet = false
+            showModelConsole = false
+            showSlashSheet = false
+            showMentionSheet = false
+            showSkillSheet = false
+            editingQueueItem = null
+        }
+    }
+
     LaunchedEffect(ui.composerSheetRequest) {
         when (ui.composerSheetRequest?.first) {
             "permissions" -> {
@@ -577,101 +591,113 @@ fun CodexThumbCommandDock(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                // + Add & Tools button
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(p.surfaceWell)
-                        .border(0.5.dp, p.borderLight, CircleShape)
-                        .clickable {
-                            haptics.sliderTick(0)
-                            showAttachMenu = true
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Lucide.Plus, tr("添加与工具", "Add & Tools"), tint = p.ink, modifier = Modifier.size(17.dp))
-                }
-
-                // Model + Effort Pill (cleans ugly namespace prefixes & never pushes CTA off-screen)
-                val shortModel = remember(session.activeModel) { formatShortModelName(session.activeModel) }
-                val effortTag = formatEffortBadge(ui.effort, ui.persistentMode)
-                val tierTag = when (ui.serviceTier) {
-                    ServiceTier.Fast -> " ⚡"
-                    ServiceTier.Flex -> " ~"
-                    null -> ""
-                }
+                // Left flexible group: + button, Model+Effort pill, Plan toggle
                 Row(
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .clip(codexSquircle(CodexRadii.Pill))
-                        .background(p.surfaceWell)
-                        .border(0.5.dp, p.borderLight, codexSquircle(CodexRadii.Pill))
-                        .clickable {
-                            controller.loadModelConsoleMetadata()
-                            showModelConsole = true
-                        }
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(
-                        if (ui.persistentMode) Lucide.Infinity else Lucide.Cpu,
-                        null,
-                        tint = if (ui.persistentMode) p.accent else p.inkSecondary,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Text(
-                        text = shortModel,
-                        style = CodexTabularMonoStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
-                        color = p.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Text(
-                        text = "· $effortTag$tierTag",
-                        style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
-                        color = p.inkSecondary,
-                        maxLines = 1,
-                    )
-                }
+                    // + Add & Tools button
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(p.surfaceWell)
+                            .border(0.5.dp, p.borderLight, CircleShape)
+                            .clickable {
+                                haptics.sliderTick(0)
+                                showAttachMenu = true
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Lucide.Plus, tr("添加与工具", "Add & Tools"), tint = p.ink, modifier = Modifier.size(17.dp))
+                    }
 
-                // Compact Plan Mode Toggle Pill
-                Row(
-                    modifier = Modifier
-                        .clip(codexSquircle(CodexRadii.Pill))
-                        .background(if (ui.planMode) p.accentSoft else p.surfaceWell)
-                        .border(
-                            width = if (ui.planMode) 0.75.dp else 0.5.dp,
-                            color = if (ui.planMode) p.accent.copy(alpha = 0.6f) else p.borderLight,
-                            shape = codexSquircle(CodexRadii.Pill),
+                    // Model + Effort Pill (no redundant double-∞, full remaining width before right CTAs)
+                    val shortModel = remember(session.activeModel) { formatShortModelName(session.activeModel) }
+                    val effortTag = formatEffortBadge(ui.effort, ui.persistentMode)
+                    val tierTag = when (ui.serviceTier) {
+                        ServiceTier.Fast -> " ⚡"
+                        ServiceTier.Flex -> " ~"
+                        null -> ""
+                    }
+                    val suffixTag = if (ui.persistentMode) {
+                        tierTag.trim()
+                    } else {
+                        "· $effortTag$tierTag"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .clip(codexSquircle(CodexRadii.Pill))
+                            .background(p.surfaceWell)
+                            .border(0.5.dp, p.borderLight, codexSquircle(CodexRadii.Pill))
+                            .clickable {
+                                controller.loadModelConsoleMetadata()
+                                showModelConsole = true
+                            }
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            if (ui.persistentMode) Lucide.Infinity else Lucide.Cpu,
+                            null,
+                            tint = if (ui.persistentMode) p.accent else p.inkSecondary,
+                            modifier = Modifier.size(13.dp),
                         )
-                        .clickable {
-                            haptics.sliderTick(if (ui.planMode) 0 else 1)
-                            controller.togglePlanMode()
-                        }
-                        .padding(horizontal = if (ui.planMode) 9.dp else 8.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        Lucide.ListChecks,
-                        tr("规划模式", "Plan Mode"),
-                        tint = if (ui.planMode) p.accent else p.inkSecondary,
-                        modifier = Modifier.size(13.5.dp),
-                    )
-                    if (ui.planMode) {
                         Text(
-                            text = "Plan",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-                            color = p.accent,
+                            text = shortModel,
+                            style = CodexTabularMonoStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+                            color = p.ink,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
+                        if (suffixTag.isNotEmpty()) {
+                            Text(
+                                text = suffixTag,
+                                style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
+                                color = p.inkSecondary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+
+                    // Compact Plan Mode Toggle Pill
+                    Row(
+                        modifier = Modifier
+                            .clip(codexSquircle(CodexRadii.Pill))
+                            .background(if (ui.planMode) p.accentSoft else p.surfaceWell)
+                            .border(
+                                width = if (ui.planMode) 0.75.dp else 0.5.dp,
+                                color = if (ui.planMode) p.accent.copy(alpha = 0.6f) else p.borderLight,
+                                shape = codexSquircle(CodexRadii.Pill),
+                            )
+                            .clickable {
+                                haptics.sliderTick(if (ui.planMode) 0 else 1)
+                                controller.togglePlanMode()
+                            }
+                            .padding(horizontal = if (ui.planMode) 9.dp else 8.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            Lucide.ListChecks,
+                            tr("规划模式", "Plan Mode"),
+                            tint = if (ui.planMode) p.accent else p.inkSecondary,
+                            modifier = Modifier.size(13.5.dp),
+                        )
+                        if (ui.planMode) {
+                            Text(
+                                text = "Plan",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                                color = p.accent,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
-
-                Spacer(Modifier.weight(1f))
 
                 // Context Usage Ring (visible when token window is reported and not mid-steer)
                 val ctxPercent = session.tokenUsage?.contextUsedPercent?.let { (it * 100f).toInt().coerceIn(0, 100) }
@@ -810,7 +836,10 @@ fun CodexThumbCommandDock(
             else ->
                 Triple(Lucide.Shield, tr("按需审批", "Ask"), p.inkSecondary)
         }
-        val profileSuffix = ui.selectedPermissionProfile?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+        val profileSuffix = ui.selectedPermissionProfile
+            ?.takeIf { it.isNotBlank() }
+            ?.let { " · ${formatPermissionProfileLabel(it)}" }
+            .orEmpty()
 
         Row(
             modifier = Modifier

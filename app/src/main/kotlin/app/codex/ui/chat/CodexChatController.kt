@@ -576,6 +576,10 @@ class CodexChatController {
                     )
                     else -> null
                 }
+                val (resolvedSandbox, resolvedPermissions) = resolveTurnSandboxAndPermissions(
+                    isRemote = remote,
+                    selectedPermissionProfile = cfg.selectedPermissionProfile,
+                )
                 runCatching {
                     client.turns.start(
                         TurnStartParams(
@@ -584,8 +588,8 @@ class CodexChatController {
                             cwd = session.value.activeCwd ?: defaultGuestWorkspace(context),
                             approvalPolicy = cfg.approvalPolicy,
                             approvalsReviewer = cfg.approvalsReviewer,
-                            sandboxPolicy = if (remote) null else SandboxPolicy.ExternalSandbox(NetworkAccess.Enabled),
-                            permissions = cfg.selectedPermissionProfile,
+                            sandboxPolicy = resolvedSandbox,
+                            permissions = resolvedPermissions,
                             model = activeModel,
                             effort = turnEffort,
                             serviceTier = cfg.serviceTier,

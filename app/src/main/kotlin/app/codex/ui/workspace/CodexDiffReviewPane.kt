@@ -137,11 +137,11 @@ internal fun DiffReviewPane(
     var showRevertAllConfirm by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Tier 1: Clean Segmented Scope Track + Sync Button
+        // Tier 1: Compact Scope Track + Icon Sync Button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 4.dp),
+                .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -154,9 +154,9 @@ internal fun DiffReviewPane(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(codexSquircle(10.dp))
+                    .clip(codexSquircle(9.dp))
                     .background(p.surfaceWell)
-                    .border(0.5.dp, p.border, codexSquircle(10.dp))
+                    .border(0.5.dp, p.borderLight, codexSquircle(9.dp))
                     .padding(2.dp),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
@@ -165,7 +165,7 @@ internal fun DiffReviewPane(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(codexSquircle(8.dp))
+                            .clip(codexSquircle(7.dp))
                             .background(if (active) p.surfaceRaised else Color.Transparent)
                             .clickable { onScopeChange(sc) }
                             .padding(vertical = 5.dp),
@@ -183,18 +183,47 @@ internal fun DiffReviewPane(
                     }
                 }
             }
-            SmallToolbarToggle(icon = Lucide.RefreshCw, label = tr("刷新", "Sync"), active = false, onClick = onRefresh)
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(codexSquircle(8.dp))
+                    .background(p.surfaceWell)
+                    .border(0.5.dp, p.borderLight, codexSquircle(8.dp))
+                    .clickable(onClick = onRefresh),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Lucide.RefreshCw, tr("刷新", "Sync"), tint = p.inkSecondary, modifier = Modifier.size(13.dp))
+            }
         }
 
-        // Tier 2: View Options & Batch Git Actions
+        // Tier 2: Inline Branch Badge + View Options & Batch Git Actions
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
                 .padding(start = 10.dp, end = 10.dp, bottom = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (state.gitBranchName.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .clip(codexSquircle(CodexRadii.Button))
+                        .background(p.surfaceWell)
+                        .border(0.5.dp, p.borderLight, codexSquircle(CodexRadii.Button))
+                        .padding(horizontal = 7.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(Lucide.GitBranch, null, tint = p.accent, modifier = Modifier.size(11.dp))
+                    Text(
+                        text = state.gitBranchName,
+                        style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp),
+                        color = p.ink,
+                        maxLines = 1,
+                    )
+                }
+            }
             SmallToolbarToggle(icon = Lucide.Columns2, label = if (state.splitDiffMode) tr("分栏", "Split") else tr("统一", "Unified"), active = state.splitDiffMode, onClick = onToggleSplit)
             SmallToolbarToggle(icon = Lucide.WrapText, label = tr("换行", "Wrap"), active = state.wrapDiffLines, onClick = onToggleWrap)
             SmallToolbarToggle(icon = Lucide.Archive, label = tr("折测试", "Tests"), active = state.collapseTestFiles, onClick = onToggleCollapseTests)
@@ -203,8 +232,8 @@ internal fun DiffReviewPane(
             SmallToolbarToggle(icon = Lucide.GitCommitHorizontal, label = tr("提交", "Commit"), active = showCommitBar, onClick = { showCommitBar = !showCommitBar })
         }
 
-        // Optional Git Branch + Commit Bar
-        if (showCommitBar || state.gitBranchName.isNotBlank()) {
+        // Expandable Git Commit Bar (hidden until user taps Commit)
+        if (showCommitBar) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -213,41 +242,25 @@ internal fun DiffReviewPane(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(Lucide.GitBranch, null, tint = p.accent, modifier = Modifier.size(13.dp))
-                Text(
-                    text = state.gitBranchName.ifBlank { "HEAD" },
-                    style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
-                    color = p.ink,
+                CodexInsetField(
+                    value = commitMessage,
+                    onValueChange = { commitMessage = it },
+                    placeholder = tr("输入提交信息…", "Commit message…"),
+                    minHeight = 36.dp,
+                    monospace = false,
+                    modifier = Modifier.weight(1f),
                 )
-                if (showCommitBar) {
-                    CodexInsetField(
-                        value = commitMessage,
-                        onValueChange = { commitMessage = it },
-                        placeholder = tr("输入提交信息…", "Commit message…"),
-                        minHeight = 36.dp,
-                        monospace = false,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Button(
-                        onClick = {
-                            onCommitStaged(commitMessage)
-                            commitMessage = ""
-                            showCommitBar = false
-                        },
-                        enabled = commitMessage.isNotBlank(),
-                        colors = ButtonDefaults.buttonColors(containerColor = p.ctaBg, contentColor = p.ctaInk),
-                        shape = codexSquircle(CodexRadii.Button),
-                    ) {
-                        Text(tr("提交", "Commit"), style = MaterialTheme.typography.labelMedium)
-                    }
-                } else {
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        text = tr("提交已暂存", "Commit Staged"),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = p.accent,
-                        modifier = Modifier.clickable { showCommitBar = true },
-                    )
+                Button(
+                    onClick = {
+                        onCommitStaged(commitMessage)
+                        commitMessage = ""
+                        showCommitBar = false
+                    },
+                    enabled = commitMessage.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = p.ctaBg, contentColor = p.ctaInk),
+                    shape = codexSquircle(CodexRadii.Button),
+                ) {
+                    Text(tr("提交", "Commit"), style = MaterialTheme.typography.labelMedium)
                 }
             }
         }

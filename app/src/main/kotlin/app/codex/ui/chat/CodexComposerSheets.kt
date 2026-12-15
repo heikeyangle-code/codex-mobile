@@ -130,79 +130,116 @@ internal fun ComposerAttachAndToolsSheet(
             }
 
             SectionCaption(tr("Codex 模式与工作流", "Codex Modes & Workflows"))
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(codexSquircle(14.dp))
-                    .background(p.surface)
-                    .border(0.5.dp, p.borderLight, codexSquircle(14.dp)),
-            ) {
-                ToolActionRow(
-                    icon = Lucide.ListChecks,
-                    title = tr("Plan 规划模式", "Plan Mode"),
-                    subtitle = if (planMode) tr("已开启 · 先规划再执行", "Active · Plans before edits") else tr("先输出可执行方案再动手", "Draft a reviewable plan first"),
-                    badge = if (planMode) tr("已开", "ON") else null,
-                    tint = if (planMode) p.accent else p.inkSecondary,
-                    onClick = { onDismiss(); onTogglePlanMode() },
-                )
-                HorizontalDivider(color = p.borderLight, thickness = 0.5.dp)
-                ToolActionRow(
-                    icon = Lucide.MessageSquareDashed,
-                    title = tr("旁路提问（Side Chat）", "Side Chat"),
-                    subtitle = tr("继承上下文独立提问，不污染主线程", "Ask aside with full context without cluttering thread"),
-                    onClick = { onDismiss(); onOpenSideChat() },
-                )
-                HorizontalDivider(color = p.borderLight, thickness = 0.5.dp)
-                ToolActionRow(
-                    icon = Lucide.AudioLines,
-                    title = tr("实时语音对话", "Live Realtime Voice"),
-                    subtitle = tr("双向流式语音会话与实时字幕", "Full-duplex streaming voice session"),
-                    onClick = { onDismiss(); onOpenRealtimeVoice() },
-                )
-                HorizontalDivider(color = p.borderLight, thickness = 0.5.dp)
-                ToolActionRow(
-                    icon = Lucide.GitCompare,
-                    title = tr("代码审查（/review）", "Code Review (/review)"),
-                    subtitle = tr("审查当前未提交改动并指出潜在风险", "Review uncommitted workspace changes"),
-                    enabled = hasActiveThread,
-                    onClick = { onDismiss(); onStartReview() },
-                )
-                HorizontalDivider(color = p.borderLight, thickness = 0.5.dp)
-                ToolActionRow(
-                    icon = Lucide.Target,
-                    title = tr("长期自主目标（/goal）", "Long-Running Goal (/goal)"),
-                    subtitle = tr("设定目标与预算，多轮持续推进", "Set an autonomous multi-turn objective"),
-                    onClick = { onDismiss(); onOpenGoalEditor() },
-                )
-                HorizontalDivider(color = p.borderLight, thickness = 0.5.dp)
-                ToolActionRow(
-                    icon = Lucide.Bot,
-                    title = tr("子代理指挥中心（/agents）", "Subagents & Command Center"),
-                    subtitle = tr("查看与切换多代理并行线程", "Inspect & switch multi-agent threads"),
-                    onClick = { onDismiss(); onOpenAgentsCenter() },
-                )
-                HorizontalDivider(color = p.borderLight, thickness = 0.5.dp)
-                ToolActionRow(
-                    icon = Lucide.Paperclip,
-                    title = tr("线程持久附件与护航审查", "Thread Attachments & Guardian"),
-                    subtitle = tr("管理持久化上下文附件与手动安全审查", "Manage persistent thread attachments & safety review"),
-                    onClick = { onDismiss(); onOpenAttachments() },
-                )
-                HorizontalDivider(color = p.borderLight, thickness = 0.5.dp)
-                ToolActionRow(
-                    icon = Lucide.Zap,
-                    title = tr("压缩上下文（/compact）", "Compact Context (/compact)"),
-                    subtitle = tr("压缩历史轮次以释放上下文窗口", "Compress thread history to free context window"),
-                    enabled = hasActiveThread,
-                    onClick = { onDismiss(); onCompactContext() },
-                )
-                HorizontalDivider(color = p.borderLight, thickness = 0.5.dp)
-                ToolActionRow(
-                    icon = Lucide.Terminal,
-                    title = tr("全部斜杠命令（/）", "All Slash Commands (/)"),
-                    subtitle = tr("浏览所有支持的 /命令 与 !shell 快捷指令", "Browse all supported /commands & !shell shortcuts"),
-                    onClick = { onDismiss(); onOpenSlashCommands() },
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    WorkflowGridTile(
+                        icon = Lucide.ListChecks,
+                        title = tr("Plan 规划模式", "Plan Mode"),
+                        subtitle = if (planMode) tr("已开启", "Active") else tr("先规划再执行", "Plan first"),
+                        active = planMode,
+                        onClick = { onDismiss(); onTogglePlanMode() },
+                        modifier = Modifier.weight(1f),
+                    )
+                    WorkflowGridTile(
+                        icon = Lucide.MessageSquareDashed,
+                        title = tr("旁路提问", "Side Chat"),
+                        subtitle = tr("继承上下文独立问", "Context-linked aside"),
+                        onClick = { onDismiss(); onOpenSideChat() },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    WorkflowGridTile(
+                        icon = Lucide.AudioLines,
+                        title = tr("实时语音", "Live Voice"),
+                        subtitle = tr("双向流式对话", "Full-duplex audio"),
+                        onClick = { onDismiss(); onOpenRealtimeVoice() },
+                        modifier = Modifier.weight(1f),
+                    )
+                    WorkflowGridTile(
+                        icon = Lucide.GitCompare,
+                        title = tr("代码审查", "Code Review"),
+                        subtitle = tr("审查未提交改动", "Review changes"),
+                        enabled = hasActiveThread,
+                        onClick = { onDismiss(); onStartReview() },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    WorkflowGridTile(
+                        icon = Lucide.Target,
+                        title = tr("长期目标", "Goal (/goal)"),
+                        subtitle = tr("多轮自主推进", "Autonomous goal"),
+                        onClick = { onDismiss(); onOpenGoalEditor() },
+                        modifier = Modifier.weight(1f),
+                    )
+                    WorkflowGridTile(
+                        icon = Lucide.Bot,
+                        title = tr("子代理中心", "Subagents"),
+                        subtitle = tr("多代理并行切换", "Multi-agent tree"),
+                        onClick = { onDismiss(); onOpenAgentsCenter() },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    WorkflowGridTile(
+                        icon = Lucide.Paperclip,
+                        title = tr("线程附件", "Attachments"),
+                        subtitle = tr("持久附件与护航", "Context & Guardian"),
+                        onClick = { onDismiss(); onOpenAttachments() },
+                        modifier = Modifier.weight(1f),
+                    )
+                    WorkflowGridTile(
+                        icon = Lucide.Zap,
+                        title = tr("压缩上下文", "Compact"),
+                        subtitle = tr("释放窗口额度", "Free context window"),
+                        enabled = hasActiveThread,
+                        onClick = { onDismiss(); onCompactContext() },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(codexSquircle(12.dp))
+                        .background(p.surface)
+                        .border(0.5.dp, p.borderLight, codexSquircle(12.dp))
+                        .clickable { onDismiss(); onOpenSlashCommands() }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(Lucide.Terminal, null, tint = p.accent, modifier = Modifier.size(16.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = tr("全部斜杠命令（/）", "All Slash Commands (/)"),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+                            color = p.ink,
+                        )
+                        Text(
+                            text = tr("浏览所有 /命令 与 !shell 快捷指令", "Browse all /commands & !shell shortcuts"),
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                            color = p.inkMuted,
+                        )
+                    }
+                    Text(
+                        text = "/",
+                        style = CodexTabularMonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                        color = p.inkMuted,
+                    )
+                }
             }
         }
     }
@@ -286,8 +323,9 @@ internal fun ComposerPermissionsSheet(
                     )
                     permissionProfiles.forEach { prof ->
                         HorizontalDivider(color = p.borderLight, thickness = 0.5.dp)
+                        val cleanLabel = formatPermissionProfileLabel(prof.id)
                         ProfileRow(
-                            title = prof.id,
+                            title = cleanLabel,
                             subtitle = prof.description.orEmpty().ifBlank {
                                 if (prof.allowed) tr("可用权限配置档", "Allowed permission profile")
                                 else tr("受限配置档", "Restricted profile")
@@ -668,59 +706,64 @@ private fun QuickToolCard(
 }
 
 @Composable
-private fun ToolActionRow(
+private fun WorkflowGridTile(
     icon: ImageVector,
     title: String,
     subtitle: String,
-    badge: String? = null,
-    tint: Color = LocalCodexPalette.current.inkSecondary,
+    active: Boolean = false,
     enabled: Boolean = true,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val p = LocalCodexPalette.current
+    val shape = codexSquircle(12.dp)
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = modifier
+            .clip(shape)
+            .background(if (active) p.accentSoft else p.surface)
+            .border(
+                width = if (active) 0.9.dp else 0.5.dp,
+                color = if (active) p.accent.copy(alpha = 0.6f) else p.borderLight,
+                shape = shape,
+            )
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(
-            icon,
-            null,
-            tint = if (enabled) tint else p.inkMuted.copy(alpha = 0.45f),
-            modifier = Modifier.size(16.dp),
-        )
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(codexSquircle(8.dp))
+                .background(if (active) p.accent.copy(alpha = 0.16f) else p.surfaceWell),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                icon,
+                null,
+                tint = when {
+                    !enabled -> p.inkMuted.copy(alpha = 0.45f)
+                    active -> p.accent
+                    else -> p.inkSecondary
+                },
+                modifier = Modifier.size(14.dp),
+            )
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
-                color = if (enabled) p.ink else p.inkMuted,
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                color = if (enabled) (if (active) p.accent else p.ink) else p.inkMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                color = p.inkMuted,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = if (active) p.accent.copy(alpha = 0.85f) else p.inkMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-        }
-        if (!badge.isNullOrBlank()) {
-            Box(
-                modifier = Modifier
-                    .clip(codexSquircle(CodexRadii.Pill))
-                    .background(p.accentSoft)
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
-            ) {
-                Text(
-                    text = badge,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                    color = p.accent,
-                )
-            }
         }
     }
 }

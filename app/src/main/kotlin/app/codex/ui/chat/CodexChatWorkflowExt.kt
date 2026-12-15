@@ -103,6 +103,36 @@ fun CodexChatController.setPermissionProfile(profileId: String?) {
     syncActiveTurnSettings()
 }
 
+/**
+ * Upstream `codex app-server` strictly rejects `turn/start` requests that specify BOTH
+ * `permissions` and `sandboxPolicy` (`permissions cannot be combined with sandboxPolicy`).
+ * Keep them mutually exclusive: when a server permission profile is selected, omit `sandboxPolicy`.
+ */
+internal fun resolveTurnSandboxAndPermissions(
+    isRemote: Boolean,
+    selectedPermissionProfile: String?,
+): Pair<SandboxPolicy?, String?> {
+    val cleanProfile = selectedPermissionProfile?.trim()?.takeIf { it.isNotEmpty() }
+    if (cleanProfile != null) return null to cleanProfile
+    val sandbox = if (isRemote) null else SandboxPolicy.ExternalSandbox(NetworkAccess.Enabled)
+    return sandbox to null
+}
+
+/**
+ * Formats upstream permission profile identifiers (e.g. `:danger-full-access`, `:workspace-write`,
+ * `:read-only`) into clean human-readable labels without raw leading colons.
+ */
+internal fun formatPermissionProfileLabel(rawProfile: String?): String {
+    val clean = rawProfile?.trim()?.removePrefix(":")?.trim().orEmpty()
+    if (clean.isEmpty()) return ""
+    return when (clean.lowercase()) {
+        "danger-full-access", "full-access" -> tr("完全访问", "Full Access")
+        "workspace-write" -> tr("工作区可写", "Workspace Write")
+        "read-only", "readonly" -> tr("只读沙箱", "Read-Only")
+        else -> clean
+    }
+}
+
 fun CodexChatController.loadEarlierTurns() {
     val s = session.value
     val tid = s.activeThreadId ?: return
@@ -134,6 +164,11 @@ fun CodexChatController.approvePlanAndImplement(context: Context, planMarkdown: 
             setPlanMode(false)
             val cfg = ui.value
             val cur = session.value
+            val remote = (CodexAppServerHost.shared.status.value as? CodexAppServerHost.HostStatus.Connected)?.isRemote == true
+            val (resolvedSandbox, resolvedPermissions) = resolveTurnSandboxAndPermissions(
+                isRemote = remote,
+                selectedPermissionProfile = cfg.selectedPermissionProfile,
+            )
             client.turns.start(
                 TurnStartParams(
                     threadId = tid,
@@ -141,7 +176,8 @@ fun CodexChatController.approvePlanAndImplement(context: Context, planMarkdown: 
                     cwd = cur.activeCwd ?: defaultGuestWorkspace(context),
                     approvalPolicy = cfg.approvalPolicy,
                     approvalsReviewer = cfg.approvalsReviewer,
-                    sandboxPolicy = SandboxPolicy.ExternalSandbox(NetworkAccess.Enabled),
+                    sandboxPolicy = resolvedSandbox,
+                    permissions = resolvedPermissions,
                     model = cur.activeModel,
                     effort = cfg.effectiveEffort,
                     serviceTier = cfg.serviceTier,

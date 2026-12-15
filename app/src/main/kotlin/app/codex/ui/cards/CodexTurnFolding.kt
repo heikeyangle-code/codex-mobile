@@ -150,8 +150,8 @@ internal fun buildCodexChatFeed(
         if (buffer.size == 1) {
             out.add(ChatFeedEntry.SingleItem(buffer[0]))
         } else {
-            val anyInProgress = buffer.any { !it.completed }
-            val isLive = anyInProgress || (isTrailing && turnInFlight)
+            val anyInProgress = turnInFlight && buffer.any { !it.completed }
+            val isLive = turnInFlight && (anyInProgress || isTrailing)
             val durationMs = computeGroupDurationMs(buffer)
             out.add(
                 ChatFeedEntry.ActivityGroup(
@@ -244,6 +244,7 @@ private fun formatActivityDuration(ms: Long): String {
 @Composable
 internal fun TurnActivityAccordionCard(
     group: ChatFeedEntry.ActivityGroup,
+    turnInFlight: Boolean = false,
     autoReviews: Map<String, AutoApprovalReviewInfo>,
     capabilities: CodexVisualCapabilities,
     speakingItemId: String?,
@@ -407,6 +408,7 @@ internal fun TurnActivityAccordionCard(
                 group.items.forEach { item ->
                     CodexTranscriptCard(
                         item = item,
+                        turnInFlight = turnInFlight && group.isLive,
                         autoReview = autoReviews[item.id],
                         capabilities = capabilities,
                         speakingItemId = speakingItemId,

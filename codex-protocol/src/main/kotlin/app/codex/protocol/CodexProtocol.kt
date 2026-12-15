@@ -703,18 +703,19 @@ object CodexStateReducer {
         cwd: String? = null,
         turnsBackwardsCursor: String? = null,
     ): CodexSessionState {
-        val hydrated = mutableListOf<TranscriptItem>()
-        for (turn in thread.turns) {
-            val turnCompleted = turn.status != "inProgress"
-            for (itemObj in turn.items) {
-                parseItemObject(itemObj, completed = turnCompleted, turnId = turn.id)?.let { hydrated.add(it) }
-            }
-        }
         val inFlight = thread.turns.lastOrNull()?.status == "inProgress"
         val rawStatus = thread.status?.let { elem ->
             (elem as? JsonObject)?.get("type")?.jsonPrimitive?.contentOrNull
                 ?: runCatching { elem.jsonPrimitive.contentOrNull }.getOrNull()
         } ?: if (inFlight) "active" else "idle"
+        val hydrated = mutableListOf<TranscriptItem>()
+        val lastTurnIndex = thread.turns.lastIndex
+        thread.turns.forEachIndexed { idx, turn ->
+            val turnCompleted = !inFlight || idx < lastTurnIndex || turn.status != "inProgress"
+            for (itemObj in turn.items) {
+                parseItemObject(itemObj, completed = turnCompleted, turnId = turn.id)?.let { hydrated.add(it) }
+            }
+        }
         return state.copy(
             activeThreadId = thread.id,
             activeThreadName = thread.displayTitle,
@@ -843,11 +844,15 @@ object CodexStateReducer {
                 }
                 val resting = statusStr.equals("resting", ignoreCase = true) ||
                     statusStr.equals("sleeping", ignoreCase = true)
+                val becameIdle = statusStr.equals("idle", ignoreCase = true) || resting
+                val now = notification.emittedAtMs ?: System.currentTimeMillis()
                 state.copy(
                     threadStatus = statusStr,
                     threadStatusByThread = nextStatuses,
                     isPersistentResting = resting,
-                    turnInFlight = if (statusStr.equals("idle", ignoreCase = true) || resting) false else state.turnInFlight,
+                    turnInFlight = if (becameIdle) false else state.turnInFlight,
+                    turnStartedAtMs = if (becameIdle) null else state.turnStartedAtMs,
+                    items = if (becameIdle) finalizeInProgressItems(state.items, now) else state.items,
                 )
             }
 
@@ -973,6 +978,7 @@ object CodexStateReducer {
                     threadStatus = "idle",
                     lastTurnDurationMs = elapsed ?: state.lastTurnDurationMs,
                     turnStartedAtMs = null,
+                    items = finalizeInProgressItems(state.items, now),
                     safetyBuffering = null,
                     authRecoveryMessage = null,
                     transientRetryMessage = null,
@@ -1438,9 +1444,12 @@ object CodexStateReducer {
             }
 
             CodexMethods.NOTIFY_THREAD_REVERTED -> {
+                val now = notification.emittedAtMs ?: System.currentTimeMillis()
                 state.copy(
                     threadReloadEpoch = state.threadReloadEpoch + 1L,
                     turnInFlight = false,
+                    turnStartedAtMs = null,
+                    items = finalizeInProgressItems(state.items, now),
                 )
             }
 
@@ -1491,9 +1500,10 @@ object CodexStateReducer {
             CodexMethods.NOTIFY_CONFIG_WARNING -> {
                 val msg = obj["message"]?.jsonPrimitive?.contentOrNull
                     ?: obj["summary"]?.jsonPrimitive?.contentOrNull
-                val isExpectedCustomModelMetadataNotice = msg != null &&
-                    msg.contains("Model metadata for") &&
-                    msg.contains("not found. Defaulting to fallback metadata")
+                val isExpectedCustomModelMetadataNotice = msg != null && (
+                    (msg.contains("Model metadata for") && msg.contains("not found. Defaulting to fallback metadata")) ||
+                        (msg.contains("Code Mode is enabled") && msg.contains("does not advertise Code Mode support"))
+                    )
                 if (msg != null && !isExpectedCustomModelMetadataNotice) {
                     state.copy(lastWarningMessage = msg)
                 } else {
@@ -1509,7 +1519,14 @@ object CodexStateReducer {
                 if (willRetry) {
                     state.copy(transientRetryMessage = msg)
                 } else {
-                    state.copy(lastErrorMessage = msg, transientRetryMessage = null)
+                    val now = notification.emittedAtMs ?: System.currentTimeMillis()
+                    state.copy(
+                        turnInFlight = false,
+                        turnStartedAtMs = null,
+                        items = finalizeInProgressItems(state.items, now),
+                        lastErrorMessage = msg,
+                        transientRetryMessage = null,
+                    )
                 }
             }
 
@@ -1529,6 +1546,21 @@ object CodexStateReducer {
 
     fun onServerRequestAnswered(state: CodexSessionState, id: RequestId): CodexSessionState =
         state.copy(pendingRequests = state.pendingRequests.filterNot { it.id == id })
+
+    private fun finalizeInProgressItems(items: List<TranscriptItem>, nowMs: Long): List<TranscriptItem> {
+        if (items.none { !it.completed }) return items
+        return items.map { item ->
+            if (item.completed) {
+                item
+            } else {
+                item.copy(
+                    completed = true,
+                    status = if (item.status.equals("inProgress", ignoreCase = true)) "completed" else item.status,
+                    completedAtMs = item.completedAtMs ?: nowMs,
+                )
+            }
+        }
+    }
 
     private fun upsertItem(
         state: CodexSessionState,
