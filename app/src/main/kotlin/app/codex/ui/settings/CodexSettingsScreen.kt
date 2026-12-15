@@ -623,7 +623,8 @@ private fun SettingsHomeView(
                     Column {
                         val phaseText = when (rt.phase) {
                             CodexRuntimeController.BootPhase.Ready -> tr("就绪", "Ready")
-                            CodexRuntimeController.BootPhase.Booting -> tr("启动中", "Booting")
+                            CodexRuntimeController.BootPhase.Booting -> tr("部署中", "Booting")
+                            CodexRuntimeController.BootPhase.AwaitingSystemChoice -> tr("待选择", "Setup")
                             CodexRuntimeController.BootPhase.Error -> tr("异常", "Error")
                             CodexRuntimeController.BootPhase.Idle -> tr("待命", "Idle")
                         }

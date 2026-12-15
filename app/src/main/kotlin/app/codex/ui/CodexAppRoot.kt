@@ -61,6 +61,7 @@ import app.codex.ui.effects.rememberCodexHaptics
 import app.codex.ui.effects.rememberCodexVisualCapabilities
 import app.codex.ui.models.CodexModelsScreen
 import app.codex.ui.runtime.CodexRuntimeController
+import app.codex.ui.runtime.CodexRuntimeSetupOverlay
 import app.codex.ui.settings.CodexSettingsPage
 import app.codex.ui.settings.CodexSettingsScreen
 import app.codex.ui.theme.LocalCodexPalette
@@ -123,6 +124,7 @@ fun CodexAppRoot(
     val session by chatController.session.collectAsState()
     val chatUi by chatController.ui.collectAsState()
     val sidebarUi by CodexSidebarController.shared.state.collectAsState()
+    val runtimeUi by runtimeController.state.collectAsState()
 
     fun navigateTo(route: CodexRoute) {
         if (backStack.lastOrNull() == route) return
@@ -408,5 +410,17 @@ fun CodexAppRoot(
                 onDismiss = { showCommandPalette = false },
             )
         }
+
+        CodexRuntimeSetupOverlay(
+            state = runtimeUi,
+            hazeState = rootHazeState,
+            capabilities = capabilities,
+            onSelectInitialSystem = { target -> runtimeController.selectInitialSystem(ctx, target) },
+            onRetry = { runtimeController.retryCurrentSystem(ctx) },
+            onFallbackToSystem = { target -> runtimeController.fallbackToSystem(ctx, target) },
+            onMinimize = { runtimeController.minimizeSetupOverlay() },
+            onExpand = { runtimeController.expandSetupOverlay() },
+            onDismiss = { runtimeController.dismissSetupOverlay() },
+        )
     }
 }

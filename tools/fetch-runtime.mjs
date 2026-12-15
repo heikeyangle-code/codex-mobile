@@ -474,6 +474,11 @@ async function main() {
       archive: join(ASSETS, `codex-cli${PAYLOAD_SUFFIX}`),
       literal: ["rootfs/usr/local/bin/codex"],
     },
+    {
+      name: "codex-code-mode-host",
+      archive: join(ASSETS, `codex-code-mode-host${PAYLOAD_SUFFIX}`),
+      literal: ["rootfs/usr/local/bin/codex-code-mode-host"],
+    },
     ...PROROOT_JNI_PAYLOAD.map((item) => ({
       name: item.to,
       archive: join(JNI, item.to),

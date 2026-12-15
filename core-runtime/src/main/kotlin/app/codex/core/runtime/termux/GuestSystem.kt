@@ -17,9 +17,8 @@ import app.codex.core.i18n.tr
  *    with zero container translation overhead.
  *
  * The two systems are strictly isolated at the filesystem, environment variable, package
- * manager (Ubuntu `apt`/glibc vs Termux `pkg`/Bionic), user Pi data (`~/.codex` & `~/projects`),
- * and runtime-engine boundaries, while seamlessly sharing the Android App native Device Bridge
- * (Media, Video Edit, GPU Shaders, Headless Browser, Shizuku) and `/sdcard`.
+ * manager (Ubuntu `apt`/glibc vs Termux `pkg`/Bionic), user Codex data (`~/.codex` & `~/projects`),
+ * and runtime-engine boundaries, sharing only external storage (`/sdcard`) with the host app.
  */
 enum class GuestSystem {
     Ubuntu,

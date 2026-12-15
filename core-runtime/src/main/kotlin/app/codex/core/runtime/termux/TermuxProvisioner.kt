@@ -92,6 +92,9 @@ class TermuxProvisioner(
                 if (!paths.aptConfFile.isFile) {
                     TermuxRelocation.installAptRelocationHook(paths)
                 }
+                if (hasBundledCodeModeHostAsset() && !isCodeModeHostInstalled(paths)) {
+                    installCodeModeHostAssetIfPresent()
+                }
                 File(paths.projectsRoot, "default").mkdirs()
                 return
             }
@@ -133,10 +136,14 @@ class TermuxProvisioner(
         if (rebuild) {
             wipeVolatileTermuxTree()
         } else if (repair) {
-            // Non-destructive repair: re-install Codex Termux binary and APT relocation hook
-            // while preserving bootstrap, installed pkg packages, and $HOME user data.
+            // Non-destructive repair: re-install Codex Termux binary, Code Mode host, missing
+            // optional toolchain binaries (node / fd), and APT relocation hook while preserving
+            // bootstrap, installed pkg packages, and $HOME user data.
             runCatching { paths.codexStampFile.delete() }
             runCatching { paths.readyStampFile.delete() }
+            if (!hasNodeRuntime(paths) || !File(paths.bin, "fd").isFile) {
+                runCatching { paths.toolchainStampFile.delete() }
+            }
         }
         paths.prepareSkeleton()
         if (TermuxBootstrapInstaller.isInstalled(paths) && (repair || !hasNativeToolchain(paths))) {
@@ -204,6 +211,16 @@ class TermuxProvisioner(
                 emit(3, tr("部署 Codex Termux 原生引擎", "Installing native Codex binary"), detail, sub, ProvisionStage.CodexBinary.phaseKey)
             }
         } else {
+            if (hasBundledCodeModeHostAsset() && !isCodeModeHostInstalled(paths)) {
+                emit(
+                    3,
+                    tr("补装 Code Mode 运行时", "Deploying Code Mode host"),
+                    tr("解压 codex-code-mode-host 静态组件", "Extracting codex-code-mode-host binary"),
+                    0.5f,
+                    ProvisionStage.CodexBinary.phaseKey,
+                )
+                installCodeModeHostAssetIfPresent()
+            }
             emit(
                 3,
                 tr("Codex 原生引擎已就绪", "Native Codex binary ready"),
@@ -792,13 +809,14 @@ class TermuxProvisioner(
      * recursive copy (never Kotlin `copyRecursively`, which dereferences symlinks and drops modes).
      */
 
+    private fun hasBundledCodeModeHostAsset(): Boolean = runCatching {
+        appContext.assets.open("runtime/codex-code-mode-host.tgz").close()
+        true
+    }.getOrDefault(false)
+
     private fun installCodeModeHostAssetIfPresent() {
         val assetPath = "runtime/codex-code-mode-host.tgz"
-        val hasAsset = runCatching {
-            appContext.assets.open(assetPath).close()
-            true
-        }.getOrDefault(false)
-        if (!hasAsset) return
+        if (!hasBundledCodeModeHostAsset()) return
         val hostStage = File(paths.root, ".code-mode-host-stage")
         try {
             if (hostStage.exists()) hostStage.deleteRecursively()
@@ -1170,6 +1188,12 @@ class TermuxProvisioner(
 
         fun hasNativeToolchain(paths: TermuxPaths): Boolean =
             File(paths.bin, "rg").isFile && File(paths.bin, "git").isFile
+
+        fun hasNodeRuntime(paths: TermuxPaths): Boolean =
+            paths.nodeBinary.isFile && paths.nodeBinary.canExecute()
+
+        fun isCodeModeHostInstalled(paths: TermuxPaths): Boolean =
+            File(paths.bin, "codex-code-mode-host").let { it.isFile && it.canExecute() }
 
         fun isToolchainReady(paths: TermuxPaths): Boolean =
             hasNativeToolchain(paths) && paths.toolchainStampFile.isFile

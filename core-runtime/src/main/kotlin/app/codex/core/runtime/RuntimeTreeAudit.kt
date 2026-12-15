@@ -107,6 +107,7 @@ object RuntimeTreeAudit {
         "fd" -> listOf(Requirement("usr/local/bin/fd", executable = true))
         "git" -> listOf(Requirement("usr/bin/git", executable = true))
         "codex-cli" -> listOf(Requirement("usr/local/bin/codex", executable = true))
+        "codex-code-mode-host" -> listOf(Requirement("usr/local/bin/codex-code-mode-host", executable = true))
         else -> emptyList()
     }
 

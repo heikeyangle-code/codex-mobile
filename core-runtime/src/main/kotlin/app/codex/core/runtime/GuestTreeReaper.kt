@@ -13,7 +13,7 @@ import java.io.File
  * ## What was wrong before
  *
  * Every stop site called `process.destroyForcibly()` on the **direct child only**
- * (`RuntimeSelfCheck`, `GuestCommand`, `DeviceShell`), and on proot that was enough
+ * (`RuntimeSelfCheck`, `GuestCommand`, `PtyLauncher`), and on proot that was enough
  * because `--kill-on-exit` made the proot process take its tree with it. proroot's
  * launcher is a long-lived parent of every guest process (§1.3: `libproroot.so →
  * bash → node`), so the same call would leave `bash` and the Node engine running

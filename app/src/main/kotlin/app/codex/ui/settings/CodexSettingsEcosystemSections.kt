@@ -824,11 +824,57 @@ internal fun CodexSettingsSystemTab(
                             }
                         }
                     }
-                    Text(
-                        text = rt.stepDetail.ifBlank { rt.stepLabel }.ifBlank { "${rt.activeSystem.name} · ${rt.activeEngine.name}" },
-                        style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
-                        color = p.inkMuted,
-                    )
+                    // Status badges for both isolated systems + Code Mode / Node telemetry
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val ubuntuBadge = if (rt.ubuntuInstalled) tr("Ubuntu 已就绪", "Ubuntu Ready") else tr("Ubuntu 未部署", "Ubuntu Not Installed")
+                        val termuxBadge = when {
+                            !rt.termuxCapability.supported -> tr("Termux 需 sideload28", "Termux needs sideload28")
+                            rt.termuxInstalled -> tr("Termux 已就绪", "Termux Ready")
+                            else -> tr("Termux 未部署", "Termux Not Installed")
+                        }
+                        CodexChip(text = ubuntuBadge, selected = rt.ubuntuInstalled, onClick = {})
+                        CodexChip(text = termuxBadge, selected = rt.termuxInstalled, onClick = {})
+                        if (rt.codeModeHostPresent) {
+                            CodexChip(text = "Code Mode", selected = true, onClick = {})
+                        }
+                        if (rt.activeSystem == GuestSystem.Termux && !rt.termuxNodePresent && rt.phase == CodexRuntimeController.BootPhase.Ready) {
+                            CodexChip(
+                                text = tr("缺少 Node (点击修复)", "Node Missing (Repair)"),
+                                selected = false,
+                                onClick = { rtController.boot(ctx, repair = true, presentOverlay = true) },
+                            )
+                        }
+                    }
+                    if (rt.phase == CodexRuntimeController.BootPhase.Booting) {
+                        val pct = (rt.progressFraction * 100f).toInt().coerceIn(0, 99)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "${rt.stepLabel.ifBlank { tr("正在部署…", "Provisioning…") }} ($pct%)",
+                                style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
+                                color = p.accent,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = tr("查看进度", "Details"),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = p.accent,
+                                modifier = Modifier.clickable { rtController.expandSetupOverlay() },
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = rt.stepDetail.ifBlank { rt.stepLabel }.ifBlank { "${rt.activeSystem.name} · ${rt.activeEngine.name}" },
+                            style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
+                            color = p.inkMuted,
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         SecondaryAction(
                             text = tr("重启服务", "Restart Server"),
@@ -838,7 +884,7 @@ internal fun CodexSettingsSystemTab(
                         SecondaryAction(
                             text = tr("无损修复", "Repair Runtime"),
                             modifier = Modifier.weight(1f),
-                            onClick = { rtController.boot(ctx, repair = true) },
+                            onClick = { rtController.boot(ctx, repair = true, presentOverlay = true) },
                         )
                     }
                 }

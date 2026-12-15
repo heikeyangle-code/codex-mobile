@@ -401,7 +401,7 @@ class RuntimeProvisioner(
                 // slow path on every boot. [extractEngine] already treats a missing engine
                 // asset as provisionable. On a first install the branches above still
                 // include it, which is what creates `<rootfs>/opt/pi`.
-                if (payload.name == ENGINE_ARCHIVE && !assetExists("runtime/$ENGINE_ARCHIVE")) {
+                if (!payload.required && !assetExists("runtime/${payload.name}")) {
                     return@filter false
                 }
                 stateDigests[payload] != packagedDigests[payload]
@@ -594,7 +594,7 @@ class RuntimeProvisioner(
             // `extractEngine` treats that as provisionable (a hand-assembled package), and
             // the host's own "引擎未安装" check is the card for it.
             val meta = payloadMetaName(payload)
-            val gated = !(payload.name == ENGINE_ARCHIVE && !assetExists("runtime/$ENGINE_ARCHIVE"))
+            val gated = !(!payload.required && !assetExists("runtime/${payload.name}"))
             if (gated) {
                 val problems = RuntimeTreeAudit.failures(paths.rootfs, RuntimeTreeAudit.requirementsFor(meta))
                 if (problems.isNotEmpty()) {
@@ -1020,6 +1020,7 @@ class RuntimeProvisioner(
             FD_ARCHIVE -> installTool(FD_ARCHIVE, "fd")
             GIT_ARCHIVE -> installGit()
             ENGINE_ARCHIVE -> extractEngine()
+            CODE_MODE_HOST_ARCHIVE -> extractCodeModeHost()
             else -> throw ProvisioningException("unknown payload ${payload.name}")
         }
     }
@@ -1032,6 +1033,7 @@ class RuntimeProvisioner(
         FD_ARCHIVE -> tr("安装 fd 文件查找工具", "Installing fd")
         GIT_ARCHIVE -> tr("安装 Git 版本控制", "Installing Git")
         ENGINE_ARCHIVE -> tr("部署官方 Codex 引擎", "Deploying official Codex CLI")
+        CODE_MODE_HOST_ARCHIVE -> tr("部署 Code Mode 运行时", "Deploying Code Mode host")
         else -> tr("解压 ${payload.name}", "Unpacking ${payload.name}")
     }
 
@@ -1042,6 +1044,7 @@ class RuntimeProvisioner(
         FD_ARCHIVE -> "fd"
         GIT_ARCHIVE -> "git"
         ENGINE_ARCHIVE -> "engine"
+        CODE_MODE_HOST_ARCHIVE -> "code-mode"
         else -> "runtime"
     }
 
@@ -2197,25 +2200,27 @@ class RuntimeProvisioner(
         } finally {
             runCatching { deleteTreeInsideVolatile(staging, "codex-cli staging") }
         }
-        if (assetExists("runtime/$CODE_MODE_HOST_ARCHIVE")) {
-            val hostStage = File(paths.runtime, ".stage-code-mode-host")
-            deleteTreeInsideVolatile(hostStage, "code-mode-host staging")
-            try {
-                extractAsset(CODE_MODE_HOST_ARCHIVE, hostStage)
-                val hostBin = hostStage.walkTopDown()
-                    .filter { it.isFile && (it.name == "codex-code-mode-host" || it.name.startsWith("codex-code-mode-host-")) }
-                    .maxByOrNull { it.length() }
-                if (hostBin != null) {
-                    val hostDest = File(localBin, "codex-code-mode-host")
-                    if (hostDest.exists()) hostDest.delete()
-                    if (!hostBin.renameTo(hostDest)) hostBin.copyTo(hostDest, overwrite = true)
-                    hostDest.setExecutable(true, false)
-                }
-            } finally {
-                runCatching { deleteTreeInsideVolatile(hostStage, "code-mode-host staging") }
-            }
-        }
         ensureDefaultCodexConfig(paths.ubuntuCodexHome)
+    }
+
+    private fun extractCodeModeHost() {
+        if (!assetExists("runtime/$CODE_MODE_HOST_ARCHIVE")) return
+        val localBin = File(paths.rootfs, "usr/local/bin").also { it.mkdirs() }
+        val hostStage = File(paths.runtime, ".stage-code-mode-host")
+        deleteTreeInsideVolatile(hostStage, "code-mode-host staging")
+        try {
+            extractAsset(CODE_MODE_HOST_ARCHIVE, hostStage)
+            val hostBin = hostStage.walkTopDown()
+                .filter { it.isFile && (it.name == "codex-code-mode-host" || it.name.startsWith("codex-code-mode-host-")) }
+                .maxByOrNull { it.length() }
+                ?: throw ProvisioningException("codex-code-mode-host binary not found in $CODE_MODE_HOST_ARCHIVE")
+            val hostDest = File(localBin, "codex-code-mode-host")
+            if (hostDest.exists()) hostDest.delete()
+            if (!hostBin.renameTo(hostDest)) hostBin.copyTo(hostDest, overwrite = true)
+            hostDest.setExecutable(true, false)
+        } finally {
+            runCatching { deleteTreeInsideVolatile(hostStage, "code-mode-host staging") }
+        }
     }
 
     private fun ensureDefaultCodexConfig(codexHome: File) {
@@ -2611,6 +2616,7 @@ class RuntimeProvisioner(
             Payload(FD_ARCHIVE, required = true),
             Payload(GIT_ARCHIVE, required = true),
             Payload(ENGINE_ARCHIVE, required = false),
+            Payload(CODE_MODE_HOST_ARCHIVE, required = false),
         )
 
         /**

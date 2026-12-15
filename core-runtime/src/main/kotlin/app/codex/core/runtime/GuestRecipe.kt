@@ -339,10 +339,8 @@ object GuestRecipe {
         //
         // Source: docs/proroot-research.md §10.3, which records it from DSH App's
         // AGENTS.md ("其默认 link+unlink 缓存会在 --link2symlink 下首次悬空").
-        // The device shell (`bridge/DeviceShell.kt`) is deliberately **not** a
-        // caller: it runs `/system/bin/sh` as the app's own uid and clears its
-        // environment on purpose (`DeviceShell.kt:57-63`), so no guest Node runs
-        // there and the variable would be meaningless host clutter.
+        // Termux and host-side Android processes are deliberately **not** callers
+        // of this function so glibc/container variables never leak outside Ubuntu.
         put("NARB_DISABLE_NATIVE_CACHE", "1")
         put("HOME", "/root")
         put("TMPDIR", "/tmp")

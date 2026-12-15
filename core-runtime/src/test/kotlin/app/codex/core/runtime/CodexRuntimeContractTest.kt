@@ -104,4 +104,38 @@ class CodexRuntimeContractTest {
         assertTrue(config.isFile)
         assertEquals("model = \"gpt-5.4\"\n", config.readText())
     }
+
+    @Test
+    fun dualSystemSwitchStateNeverBricksCommittedBaseline() {
+        val initial = DualSystemSwitchState(committedSystem = GuestSystem.Ubuntu)
+        val switching = initial.beginSwitch(GuestSystem.Termux)
+        assertEquals(GuestSystem.Ubuntu, switching.committedSystem)
+        assertEquals(GuestSystem.Termux, switching.targetSystem)
+        assertTrue(switching.isSwitching)
+
+        val fallback = switching.fallbackCandidate(
+            failedSystem = GuestSystem.Termux,
+            ubuntuReady = true,
+            termuxReady = false,
+            termuxSupported = true,
+        )
+        assertEquals(GuestSystem.Ubuntu, fallback?.system)
+        assertEquals(true, fallback?.isReturnFromSwitch)
+
+        val recovered = switching.fallbackTo(GuestSystem.Ubuntu)
+        assertEquals(GuestSystem.Ubuntu, recovered.targetSystem)
+        assertFalse(recovered.isSwitching)
+
+        val committed = switching.commitReady()
+        assertEquals(GuestSystem.Termux, committed.committedSystem)
+        assertFalse(committed.isSwitching)
+    }
+
+    @Test
+    fun codeModeHostIsTrackedByRuntimeTreeAudit() {
+        val reqs = RuntimeTreeAudit.requirementsFor("codex-code-mode-host")
+        assertEquals(1, reqs.size)
+        assertEquals("usr/local/bin/codex-code-mode-host", reqs.first().path)
+        assertTrue(reqs.first().executable)
+    }
 }
