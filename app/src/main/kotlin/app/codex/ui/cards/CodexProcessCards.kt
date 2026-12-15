@@ -38,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -110,15 +111,10 @@ internal fun ReasoningTimelineRow(
     val p = LocalCodexPalette.current
     val toggleAnchor = LocalRowToggleAnchor.current
     val streaming = !item.completed
-    var expanded by remember(item.id) { mutableStateOf(streaming) }
-    var userToggled by remember(item.id) { mutableStateOf(false) }
-
-    // Auto-collapse once reasoning completes (1:1 Codex Desktop rhythm) unless user explicitly opened it.
-    LaunchedEffect(item.completed) {
-        if (item.completed && !userToggled) {
-            expanded = false
-        }
-    }
+    // 1:1 Codex Desktop mobile-tuned rhythm: collapsed by default both while thinking and after completion,
+    // persisting manual expand/collapse across LazyColumn recycling via rememberSaveable.
+    var expanded by rememberSaveable(item.id) { mutableStateOf(false) }
+    var userToggled by rememberSaveable(item.id) { mutableStateOf(false) }
 
     // Live ticking seconds while thinking.
     var liveElapsedMs by remember(item.id) { mutableLongStateOf(item.computedDurationMs ?: 0L) }
@@ -278,11 +274,12 @@ internal fun CommandExecutionRow(
     }
     val isQuietExploration = semantic.isExploration && !running && isSuccess && autoReview == null
 
-    var expanded by remember(item.id) { mutableStateOf(running && !semantic.isExploration) }
-    var userToggled by remember(item.id) { mutableStateOf(false) }
+    // Collapsed by default while running and on success; only auto-surfaces error output on non-zero exit.
+    var expanded by rememberSaveable(item.id) { mutableStateOf(false) }
+    var userToggled by rememberSaveable(item.id) { mutableStateOf(false) }
     LaunchedEffect(item.completed, isSuccess) {
-        if (item.completed && !userToggled) {
-            expanded = !isSuccess
+        if (item.completed && !isSuccess && !userToggled) {
+            expanded = true
         }
     }
 

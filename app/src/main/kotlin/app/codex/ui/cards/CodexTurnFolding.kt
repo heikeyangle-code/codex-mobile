@@ -26,6 +26,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -264,13 +265,21 @@ internal fun TurnActivityAccordionCard(
     onQuickReply: (String) -> Unit,
 ) {
     val p = LocalCodexPalette.current
-    var expanded by remember(group.stableKey) { mutableStateOf(group.isLive) }
-    var userToggled by remember(group.stableKey) { mutableStateOf(false) }
+    // 1:1 latest Codex Desktop (#46794): routine activity stays collapsed by default both while live and after completion.
+    var expanded by rememberSaveable(group.stableKey) { mutableStateOf(false) }
+    var userToggled by rememberSaveable(group.stableKey) { mutableStateOf(false) }
 
-    LaunchedEffect(group.isLive) {
-        if (!userToggled) {
-            expanded = group.isLive
-        }
+    val latestStepPreview = remember(group.items) {
+        val last = group.items.lastOrNull() ?: return@remember null
+        when (last.type) {
+            ThreadItemType.CommandExecution -> last.command?.trim()?.lineSequence()?.firstOrNull()?.take(68)
+            ThreadItemType.FileChange -> last.filePaths.firstOrNull()?.substringAfterLast('/')
+            ThreadItemType.WebSearch -> last.webSearchAction?.query?.take(68) ?: last.summary.take(68)
+            ThreadItemType.McpToolCall, ThreadItemType.DynamicToolCall ->
+                listOfNotNull(last.serverName, last.toolName).joinToString(" · ").take(68)
+            ThreadItemType.Reasoning -> last.summary.trim().lineSequence().firstOrNull()?.replace("**", "")?.take(68)
+            else -> last.summary.trim().lineSequence().firstOrNull()?.take(68)
+        }?.takeIf { it.isNotBlank() }
     }
 
     val cmdCount = remember(group.items) { group.items.count { it.type == ThreadItemType.CommandExecution } }
@@ -363,6 +372,17 @@ internal fun TurnActivityAccordionCard(
             )
         }
 
+        if (!expanded && group.isLive && !latestStepPreview.isNullOrBlank()) {
+            Text(
+                text = latestStepPreview,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                color = p.inkMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 20.dp, top = 1.dp, bottom = 2.dp),
+            )
+        }
+
         AnimatedVisibility(
             visible = expanded,
             enter = fadeIn() + expandVertically(),
@@ -425,7 +445,7 @@ internal fun ChangedFilesSummaryCard(
     onOpenFileAtLine: (path: String, line: Int?) -> Unit,
 ) {
     val p = LocalCodexPalette.current
-    var expanded by remember(summary.stableKey) { mutableStateOf(summary.files.size <= 3) }
+    var expanded by rememberSaveable(summary.stableKey) { mutableStateOf(false) }
     val shape = codexSquircle(CodexRadii.Card)
 
     Column(

@@ -84,6 +84,7 @@ import com.composables.icons.lucide.FileCode2
 import com.composables.icons.lucide.GitFork
 import com.composables.icons.lucide.Image
 import com.composables.icons.lucide.Link2
+import com.composables.icons.lucide.Ellipsis
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.Moon
@@ -523,17 +524,11 @@ private fun AgentMessageRow(
     val p = LocalCodexPalette.current
     val ctx = LocalContext.current
     var copied by remember { mutableStateOf(false) }
-    var copiedLink by remember { mutableStateOf(false) }
+    var showMoreSheet by remember { mutableStateOf(false) }
     LaunchedEffect(copied) {
         if (copied) {
             delay(1_800L)
             copied = false
-        }
-    }
-    LaunchedEffect(copiedLink) {
-        if (copiedLink) {
-            delay(1_800L)
-            copiedLink = false
         }
     }
 
@@ -659,7 +654,7 @@ private fun AgentMessageRow(
         }
 
         if (item.completed && item.text.isNotBlank()) {
-            Spacer(Modifier.height(5.dp))
+            Spacer(Modifier.height(4.dp))
             Row(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -674,29 +669,52 @@ private fun AgentMessageRow(
                     },
                 )
                 SmallGhostAction(
-                    icon = if (isSpeaking) Lucide.VolumeX else Lucide.Volume2,
-                    label = if (isSpeaking) tr("停止", "Stop") else tr("朗读", "Read"),
-                    tint = if (isSpeaking) p.accent else p.inkMuted,
-                    onClick = onToggleReadAloud,
-                )
-                SmallGhostAction(
                     icon = Lucide.GitFork,
                     label = tr("分叉", "Fork"),
                     tint = p.inkMuted,
                     onClick = onForkThread,
                 )
-                if (!threadId.isNullOrBlank()) {
+                if (isSpeaking) {
                     SmallGhostAction(
-                        icon = if (copiedLink) Lucide.Check else Lucide.Link2,
-                        label = if (copiedLink) tr("已复制", "Linked") else tr("链接", "Link"),
-                        tint = if (copiedLink) p.success else p.inkMuted,
-                        onClick = {
-                            copyText(ctx, "codex://thread/$threadId")
-                            copiedLink = true
-                        },
+                        icon = Lucide.VolumeX,
+                        label = tr("停止朗读", "Stop"),
+                        tint = p.accent,
+                        onClick = onToggleReadAloud,
                     )
                 }
+                SmallGhostAction(
+                    icon = Lucide.Ellipsis,
+                    label = "",
+                    tint = p.inkMuted,
+                    onClick = { showMoreSheet = true },
+                )
             }
+        }
+        if (showMoreSheet) {
+            CodexDesktopActionSheet(
+                title = tr("回复操作", "Message Actions"),
+                actions = listOf(
+                    CodexDesktopActionItem(
+                        icon = Lucide.Copy,
+                        label = tr("复制回复全文", "Copy Response"),
+                        onClick = {
+                            copyText(ctx, item.text)
+                            copied = true
+                        },
+                    ),
+                    CodexDesktopActionItem(
+                        icon = if (isSpeaking) Lucide.VolumeX else Lucide.Volume2,
+                        label = if (isSpeaking) tr("停止朗读", "Stop Reading Aloud") else tr("朗读此回复", "Read Aloud"),
+                        onClick = onToggleReadAloud,
+                    ),
+                    CodexDesktopActionItem(
+                        icon = Lucide.GitFork,
+                        label = tr("从此回复分叉新线程", "Branch Chat from Here"),
+                        onClick = onForkThread,
+                    ),
+                ),
+                onDismiss = { showMoreSheet = false },
+            )
         }
     }
 }
@@ -886,8 +904,10 @@ internal fun SmallGhostAction(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, null, tint = tint, modifier = Modifier.size(12.5.dp))
-        Spacer(Modifier.width(4.dp))
-        Text(text = label, style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp), color = tint)
+        if (label.isNotEmpty()) {
+            Spacer(Modifier.width(4.dp))
+            Text(text = label, style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp), color = tint)
+        }
     }
 }
 
