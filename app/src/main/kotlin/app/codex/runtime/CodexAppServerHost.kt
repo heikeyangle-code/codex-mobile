@@ -482,7 +482,8 @@ class CodexAppServerHost {
             "--ws-token-file",
             guestTokenPath,
         )
-        spawnGuestProcessLocked(context, paths, system, engine, guestArgv)
+        val proxyEnv = withContext(Dispatchers.IO) { ChannelBRepository.resolveSystemProxyEnv(context) }
+        spawnGuestProcessLocked(context, paths, system, engine, guestArgv, proxyEnv)
 
         if (!awaitLoopbackPortReady(port, timeoutMs = 15_000L)) {
             error("Timed out waiting for codex app-server WebSocket on 127.0.0.1:$port (${engine.name})")
@@ -507,7 +508,8 @@ class CodexAppServerHost {
             "--listen",
             "stdio://",
         )
-        val proc = spawnGuestProcessLocked(context, paths, system, engine, guestArgv)
+        val proxyEnv = withContext(Dispatchers.IO) { ChannelBRepository.resolveSystemProxyEnv(context) }
+        val proc = spawnGuestProcessLocked(context, paths, system, engine, guestArgv, proxyEnv)
         val transport = StdioCodexTransport(
             input = proc.inputStream,
             output = proc.outputStream,
@@ -522,13 +524,14 @@ class CodexAppServerHost {
         system: GuestSystem,
         engine: GuestEngine,
         guestArgv: List<String>,
+        proxyEnv: Map<String, String> = emptyMap(),
     ): Process {
         val layout = paths.layoutFor(system)
         val extraEnv = buildMap {
             put("CODEX_HOME", layout.guestCodexHome)
             put("HOME", layout.guestHome)
             put("TERM", "xterm-256color")
-            putAll(ChannelBRepository.resolveSystemProxyEnv(context))
+            putAll(proxyEnv)
         }
         val builder = when (system) {
             GuestSystem.Termux -> {

@@ -55,6 +55,12 @@ object ChannelBEndpointProber {
             .build()
     }
 
+    private val directHttpClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .proxy(java.net.Proxy.NO_PROXY)
+            .build()
+    }
+
     private val ENDS_WITH_MODELS_RE = Regex("/models$", RegexOption.IGNORE_CASE)
     private val VENDOR_COLON_PREFIX_RE = Regex(
         "^(?:openai|anthropic|google|deepseek|qwen|alibaba|meta|meta-llama|mistral|mistralai|x-ai|xai|cohere|perplexity|moonshot|moonshotai|z-ai|zai|zhipu|minimax|bytedance|baidu|tencent|microsoft|nvidia|amazon|amazon-bedrock|nous|nousresearch|liquid|ai21|inflection|stepfun|xiaomi|allenai|arcee|arcee-ai|ibm|inception|meituan|morph|prime-intellect|reka|relace|sao10k|thedrummer|tng|upstage|writer)(?:\\s+[a-z0-9.+-]+){0,2}:\\s+(.+)$",
@@ -172,8 +178,21 @@ object ChannelBEndpointProber {
             for (url in plan.urls) {
                 val reqBuilder = Request.Builder().url(url).get()
                 plan.headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+                val req = reqBuilder.build()
                 try {
-                    httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    val callResp = try {
+                        httpClient.newCall(req).execute()
+                    } catch (proxyErr: java.io.IOException) {
+                        val msg = proxyErr.message.orEmpty()
+                        if (msg.contains("ECONNREFUSED", ignoreCase = true) ||
+                            msg.contains("Failed to connect", ignoreCase = true)
+                        ) {
+                            directHttpClient.newCall(req).execute()
+                        } else {
+                            throw proxyErr
+                        }
+                    }
+                    callResp.use { resp ->
                         val body = resp.body?.string().orEmpty()
                         if (resp.isSuccessful) {
                             val elem = json.parseToJsonElement(body)

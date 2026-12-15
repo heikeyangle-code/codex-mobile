@@ -106,6 +106,7 @@ object ChannelBRepository {
 
     private var gatewayProcess: Process? = null
     private var gatewayPid: Int = -1
+    private var activeGatewayProxySignature: String? = null
     private var gatewayDrainJob: Job? = null
     private val gatewayLogs = CopyOnWriteArrayList<String>()
 
@@ -559,13 +560,18 @@ object ChannelBRepository {
         systemOverride: GuestSystem? = null,
         engineOverride: GuestEngine? = null,
     ): GatewayState {
+        val app = context.applicationContext
+        val proxyEnv = withContext(Dispatchers.IO) { resolveSystemProxyEnv(app) }
+        val proxySig = proxyEnv["HTTP_PROXY"].orEmpty()
+
         val current = _gatewayState.value
-        if (current.running && current.port != null && gatewayProcess?.isAlive == true) {
+        if (current.running && current.port != null && gatewayProcess?.isAlive == true && activeGatewayProxySignature == proxySig) {
             return current
         }
+        if (gatewayProcess?.isAlive == true && activeGatewayProxySignature != proxySig) {
+            Log.i(TAG, "System proxy changed ($activeGatewayProxySignature -> $proxySig); restarting Channel B gateway")
+        }
         stopGatewayLocked()
-
-        val app = context.applicationContext
         val prefs = RuntimePreferences.get(app)
         val system = systemOverride ?: prefs.selectedSystem
         val preferredEngine = engineOverride ?: prefs.selectedEngine
@@ -594,7 +600,6 @@ object ChannelBRepository {
                 .ifEmpty { listOf(GuestEngine.Proot) }
         }
 
-        val proxyEnv = resolveSystemProxyEnv(app)
         var lastErr = "Channel B Pi-AI loopback gateway failed to start"
 
         for (candidateEngine in enginesToTry) {
@@ -609,7 +614,7 @@ object ChannelBRepository {
                 put("CODEX_GATEWAY_DATA_DIR", guestDataDir)
                 put("CODEX_GATEWAY_CONFIG", guestConfigPath)
                 put("HOME", layout.guestHome)
-                put("NODE_USE_ENV_PROXY", "1")
+                put("NODE_USE_ENV_PROXY", if (proxyEnv.isNotEmpty()) "1" else "0")
                 putAll(proxyEnv)
             }
             val guestArgv = listOf(layout.guestNode, guestServerJs)
@@ -674,6 +679,7 @@ object ChannelBRepository {
             }
 
             if (ready) {
+                activeGatewayProxySignature = proxySig
                 val state = GatewayState(running = true, port = port, token = token, error = null)
                 _gatewayState.value = state
                 return state
@@ -694,6 +700,7 @@ object ChannelBRepository {
         gatewayDrainJob = null
         val pid = gatewayPid
         gatewayPid = -1
+        activeGatewayProxySignature = null
         runCatching { gatewayProcess?.destroy() }
         if (pid > 0) runCatching { GuestTreeReaper.reap(pid) }
         gatewayProcess = null
@@ -805,6 +812,10 @@ object ChannelBRepository {
         val host = info.host?.takeIf { it.isNotBlank() } ?: return emptyMap()
         val port = info.port
         if (port <= 0) return emptyMap()
+        if (!isProxyReachable(host, port)) {
+            Log.w(TAG, "System proxy $host:$port is unreachable; bypassing proxy for direct connection")
+            return emptyMap()
+        }
         val proxyUrl = "http://$host:$port"
         return mapOf(
             "HTTP_PROXY" to proxyUrl,
@@ -815,6 +826,15 @@ object ChannelBRepository {
             "NO_PROXY" to "127.0.0.1,localhost,::1",
             "no_proxy" to "127.0.0.1,localhost,::1",
         )
+    }
+
+    private fun isProxyReachable(host: String, port: Int, timeoutMs: Int = 250): Boolean {
+        return runCatching {
+            Socket().use { s ->
+                s.connect(InetSocketAddress(host, port), timeoutMs)
+            }
+            true
+        }.getOrDefault(false)
     }
 
     private fun runtimePaths(context: Context, systemOverride: GuestSystem? = null): RuntimePaths {
