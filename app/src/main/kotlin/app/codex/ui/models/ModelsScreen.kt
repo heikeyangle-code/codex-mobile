@@ -23,7 +23,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -45,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.codex.core.i18n.tr
+import app.codex.ui.chat.CodexDesktopDialog
 import app.codex.models.ChannelBApiProtocol
 import app.codex.models.ChannelBProviderForm
 import app.codex.models.ChannelBRepository
@@ -378,8 +378,7 @@ fun CodexModelsScreen(
                     )
                 }
 
-                val totalWorkspaces = ui.accountSessions.sumOf { it.workspaces.size.coerceAtLeast(1) }
-                if (ui.accountSessions.size > 1 || totalWorkspaces > 1) {
+                if (ui.account != null || ui.accountSessions.isNotEmpty()) {
                     item(key = "ch_a_sessions_hdr") {
                         ModelsSectionLabel(tr("工作区与账号会话", "Workspaces & Account Sessions"))
                     }
@@ -389,6 +388,9 @@ fun CodexModelsScreen(
                             activeSessionId = ui.activeSessionId,
                             onSwitch = { sessionId, accountId ->
                                 controller.switchAccountSession(context, sessionId, accountId)
+                            },
+                            onAddSession = {
+                                controller.addAccountSession(context, switchToAdded = true)
                             },
                         )
                     }
@@ -404,6 +406,9 @@ fun CodexModelsScreen(
                             resetCredits = ui.resetCredits,
                             onConsumeResetCredit = { creditId ->
                                 controller.consumeResetCredit(context, creditId)
+                            },
+                            onSendCreditsNudge = {
+                                controller.sendAddCreditsNudgeEmail(context)
                             },
                         )
                     }
@@ -866,40 +871,25 @@ fun CodexModelsScreen(
     // Channel A OpenAI API Key dialog
     if (showApiKeyDialog) {
         var apiKeyInput by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showApiKeyDialog = false },
-            containerColor = p.surfaceElevated,
-            titleContentColor = p.ink,
-            textContentColor = p.inkSecondary,
-            title = { Text(tr("使用 OpenAI API Key 登录", "Sign in with OpenAI API Key")) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = tr("密钥直接写入官方 auth.json，不经任何中转。", "Saved directly into official auth.json with zero proxy."),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = p.inkMuted,
-                    )
-                    CodexInsetField(
-                        value = apiKeyInput,
-                        onValueChange = { apiKeyInput = it },
-                        placeholder = "sk-...",
-                        secret = true,
-                    )
-                }
+        CodexDesktopDialog(
+            title = tr("使用 OpenAI API Key 登录", "Sign in with OpenAI API Key"),
+            subtitle = tr("密钥直接写入官方 auth.json，不经任何中转。", "Saved directly into official auth.json with zero proxy."),
+            icon = Lucide.KeyRound,
+            onDismiss = { showApiKeyDialog = false },
+            confirmLabel = tr("登录", "Sign In"),
+            confirmEnabled = apiKeyInput.isNotBlank(),
+            onConfirm = {
+                controller.loginWithApiKey(context, apiKeyInput)
+                showApiKeyDialog = false
             },
-            confirmButton = {
-                TextButton(
-                    enabled = apiKeyInput.isNotBlank(),
-                    onClick = {
-                        controller.loginWithApiKey(context, apiKeyInput)
-                        showApiKeyDialog = false
-                    },
-                ) { Text(tr("登录", "Sign In"), color = p.accent) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showApiKeyDialog = false }) { Text(tr("取消", "Cancel"), color = p.inkSecondary) }
-            },
-        )
+        ) {
+            CodexInsetField(
+                value = apiKeyInput,
+                onValueChange = { apiKeyInput = it },
+                placeholder = "sk-...",
+                secret = true,
+            )
+        }
     }
 }
 
@@ -1226,6 +1216,7 @@ private fun AccountSessionsCard(
     sessions: List<AccountSession>,
     activeSessionId: String?,
     onSwitch: (sessionId: String, accountId: String) -> Unit,
+    onAddSession: () -> Unit,
 ) {
     val p = LocalCodexPalette.current
     ModelsCard {
@@ -1297,6 +1288,28 @@ private fun AccountSessionsCard(
                     }
                 }
             }
+            if (rowCount > 0) ModelsDivider(startIndent = ModelsCardPadding)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onAddSession)
+                    .padding(horizontal = ModelsCardPadding, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Lucide.Plus,
+                    contentDescription = null,
+                    tint = p.accent,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = tr("添加新的账号会话", "Add Another Account Session"),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = p.accent,
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
     }
 }
@@ -1306,6 +1319,7 @@ private fun RateLimitsCard(
     limits: RateLimitSnapshot,
     resetCredits: RateLimitResetCreditsSummary?,
     onConsumeResetCredit: (String?) -> Unit,
+    onSendCreditsNudge: () -> Unit,
 ) {
     val p = LocalCodexPalette.current
     ModelsCard {
@@ -1362,12 +1376,33 @@ private fun RateLimitsCard(
                     )
                 }
             }
-            if (limits.spendControlReached == true) {
-                Text(
-                    text = tr("已触及工作区消费上限，请联系管理员或切换账号。", "Workspace spend control limit reached."),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = p.warning,
-                )
+            val quotaHigh = (limits.primary?.usedPercent ?: 0) >= 80 || (limits.secondary?.usedPercent ?: 0) >= 80
+            if (limits.spendControlReached == true || quotaHigh) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = if (limits.spendControlReached == true) {
+                            tr("已触及工作区消费上限", "Workspace spend control limit reached")
+                        } else {
+                            tr("配额接近上限", "Approaching quota limit")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.warning,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = tr("申请加额", "Request Credits"),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = p.accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onSendCreditsNudge)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
             }
             val availCredits = resetCredits?.availableCount ?: 0L
             if (availCredits > 0L) {

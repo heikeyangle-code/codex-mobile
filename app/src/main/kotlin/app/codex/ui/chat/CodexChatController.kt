@@ -24,6 +24,7 @@ import app.codex.protocol.SandboxPolicy
 import app.codex.protocol.ServiceTier
 import app.codex.protocol.SkillMetadata
 import app.codex.protocol.ThreadListParams
+import app.codex.protocol.ThreadAttachment
 import app.codex.protocol.ThreadRecord
 import app.codex.protocol.ThreadResumeParams
 import app.codex.protocol.ThreadStartParams
@@ -83,6 +84,10 @@ class CodexChatController {
         val agentsSheetRequestNonce: Int = 0,
         val agentsSheetInitialTab: Int = 0,
         val composerSheetRequest: Pair<String, Int>? = null,
+        val threadAttachments: List<ThreadAttachment> = emptyList(),
+        val showAttachmentsSheet: Boolean = false,
+        val guardianReviewSummary: String? = null,
+        val inspectedImageSummary: String? = null,
         val statusMessage: String? = null,
         val errorMessage: String? = null,
     ) {
@@ -99,6 +104,15 @@ class CodexChatController {
 
     internal fun updateUi(transform: (ChatUiState) -> ChatUiState) {
         _ui.update(transform)
+    }
+
+    fun openAttachmentsSheet() {
+        _ui.update { it.copy(showAttachmentsSheet = true) }
+        loadThreadAttachments()
+    }
+
+    fun dismissAttachmentsSheet() {
+        _ui.update { it.copy(showAttachmentsSheet = false) }
     }
 
     fun clearAlerts() {

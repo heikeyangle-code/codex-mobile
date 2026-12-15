@@ -26,6 +26,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.codex.core.i18n.tr
@@ -78,6 +79,36 @@ internal fun ToolsSecuritySettingsPage(
         contentPadding = PaddingValues(top = 8.dp, bottom = 36.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // 0. Active Organization / Config Requirements (configRequirements/read)
+        val reqEntries = (eco.configRequirements?.get("requirements") as? kotlinx.serialization.json.JsonObject
+            ?: eco.configRequirements)
+            ?.entries
+            ?.filter { it.value.toString() != "null" && it.value.toString() != "{}" && it.value.toString() != "[]" }
+            .orEmpty()
+        if (reqEntries.isNotEmpty()) {
+            item(key = "ts_requirements_hdr") {
+                ModelsSectionLabel(tr("组织与环境策略约束", "Organization Policy Requirements"))
+            }
+            item(key = "ts_requirements_card") {
+                ModelsCard {
+                    Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        reqEntries.take(8).forEach { (k, v) ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(k, style = MaterialTheme.typography.labelMedium, color = p.inkSecondary)
+                                Text(
+                                    text = v.toString().trim('"').take(48),
+                                    style = CodexTabularMonoStyle,
+                                    color = p.warning,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 1. Approval Policy & Reviewer
         item(key = "ts_approval_hdr") {
             ModelsSectionLabel(tr("命令审批与安全护航", "Command Approvals & Review"))

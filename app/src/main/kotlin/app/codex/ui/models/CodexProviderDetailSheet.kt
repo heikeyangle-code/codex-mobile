@@ -17,15 +17,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -42,6 +39,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.codex.core.i18n.tr
+import app.codex.ui.chat.CodexDesktopDialog
+import app.codex.ui.chat.CodexDesktopSheet
 import app.codex.models.ChannelBCatalog
 import app.codex.models.ChannelBGatewayClient
 import app.codex.models.ChannelBProviderForm
@@ -102,7 +101,6 @@ internal fun CodexProviderDetailSheet(
     val p = LocalCodexPalette.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val starterForm = remember(facts.id, facts.form, facts.baseUrl, facts.api) {
         facts.form ?: facts.preset?.toStarterForm() ?: ChannelBProviderForm(
@@ -167,15 +165,14 @@ internal fun CodexProviderDetailSheet(
         note = tr("已复制到剪贴板。", "Copied to clipboard.")
     }
 
-    ModalBottomSheet(
-        onDismissRequest = {
+    CodexDesktopSheet(
+        onDismiss = {
             if (activeOAuth != null) onCancelOAuth()
             onDismiss()
         },
-        sheetState = sheetState,
-        containerColor = p.bg,
-        contentColor = p.ink,
-        shape = codexSquircle(CodexRadii.Sheet),
+        maxHeightFraction = 0.94f,
+        showHeader = false,
+        contentPaddingHorizontal = 0.dp,
     ) {
         LazyColumn(
             modifier = Modifier
@@ -676,49 +673,33 @@ internal fun CodexProviderDetailSheet(
     }
 
     if (confirmLogout) {
-        AlertDialog(
-            onDismissRequest = { confirmLogout = false },
-            containerColor = p.surfaceElevated,
-            titleContentColor = p.ink,
-            textContentColor = p.inkSecondary,
-            title = { Text(tr("清除「${facts.title}」的登录凭据？", "Clear credentials for \"${facts.title}\"?")) },
-            text = { Text(tr("将从 channel-b/auth.json 移除该供应商的 OAuth 令牌或 API Key。", "Removes this provider's OAuth token or API key from channel-b/auth.json.")) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirmLogout = false
-                        onLogoutPiProvider(facts.id) { ok, msg ->
-                            noteIsError = !ok
-                            note = msg
-                        }
-                    },
-                ) { Text(tr("清除", "Clear"), color = p.danger) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmLogout = false }) { Text(tr("取消", "Cancel"), color = p.inkSecondary) }
+        CodexDesktopDialog(
+            title = tr("清除「${facts.title}」的登录凭据？", "Clear credentials for \"${facts.title}\"?"),
+            subtitle = tr("将从 channel-b/auth.json 移除该供应商的 OAuth 令牌或 API Key。", "Removes this provider's OAuth token or API key from channel-b/auth.json."),
+            onDismiss = { confirmLogout = false },
+            confirmLabel = tr("清除", "Clear"),
+            destructiveConfirm = true,
+            onConfirm = {
+                confirmLogout = false
+                onLogoutPiProvider(facts.id) { ok, msg ->
+                    noteIsError = !ok
+                    note = msg
+                }
             },
         )
     }
 
     if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            containerColor = p.surfaceElevated,
-            titleContentColor = p.ink,
-            textContentColor = p.inkSecondary,
-            title = { Text(tr("删除供应商配置「${facts.title}」？", "Delete config for \"${facts.title}\"?")) },
-            text = { Text(tr("将移除此供应商在 models.json 与 config.toml 中的自定义条目。", "Removes this provider's custom entry from models.json and config.toml.")) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirmDelete = false
-                        onDeleteProvider(facts.id)
-                        if (!facts.builtin) onDismiss()
-                    },
-                ) { Text(tr("删除", "Delete"), color = p.danger) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmDelete = false }) { Text(tr("取消", "Cancel"), color = p.inkSecondary) }
+        CodexDesktopDialog(
+            title = tr("删除供应商配置「${facts.title}」？", "Delete config for \"${facts.title}\"?"),
+            subtitle = tr("将移除此供应商在 models.json 与 config.toml 中的自定义条目。", "Removes this provider's custom entry from models.json and config.toml."),
+            onDismiss = { confirmDelete = false },
+            confirmLabel = tr("删除", "Delete"),
+            destructiveConfirm = true,
+            onConfirm = {
+                confirmDelete = false
+                onDeleteProvider(facts.id)
+                if (!facts.builtin) onDismiss()
             },
         )
     }

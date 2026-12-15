@@ -27,10 +27,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.codex.core.i18n.tr
+import app.codex.ui.chat.CodexDesktopSheet
 import app.codex.models.ChannelBProviderForm
 import app.codex.models.ChannelBRepository
 import app.codex.ui.effects.codexSquircle
@@ -85,7 +84,6 @@ internal fun CodexModelsJsonSheet(
     val p = LocalCodexPalette.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var existingMap by remember { mutableStateOf<Map<String, JsonObject>>(emptyMap()) }
     var text by remember { mutableStateOf("") }
@@ -151,12 +149,11 @@ internal fun CodexModelsJsonSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = p.bg,
-        contentColor = p.ink,
-        shape = codexSquircle(CodexRadii.Sheet),
+    CodexDesktopSheet(
+        onDismiss = onDismiss,
+        maxHeightFraction = 0.94f,
+        showHeader = false,
+        contentPaddingHorizontal = 0.dp,
     ) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.90f)) {
             Column(
@@ -354,7 +351,6 @@ internal fun CodexUnifiedModelPickerSheet(
     onPick: (ModelFacts) -> Unit,
 ) {
     val p = LocalCodexPalette.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var query by remember { mutableStateOf("") }
 
     val filtered = remember(models, query) {
@@ -364,12 +360,11 @@ internal fun CodexUnifiedModelPickerSheet(
         groupModels(filtered, activeProviderId)
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = p.bg,
-        contentColor = p.ink,
-        shape = codexSquircle(CodexRadii.Sheet),
+    CodexDesktopSheet(
+        onDismiss = onDismiss,
+        maxHeightFraction = 0.94f,
+        showHeader = false,
+        contentPaddingHorizontal = 0.dp,
     ) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.86f)) {
             Row(

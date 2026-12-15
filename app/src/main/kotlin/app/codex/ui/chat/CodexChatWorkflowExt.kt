@@ -627,6 +627,14 @@ internal fun CodexChatController.handleSlashCommand(context: Context, raw: Strin
             requestComposerSheet("voice")
             true
         }
+        "/attachments", "/attach" -> {
+            openAttachmentsSheet()
+            true
+        }
+        "/guardian" -> {
+            runGuardianReview(arg)
+            true
+        }
         "/usage" -> {
             val u = session.value.tokenUsage
             if (u == null) {
@@ -1006,5 +1014,109 @@ fun CodexChatController.interruptSubAgentThread(subAgentThreadId: String) {
         }.onFailure { err ->
             setError(err.message)
         }
+    }
+}
+
+
+// --- Persistent Thread Attachments (`thread/attachment/*`), History Images (`thread/images/read`) & Guardian Review (`thread/guardianReview`) ---
+
+internal fun CodexChatController.loadThreadAttachments() {
+    val tid = session.value.activeThreadId ?: return
+    val client = CodexAppServerHost.shared.client ?: return
+    controllerScope.launch {
+        runCatching { client.threads.attachmentList(tid) }
+            .onSuccess { list -> updateUi { it.copy(threadAttachments = list) } }
+    }
+}
+
+internal fun CodexChatController.addThreadAttachment(title: String, note: String) {
+    val tid = session.value.activeThreadId ?: run {
+        setError(tr("请先开启或选择一个线程", "Open or start a thread first"))
+        return
+    }
+    val client = CodexAppServerHost.shared.client ?: return
+    val cleanTitle = title.trim()
+    val cleanNote = note.trim()
+    if (cleanTitle.isEmpty()) return
+    val key = "note_${System.currentTimeMillis()}"
+    val payload = buildJsonObject {
+        put("title", JsonPrimitive(cleanTitle))
+        if (cleanNote.isNotEmpty()) put("content", JsonPrimitive(cleanNote))
+    }
+    controllerScope.launch {
+        runCatching {
+            client.threads.attachmentAdd(
+                threadId = tid,
+                attachmentType = "note",
+                identityKey = key,
+                payload = payload,
+            )
+        }.onSuccess {
+            setStatus(tr("已添加线程附件：$cleanTitle", "Added thread attachment: $cleanTitle"))
+            loadThreadAttachments()
+        }.onFailure { err -> setError(err.message) }
+    }
+}
+
+internal fun CodexChatController.removeThreadAttachment(att: ThreadAttachment) {
+    val tid = session.value.activeThreadId ?: return
+    val client = CodexAppServerHost.shared.client ?: return
+    controllerScope.launch {
+        runCatching {
+            client.threads.attachmentRemove(
+                threadId = tid,
+                attachmentType = att.attachmentType,
+                identityKey = att.identityKey,
+            )
+        }.onSuccess {
+            setStatus(tr("已移除线程附件", "Removed thread attachment"))
+            loadThreadAttachments()
+        }.onFailure { err -> setError(err.message) }
+    }
+}
+
+internal fun CodexChatController.inspectThreadImage(turnId: String, itemId: String, index: Int = 0) {
+    val tid = session.value.activeThreadId ?: return
+    val client = CodexAppServerHost.shared.client ?: return
+    controllerScope.launch {
+        runCatching { client.threads.imagesRead(threadId = tid, turnId = turnId, itemId = itemId, index = index) }
+            .onSuccess { obj ->
+                val mime = obj["mimeType"]?.toString()?.trim('"') ?: "image"
+                val size = obj["data"]?.toString()?.length ?: 0
+                val summary = tr("已读取历史图片（$mime · ${size / 1024} KB）", "Loaded thread image ($mime · ${size / 1024} KB)")
+                updateUi { it.copy(inspectedImageSummary = summary) }
+                setStatus(summary)
+            }
+            .onFailure { err -> setError(err.message) }
+    }
+}
+
+internal fun CodexChatController.runGuardianReview(toolDescription: String = "") {
+    val tid = session.value.activeThreadId ?: run {
+        setError(tr("请先开启或选择一个线程", "Open or start a thread first"))
+        return
+    }
+    val client = CodexAppServerHost.shared.client ?: return
+    val argsJson = buildJsonObject {
+        put("summary", JsonPrimitive(toolDescription.ifBlank { "Manual safety review of current thread actions" }))
+    }.toString()
+    val toolCall = buildJsonObject {
+        put("type", JsonPrimitive("function_call"))
+        put("name", JsonPrimitive("guardian_review"))
+        put("arguments", JsonPrimitive(argsJson))
+        put("call_id", JsonPrimitive("guardian_${System.currentTimeMillis()}"))
+    }
+    controllerScope.launch {
+        setStatus(tr("正在发起 Guardian 安全审查…", "Running Guardian safety review…"))
+        runCatching { client.threads.guardianReview(threadId = tid, toolCall = toolCall) }
+            .onSuccess { res ->
+                val verdict = res["verdict"]?.toString()?.trim('"')
+                    ?: res["decision"]?.toString()?.trim('"')
+                    ?: res["status"]?.toString()?.trim('"')
+                    ?: res.toString().take(180)
+                updateUi { it.copy(guardianReviewSummary = verdict) }
+                setStatus(tr("Guardian 审查完成：$verdict", "Guardian review: $verdict"))
+            }
+            .onFailure { err -> setError(err.message) }
     }
 }

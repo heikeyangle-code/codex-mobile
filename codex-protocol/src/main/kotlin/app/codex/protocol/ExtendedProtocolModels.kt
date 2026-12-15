@@ -563,6 +563,9 @@ data class RealtimeSessionState(
     val realtimeSessionId: String? = null,
     val version: String? = null,
     val lines: List<RealtimeTranscriptLine> = emptyList(),
+    val lastAudioChunk: ThreadRealtimeAudioChunk? = null,
+    val audioChunkSeq: Long = 0L,
+    val remoteSdp: String? = null,
     val lastError: String? = null,
     val closedReason: String? = null,
 )

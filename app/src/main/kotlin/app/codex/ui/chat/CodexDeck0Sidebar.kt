@@ -397,6 +397,16 @@ fun CodexDeck0Sidebar(
                                                 },
                                             ),
                                             CodexDesktopActionItem(
+                                                icon = Lucide.Pin,
+                                                label = tr("移至项目列表顶部", "Move to Top"),
+                                                onClick = {
+                                                    val firstId = sidebar.projects.firstOrNull()?.id
+                                                    if (firstId != null && firstId != proj.id) {
+                                                        CodexSidebarController.shared.moveProject(proj.id, beforeProjectId = firstId)
+                                                    }
+                                                },
+                                            ),
+                                            CodexDesktopActionItem(
                                                 icon = Lucide.Trash2,
                                                 label = tr("移除项目", "Delete Project"),
                                                 destructive = true,
@@ -740,23 +750,39 @@ fun CodexDeck0Sidebar(
 
     if (showProjectDialog) {
         val editing = editingProject
+        var importMode by remember(showProjectDialog, editing) { mutableStateOf(false) }
         val parsedRoots = projectRootsDraft.lines().map { it.trim() }.filter { it.isNotEmpty() }
         CodexDesktopDialog(
-            title = if (editing != null) tr("编辑工作区项目", "Edit Project") else tr("新建工作区项目", "Create Project"),
+            title = when {
+                editing != null -> tr("编辑工作区项目", "Edit Project")
+                importMode -> tr("导入已有目录为项目", "Import Existing Project")
+                else -> tr("新建工作区项目", "Create Project")
+            },
             icon = Lucide.FolderGit2,
             onDismiss = { showProjectDialog = false },
-            confirmLabel = if (editing != null) tr("保存", "Save") else tr("创建", "Create"),
+            confirmLabel = when {
+                editing != null -> tr("保存", "Save")
+                importMode -> tr("导入", "Import")
+                else -> tr("创建", "Create")
+            },
             confirmEnabled = projectNameDraft.isNotBlank() && parsedRoots.isNotEmpty(),
             onConfirm = {
-                if (editing != null) {
-                    CodexSidebarController.shared.updateProject(editing.id, projectNameDraft, parsedRoots)
-                } else {
-                    CodexSidebarController.shared.createProject(projectNameDraft, parsedRoots)
+                when {
+                    editing != null -> CodexSidebarController.shared.updateProject(editing.id, projectNameDraft, parsedRoots)
+                    importMode -> CodexSidebarController.shared.importProject(projectNameDraft, parsedRoots)
+                    else -> CodexSidebarController.shared.createProject(projectNameDraft, parsedRoots)
                 }
                 showProjectDialog = false
             },
             cancelLabel = tr("取消", "Cancel"),
         ) {
+            if (editing == null) {
+                CodexDesktopSegmentedControl(
+                    labels = listOf(tr("新建项目", "New Project"), tr("导入已有目录", "Import Folder")),
+                    selectedIndex = if (importMode) 1 else 0,
+                    onSelect = { importMode = it == 1 },
+                )
+            }
             LabeledField(
                 label = tr("项目名称", "Project Name"),
                 value = projectNameDraft,

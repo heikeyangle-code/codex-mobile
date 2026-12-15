@@ -1,5 +1,20 @@
 package app.codex.ui.chat
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.AudioTrack
+import android.media.MediaRecorder
+import android.util.Base64
+import androidx.core.content.ContextCompat
+import androidx.compose.runtime.DisposableEffect
+import app.codex.protocol.ThreadRealtimeAudioChunk
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive as coroutineIsActive
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -88,6 +103,56 @@ internal fun CodexRealtimeVoiceSheet(
     var busy by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var dictating by remember { mutableStateOf(false) }
+    var streamingMic by remember { mutableStateOf(false) }
+    var audioCaptureJob by remember { mutableStateOf<Job?>(null) }
+
+    // Live PCM16 AudioTrack playback for server `thread/realtime/outputAudio/delta`
+    val audioTrack = remember {
+        runCatching {
+            val minBuf = AudioTrack.getMinBufferSize(
+                24000,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            ).coerceAtLeast(4800)
+            AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(24000)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build(),
+                )
+                .setBufferSizeInBytes(minBuf * 2)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+                .apply { play() }
+        }.getOrNull()
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            audioCaptureJob?.cancel()
+            runCatching { audioTrack?.stop() }
+            runCatching { audioTrack?.release() }
+        }
+    }
+    LaunchedEffect(rt?.audioChunkSeq) {
+        val chunk = rt?.lastAudioChunk ?: return@LaunchedEffect
+        val track = audioTrack ?: return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val pcm = Base64.decode(chunk.data, Base64.DEFAULT)
+                if (pcm.isNotEmpty()) {
+                    track.write(pcm, 0, pcm.size)
+                }
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         val client = CodexAppServerHost.shared.client ?: return@LaunchedEffect
@@ -319,18 +384,78 @@ internal fun CodexRealtimeVoiceSheet(
                         modifier = Modifier
                             .size(38.dp)
                             .clip(CircleShape)
-                            .background(if (dictating) p.danger else p.surfaceWell)
+                            .background(if (dictating || streamingMic) p.danger else p.surfaceWell)
                             .border(0.5.dp, p.border, CircleShape)
                             .clickable(enabled = isActive && tid != null) {
-                                if (dictating) {
+                                val targetTid = tid ?: return@clickable
+                                val client = CodexAppServerHost.shared.client ?: return@clickable
+                                val hasMicPerm = ContextCompat.checkSelfPermission(
+                                    ctx,
+                                    Manifest.permission.RECORD_AUDIO,
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (streamingMic) {
+                                    audioCaptureJob?.cancel()
+                                    audioCaptureJob = null
+                                    streamingMic = false
+                                } else if (dictating) {
                                     CodexVoiceHelper.shared.stopDictation()
                                     dictating = false
+                                } else if (hasMicPerm) {
+                                    streamingMic = true
+                                    audioCaptureJob = scope.launch(Dispatchers.IO) {
+                                        val sampleRate = 24000
+                                        val minBuf = AudioRecord.getMinBufferSize(
+                                            sampleRate,
+                                            AudioFormat.CHANNEL_IN_MONO,
+                                            AudioFormat.ENCODING_PCM_16BIT,
+                                        ).coerceAtLeast(4800)
+                                        val recorder = runCatching {
+                                            AudioRecord(
+                                                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                                                sampleRate,
+                                                AudioFormat.CHANNEL_IN_MONO,
+                                                AudioFormat.ENCODING_PCM_16BIT,
+                                                minBuf * 2,
+                                            )
+                                        }.getOrNull()
+                                        if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
+                                            withContext(Dispatchers.Main) {
+                                                streamingMic = false
+                                                errorMsg = tr("无法初始化麦克风录音", "Could not initialize microphone")
+                                            }
+                                            runCatching { recorder?.release() }
+                                            return@launch
+                                        }
+                                        val buf = ByteArray(4800) // ~100ms PCM16 @ 24kHz
+                                        try {
+                                            recorder.startRecording()
+                                            while (coroutineIsActive) {
+                                                val read = recorder.read(buf, 0, buf.size)
+                                                if (read > 0) {
+                                                    val b64 = Base64.encodeToString(buf, 0, read, Base64.NO_WRAP)
+                                                    runCatching {
+                                                        client.realtime.appendAudio(
+                                                            threadId = targetTid,
+                                                            audio = ThreadRealtimeAudioChunk(
+                                                                data = b64,
+                                                                sampleRate = sampleRate,
+                                                                numChannels = 1,
+                                                                samplesPerChannel = read / 2,
+                                                            ),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        } finally {
+                                            runCatching { recorder.stop() }
+                                            runCatching { recorder.release() }
+                                            withContext(Dispatchers.Main) { streamingMic = false }
+                                        }
+                                    }
                                 } else {
                                     dictating = true
                                     CodexVoiceHelper.shared.startDictation(ctx) { spoken ->
                                         dictating = false
-                                        val targetTid = tid ?: return@startDictation
-                                        val client = CodexAppServerHost.shared.client ?: return@startDictation
                                         scope.launch {
                                             runCatching { client.realtime.appendSpeech(targetTid, spoken) }
                                                 .onFailure { errorMsg = it.message }
@@ -341,9 +466,9 @@ internal fun CodexRealtimeVoiceSheet(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = if (dictating) Lucide.MicOff else Lucide.Mic,
+                            imageVector = if (dictating || streamingMic) Lucide.MicOff else Lucide.Mic,
                             contentDescription = null,
-                            tint = if (dictating) Color.White else p.inkSecondary,
+                            tint = if (dictating || streamingMic) Color.White else p.inkSecondary,
                             modifier = Modifier.size(16.dp),
                         )
                     }

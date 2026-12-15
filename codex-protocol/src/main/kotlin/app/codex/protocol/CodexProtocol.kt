@@ -671,6 +671,10 @@ data class CodexSessionState(
     val turnsBackwardsCursor: String? = null,
     val sidebarRefreshEpoch: Long = 0L,
     val ecosystemRefreshEpoch: Long = 0L,
+    val fsRefreshEpoch: Long = 0L,
+    val threadAttachmentsEpoch: Long = 0L,
+    val threadReloadEpoch: Long = 0L,
+    val externalImportProgressMessage: String? = null,
     val transientRetryMessage: String? = null,
     val lastWarningMessage: String? = null,
     val lastErrorMessage: String? = null,
@@ -785,6 +789,10 @@ object CodexStateReducer {
         CodexMethods.NOTIFY_MCP_STARTUP_STATUS_UPDATED,
         CodexMethods.NOTIFY_MCP_OAUTH_LOGIN_COMPLETED,
         CodexMethods.NOTIFY_SERVER_REQUEST_RESOLVED,
+        CodexMethods.NOTIFY_FS_CHANGED,
+        CodexMethods.NOTIFY_EXTERNAL_AGENT_IMPORT_PROGRESS,
+        CodexMethods.NOTIFY_EXTERNAL_AGENT_IMPORT_COMPLETED,
+        CodexMethods.NOTIFY_MODEL_VERIFICATION,
         CodexMethods.NOTIFY_WARNING,
         CodexMethods.NOTIFY_GUARDIAN_WARNING,
         CodexMethods.NOTIFY_DEPRECATION_NOTICE,
@@ -1353,6 +1361,118 @@ object CodexStateReducer {
                     lines.add(RealtimeTranscriptLine(id = itemId, role = "assistant", text = delta, completed = false))
                 }
                 state.copy(realtimeSession = cur.copy(lines = lines))
+            }
+
+            CodexMethods.NOTIFY_REALTIME_ITEM_ADDED,
+            CodexMethods.NOTIFY_REALTIME_ITEM_STARTED -> {
+                val itemObj = obj["item"] as? JsonObject ?: obj
+                val itemId = itemObj["id"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["itemId"]?.jsonPrimitive?.contentOrNull
+                    ?: "rt_item_${(state.realtimeSession?.lines?.size ?: 0)}"
+                val role = itemObj["role"]?.jsonPrimitive?.contentOrNull ?: "assistant"
+                val initialText = itemObj["text"]?.jsonPrimitive?.contentOrNull
+                    ?: itemObj["transcript"]?.jsonPrimitive?.contentOrNull
+                    ?: ""
+                val cur = state.realtimeSession ?: RealtimeSessionState(active = true, threadId = notifThreadId.orEmpty())
+                val lines = cur.lines.toMutableList()
+                val idx = lines.indexOfFirst { it.id == itemId }
+                if (idx >= 0) {
+                    if (initialText.isNotBlank() && lines[idx].text.isBlank()) {
+                        lines[idx] = lines[idx].copy(text = initialText)
+                    }
+                } else if (initialText.isNotBlank() || role == "user" || role == "assistant") {
+                    lines.add(RealtimeTranscriptLine(id = itemId, role = role, text = initialText, completed = false))
+                }
+                state.copy(realtimeSession = cur.copy(active = true, lines = lines))
+            }
+
+            CodexMethods.NOTIFY_REALTIME_ITEM_COMPLETED -> {
+                val itemObj = obj["item"] as? JsonObject ?: obj
+                val itemId = itemObj["id"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["itemId"]?.jsonPrimitive?.contentOrNull
+                val finalText = itemObj["text"]?.jsonPrimitive?.contentOrNull
+                    ?: itemObj["transcript"]?.jsonPrimitive?.contentOrNull
+                val cur = state.realtimeSession ?: return state
+                val lines = cur.lines.toMutableList()
+                val idx = if (itemId != null) lines.indexOfFirst { it.id == itemId } else lines.lastIndex
+                if (idx >= 0) {
+                    lines[idx] = lines[idx].copy(
+                        text = finalText?.takeIf { it.isNotBlank() } ?: lines[idx].text,
+                        completed = true,
+                    )
+                }
+                state.copy(realtimeSession = cur.copy(lines = lines))
+            }
+
+            CodexMethods.NOTIFY_REALTIME_OUTPUT_AUDIO_DELTA -> {
+                val audioObj = obj["audio"] as? JsonObject ?: obj
+                val data = audioObj["data"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["delta"]?.jsonPrimitive?.contentOrNull
+                    ?: return state
+                if (data.isEmpty()) return state
+                val sampleRate = audioObj["sampleRate"]?.jsonPrimitive?.intOrNull ?: 24000
+                val numChannels = audioObj["numChannels"]?.jsonPrimitive?.intOrNull ?: 1
+                val cur = state.realtimeSession ?: RealtimeSessionState(active = true, threadId = notifThreadId.orEmpty())
+                state.copy(
+                    realtimeSession = cur.copy(
+                        active = true,
+                        lastAudioChunk = ThreadRealtimeAudioChunk(
+                            data = data,
+                            sampleRate = sampleRate,
+                            numChannels = numChannels,
+                        ),
+                        audioChunkSeq = cur.audioChunkSeq + 1L,
+                    ),
+                )
+            }
+
+            CodexMethods.NOTIFY_REALTIME_SDP -> {
+                val sdp = obj["sdp"]?.jsonPrimitive?.contentOrNull ?: return state
+                val cur = state.realtimeSession ?: RealtimeSessionState(active = true, threadId = notifThreadId.orEmpty())
+                state.copy(realtimeSession = cur.copy(remoteSdp = sdp))
+            }
+
+            CodexMethods.NOTIFY_THREAD_COMPACTED -> {
+                state.copy(
+                    threadReloadEpoch = state.threadReloadEpoch + 1L,
+                    lastWarningMessage = null,
+                )
+            }
+
+            CodexMethods.NOTIFY_THREAD_REVERTED -> {
+                state.copy(
+                    threadReloadEpoch = state.threadReloadEpoch + 1L,
+                    turnInFlight = false,
+                )
+            }
+
+            CodexMethods.NOTIFY_THREAD_ATTACHMENT_UPDATED -> {
+                state.copy(threadAttachmentsEpoch = state.threadAttachmentsEpoch + 1L)
+            }
+
+            CodexMethods.NOTIFY_FS_CHANGED -> {
+                state.copy(fsRefreshEpoch = state.fsRefreshEpoch + 1L)
+            }
+
+            CodexMethods.NOTIFY_EXTERNAL_AGENT_IMPORT_PROGRESS -> {
+                val msg = obj["message"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["stage"]?.jsonPrimitive?.contentOrNull
+                    ?: "Importing..."
+                state.copy(externalImportProgressMessage = msg)
+            }
+
+            CodexMethods.NOTIFY_EXTERNAL_AGENT_IMPORT_COMPLETED -> {
+                state.copy(
+                    externalImportProgressMessage = null,
+                    ecosystemRefreshEpoch = state.ecosystemRefreshEpoch + 1L,
+                    sidebarRefreshEpoch = state.sidebarRefreshEpoch + 1L,
+                )
+            }
+
+            CodexMethods.NOTIFY_MODEL_VERIFICATION -> {
+                val msg = obj["message"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["status"]?.jsonPrimitive?.contentOrNull
+                if (msg != null) state.copy(lastWarningMessage = msg) else state
             }
 
             CodexMethods.NOTIFY_REALTIME_ERROR -> {

@@ -109,6 +109,8 @@ import com.composables.icons.lucide.Cpu
 import com.composables.icons.lucide.History
 import com.composables.icons.lucide.Layers
 import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Paperclip
+import com.composables.icons.lucide.Trash2
 import com.composables.icons.lucide.Menu
 import com.composables.icons.lucide.MessageSquareDashed
 import com.composables.icons.lucide.Search
@@ -173,6 +175,19 @@ fun CodexDeck1Canvas(
         if (ui.sideChatRequestNonce > 0) {
             pendingSidePrompt = controller.consumePendingSideChatPrompt()
             showSideChatSheet = true
+        }
+    }
+    // Auto-sync thread when server pushes `thread/compacted` or `thread/reverted`
+    LaunchedEffect(session.threadReloadEpoch) {
+        val tid = session.activeThreadId
+        if (session.threadReloadEpoch > 0L && !tid.isNullOrBlank()) {
+            controller.openThread(tid)
+        }
+    }
+    // Auto-refresh persistent attachments on `thread/attachment/updated`
+    LaunchedEffect(session.threadAttachmentsEpoch, session.activeThreadId) {
+        if (session.threadAttachmentsEpoch > 0L && !session.activeThreadId.isNullOrBlank()) {
+            controller.loadThreadAttachments()
         }
     }
     var showAgentsCenterSheet by remember { mutableStateOf(false) }
@@ -1191,6 +1206,145 @@ fun CodexDeck1Canvas(
     }
 
     // --- 1:1 Codex CLI/Desktop Subagents Switcher (/subagents) & Command Center (/agents) ---
+    if (ui.showAttachmentsSheet) {
+        var newAttTitle by remember { mutableStateOf("") }
+        var newAttNote by remember { mutableStateOf("") }
+        val imageItems = remember(session.items) {
+            session.items.filter { !it.imageData.isNullOrBlank() || !it.savedImagePath.isNullOrBlank() || it.attachments.any { a -> a.kind == "image" } }
+        }
+        CodexDesktopSheet(
+            title = tr("线程附件与护航审查", "Thread Attachments & Review"),
+            subtitle = tr("持久化上下文附件（thread/attachment/*）、历史图片与 Guardian 安全审查", "Persistent thread attachments, history images & Guardian review"),
+            icon = Lucide.Paperclip,
+            onDismiss = { controller.dismissAttachmentsSheet() },
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                // Add new persistent attachment
+                app.codex.ui.models.CodexInsetField(
+                    value = newAttTitle,
+                    onValueChange = { newAttTitle = it },
+                    placeholder = tr("附件标题（如 API 规范 / 约束备忘）", "Attachment title (e.g. API Spec / Constraint)"),
+                    monospace = false,
+                    clearable = true,
+                )
+                app.codex.ui.models.CodexInsetField(
+                    value = newAttNote,
+                    onValueChange = { newAttNote = it },
+                    placeholder = tr("附件内容（可选）", "Attachment content (optional)"),
+                    monospace = false,
+                    singleLine = false,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    app.codex.ui.models.PrimaryAction(
+                        text = tr("添加持久附件", "Add Attachment"),
+                        enabled = newAttTitle.isNotBlank() && session.activeThreadId != null,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            controller.addThreadAttachment(newAttTitle, newAttNote)
+                            newAttTitle = ""
+                            newAttNote = ""
+                        },
+                    )
+                    app.codex.ui.models.SecondaryAction(
+                        text = tr("Guardian 审查", "Guardian Review"),
+                        enabled = session.activeThreadId != null,
+                        onClick = { controller.runGuardianReview() },
+                    )
+                }
+                ui.guardianReviewSummary?.let { verdict ->
+                    Text(
+                        text = tr("Guardian 审查结果：$verdict", "Guardian Review: $verdict"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.accent,
+                    )
+                }
+                ui.inspectedImageSummary?.let { imgInfo ->
+                    Text(
+                        text = imgInfo,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.success,
+                    )
+                }
+                if (ui.threadAttachments.isEmpty()) {
+                    Text(
+                        text = tr("当前线程暂无持久附件", "No persistent attachments on this thread yet"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.inkMuted,
+                    )
+                } else {
+                    ui.threadAttachments.forEach { att ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(p.surfaceWell)
+                                .border(0.5.dp, p.border, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = att.identityKey.ifBlank { att.attachmentType },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = p.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = att.payload.toString().take(90),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = p.inkMuted,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            IconButton(onClick = { controller.removeThreadAttachment(att) }) {
+                                Icon(Lucide.Trash2, tr("移除", "Remove"), tint = p.danger, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+                if (imageItems.isNotEmpty()) {
+                    Text(
+                        text = tr("线程历史图片（${imageItems.size}）— 点击校验读取", "Thread History Images (${imageItems.size}) — tap to verify"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = p.inkSecondary,
+                    )
+                    imageItems.take(6).forEach { imgItem ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(p.surfaceWell)
+                                .clickable {
+                                    controller.inspectThreadImage(
+                                        turnId = imgItem.turnId.orEmpty(),
+                                        itemId = imgItem.id,
+                                        index = 0,
+                                    )
+                                }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = imgItem.savedImagePath?.substringAfterLast('/') ?: imgItem.id.take(16),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = p.ink,
+                            )
+                            Text(
+                                text = tr("读取图片", "Read Image"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = p.accent,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if (showAgentsCenterSheet) {
         CodexAgentsCenterSheet(
             session = session,

@@ -25,10 +25,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.codex.core.i18n.tr
+import app.codex.ui.chat.CodexDesktopSheet
 import app.codex.models.ChannelBCatalog
 import app.codex.models.ChannelBProviderForm
 import app.codex.ui.effects.codexSquircle
@@ -198,7 +197,6 @@ internal fun CodexModelDetailEditorSheet(
     onSave: (ChannelBProviderForm.ModelForm) -> Unit,
 ) {
     val p = LocalCodexPalette.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var draft by remember(initial) { mutableStateOf(initial) }
     val hasAdvancedInitially = remember(initial) {
         initial.api.isNotBlank() ||
@@ -239,12 +237,11 @@ internal fun CodexModelDetailEditorSheet(
         draft.compat.hasUiFields ||
         draft.compat.extra.isNotEmpty()
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = p.bg,
-        contentColor = p.ink,
-        shape = codexSquircle(CodexRadii.Sheet),
+    CodexDesktopSheet(
+        onDismiss = onDismiss,
+        maxHeightFraction = 0.94f,
+        showHeader = false,
+        contentPaddingHorizontal = 0.dp,
     ) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.92f)) {
             Column(
@@ -644,7 +641,6 @@ internal fun CodexProbeModelsSheet(
     onConfirm: (List<ChannelBCatalog.ProbedModel>) -> Unit,
 ) {
     val p = LocalCodexPalette.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var query by remember(models) { mutableStateOf("") }
     var filter by remember(models) { mutableStateOf(ProbeFilter.All) }
     var selectedIds by remember(models) { mutableStateOf<Set<String>>(emptySet()) }
@@ -671,12 +667,11 @@ internal fun CodexProbeModelsSheet(
     }
     val allFilteredSelected = selectableFilteredIds.isNotEmpty() && selectableFilteredIds.all { it in selectedIds }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = p.bg,
-        contentColor = p.ink,
-        shape = codexSquircle(CodexRadii.Sheet),
+    CodexDesktopSheet(
+        onDismiss = onDismiss,
+        maxHeightFraction = 0.94f,
+        showHeader = false,
+        contentPaddingHorizontal = 0.dp,
     ) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.88f)) {
             Column(

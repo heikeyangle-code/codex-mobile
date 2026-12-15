@@ -16,15 +16,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +38,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.codex.core.i18n.tr
+import app.codex.ui.chat.CodexDesktopDialog
+import app.codex.ui.chat.CodexDesktopSheet
 import app.codex.models.ChannelBCatalog
 import app.codex.models.ChannelBProviderForm
 import app.codex.models.ChannelBRepository
@@ -81,7 +80,6 @@ internal fun CodexProviderFormSheet(
     val p = LocalCodexPalette.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var f by remember(initial) { mutableStateOf(initial) }
     var error by remember(initial) { mutableStateOf<String?>(null) }
@@ -108,12 +106,11 @@ internal fun CodexProviderFormSheet(
             ?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = p.bg,
-        contentColor = p.ink,
-        shape = codexSquircle(CodexRadii.Sheet),
+    CodexDesktopSheet(
+        onDismiss = onDismiss,
+        maxHeightFraction = 0.94f,
+        showHeader = false,
+        contentPaddingHorizontal = 0.dp,
     ) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.94f)) {
             Column(
@@ -567,23 +564,15 @@ internal fun CodexProviderFormSheet(
     }
 
     if (confirmDelete && !isNew && onDelete != null) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            containerColor = p.surfaceElevated,
-            titleContentColor = p.ink,
-            textContentColor = p.inkSecondary,
-            title = { Text(tr("删除供应商「${initial.name.ifBlank { initial.id }}」？", "Delete \"${initial.name.ifBlank { initial.id }}\"?")) },
-            text = { Text(tr("将从扩展配置及 config.toml 中移除该供应商及其自定义模型。", "Removes this provider and its models from Channel B config and config.toml.")) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirmDelete = false
-                        onDelete(initial.id)
-                    },
-                ) { Text(tr("删除", "Delete"), color = p.danger) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmDelete = false }) { Text(tr("取消", "Cancel"), color = p.inkSecondary) }
+        CodexDesktopDialog(
+            title = tr("删除供应商「${initial.name.ifBlank { initial.id }}」？", "Delete \"${initial.name.ifBlank { initial.id }}\"?"),
+            subtitle = tr("将从扩展配置及 config.toml 中移除该供应商及其自定义模型。", "Removes this provider and its models from Channel B config and config.toml."),
+            onDismiss = { confirmDelete = false },
+            confirmLabel = tr("删除", "Delete"),
+            destructiveConfirm = true,
+            onConfirm = {
+                confirmDelete = false
+                onDelete(initial.id)
             },
         )
     }

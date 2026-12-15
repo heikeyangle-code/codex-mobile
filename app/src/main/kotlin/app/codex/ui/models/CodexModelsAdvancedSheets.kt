@@ -20,10 +20,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +36,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.codex.core.i18n.tr
+import app.codex.ui.chat.CodexDesktopSheet
 import app.codex.ui.effects.codexSquircle
 import app.codex.ui.theme.CodexRadii
 import app.codex.ui.theme.CodexTabularMonoStyle
@@ -105,7 +104,6 @@ internal fun CodexScopedModelsSheet(
     onSave: (List<String>) -> Unit,
 ) {
     val p = LocalCodexPalette.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var query by remember { mutableStateOf("") }
     var selectedKeys by remember(initialScoped) { mutableStateOf(initialScoped.distinct()) }
 
@@ -138,12 +136,11 @@ internal fun CodexScopedModelsSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = p.bg,
-        contentColor = p.ink,
-        shape = codexSquircle(CodexRadii.Sheet),
+    CodexDesktopSheet(
+        onDismiss = onDismiss,
+        maxHeightFraction = 0.94f,
+        showHeader = false,
+        contentPaddingHorizontal = 0.dp,
     ) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.90f)) {
             Row(
@@ -364,7 +361,6 @@ internal fun CodexModelThinkingLevelsSheet(
     onSetLevel: (modelKey: String, level: String?) -> Unit,
 ) {
     val p = LocalCodexPalette.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var query by remember { mutableStateOf("") }
     var selectedModel by remember { mutableStateOf<ModelFacts?>(null) }
 
@@ -385,12 +381,11 @@ internal fun CodexModelThinkingLevelsSheet(
         overrides.filterKeys { it !in modelKeySet }.entries.toList()
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = p.bg,
-        contentColor = p.ink,
-        shape = codexSquircle(CodexRadii.Sheet),
+    CodexDesktopSheet(
+        onDismiss = onDismiss,
+        maxHeightFraction = 0.94f,
+        showHeader = false,
+        contentPaddingHorizontal = 0.dp,
     ) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.88f)) {
             val active = selectedModel

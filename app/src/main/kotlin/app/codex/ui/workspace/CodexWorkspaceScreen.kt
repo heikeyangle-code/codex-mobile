@@ -23,7 +23,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -38,6 +40,7 @@ import androidx.compose.ui.unit.sp
 import app.codex.core.i18n.tr
 import app.codex.core.terminal.CodexTerminalManager
 import app.codex.core.terminal.TerminalPane
+import app.codex.runtime.CodexAppServerHost
 import app.codex.ui.chat.CodexChatController
 import app.codex.ui.effects.codexSquircle
 import app.codex.ui.effects.rememberCodexHaptics
@@ -56,6 +59,7 @@ import com.composables.icons.lucide.Globe
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Plus
 import com.composables.icons.lucide.Terminal
+import kotlinx.coroutines.launch
 import com.composables.icons.lucide.X
 
 /**
@@ -82,6 +86,8 @@ fun CodexDeck2Workbench(
     val state by controller.state.collectAsState()
     val chatSession by CodexChatController.shared.session.collectAsState()
 
+    val watchScope = rememberCoroutineScope()
+
     LaunchedEffect(state.selectedTab) {
         if (state.selectedTab == CodexWorkspaceController.WorkspaceTab.Files && state.currentGuestDir.isEmpty()) {
             controller.browseDefault(ctx)
@@ -89,6 +95,37 @@ fun CodexDeck2Workbench(
             controller.refreshGitDiff(ctx)
         } else if (state.selectedTab == CodexWorkspaceController.WorkspaceTab.Terminal && CodexTerminalManager.tabs.isEmpty()) {
             CodexTerminalManager.createTab(ctx)
+        }
+    }
+
+    // Live fs/watch + fs/unwatch subscription for Deck 2 File Browser
+    DisposableEffect(state.selectedTab, state.currentGuestDir) {
+        val watchPath = state.currentGuestDir
+        val shouldWatch = state.selectedTab == CodexWorkspaceController.WorkspaceTab.Files && watchPath.isNotBlank()
+        val watchId = "deck2_files_${watchPath.hashCode()}"
+        if (shouldWatch) {
+            watchScope.launch {
+                val client = CodexAppServerHost.shared.client ?: return@launch
+                runCatching { client.fs.watch(watchId = watchId, path = watchPath) }
+            }
+        }
+        onDispose {
+            if (shouldWatch) {
+                watchScope.launch {
+                    val client = CodexAppServerHost.shared.client ?: return@launch
+                    runCatching { client.fs.unwatch(watchId) }
+                }
+            }
+        }
+    }
+
+    // Auto-refresh Deck 2 File Browser when server emits fs/changed
+    LaunchedEffect(chatSession.fsRefreshEpoch) {
+        if (chatSession.fsRefreshEpoch > 0L &&
+            state.selectedTab == CodexWorkspaceController.WorkspaceTab.Files &&
+            state.currentGuestDir.isNotBlank()
+        ) {
+            controller.quickJump(ctx, state.currentGuestDir)
         }
     }
 

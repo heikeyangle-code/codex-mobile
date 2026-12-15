@@ -96,6 +96,26 @@ class CodexSidebarController {
         }
     }
 
+    fun importProject(name: String, rootPaths: List<String>) {
+        val cleanName = name.trim()
+        val roots = rootPaths.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            .mapIndexed { idx, p -> ProjectRoot(path = p, isPrimary = idx == 0) }
+        if (cleanName.isEmpty() || roots.isEmpty()) return
+        val client = CodexAppServerHost.shared.client ?: return
+        scope.launch {
+            runCatching { client.projects.importProject(name = cleanName, roots = roots) }
+                .onSuccess { refreshProjectsAndSections() }
+        }
+    }
+
+    fun moveProject(projectId: String, beforeProjectId: String? = null) {
+        val client = CodexAppServerHost.shared.client ?: return
+        scope.launch {
+            runCatching { client.projects.move(projectId = projectId, beforeProjectId = beforeProjectId) }
+                .onSuccess { refreshProjectsAndSections() }
+        }
+    }
+
     fun deleteProject(projectId: String) {
         val client = CodexAppServerHost.shared.client ?: return
         scope.launch {

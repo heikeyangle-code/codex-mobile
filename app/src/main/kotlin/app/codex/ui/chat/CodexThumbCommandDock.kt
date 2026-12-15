@@ -104,6 +104,7 @@ import com.composables.icons.lucide.ImagePlus
 import com.composables.icons.lucide.Infinity
 import com.composables.icons.lucide.ListChecks
 import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Paperclip
 import com.composables.icons.lucide.Mic
 import com.composables.icons.lucide.MicOff
 import com.composables.icons.lucide.Pause
@@ -1284,6 +1285,28 @@ fun CodexThumbCommandDock(
                         onClick = {
                             showAttachMenu = false
                             controller.startUncommittedCodeReview()
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AttachBentoTile(
+                        icon = Lucide.Paperclip,
+                        title = tr("持久附件", "Attachments"),
+                        badge = "/attachments",
+                        onClick = {
+                            showAttachMenu = false
+                            controller.openAttachmentsSheet()
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    AttachBentoTile(
+                        icon = Lucide.ShieldCheck,
+                        title = tr("护航审查", "Guardian"),
+                        badge = "/guardian",
+                        onClick = {
+                            showAttachMenu = false
+                            controller.runGuardianReview()
                         },
                         modifier = Modifier.weight(1f),
                     )

@@ -217,6 +217,57 @@ class CodexModelsController {
         }
     }
 
+    fun addAccountSession(context: Context, switchToAdded: Boolean = true) {
+        val client = CodexAppServerHost.shared.client ?: return
+        scope.launch {
+            _state.value = _state.value.copy(loading = true, errorMessage = null)
+            runCatching { client.account.sessionsAdd(switchToAddedAccount = switchToAdded) }
+                .onSuccess { resp ->
+                    val authUrl = (resp["authUrl"] as? JsonPrimitive)?.content.orEmpty()
+                    if (authUrl.startsWith("http://") || authUrl.startsWith("https://")) {
+                        runCatching {
+                            val intent = android.content.Intent(
+                                android.content.Intent.ACTION_VIEW,
+                                android.net.Uri.parse(authUrl),
+                            ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(intent)
+                        }
+                    }
+                    _state.value = _state.value.copy(
+                        loading = false,
+                        statusBanner = if (authUrl.isNotBlank()) {
+                            tr("已在浏览器打开新增账号授权页，完成后将自动同步", "Opened browser to sign in to the new account session")
+                        } else {
+                            tr("已发起新增账号会话", "Started adding a new account session")
+                        },
+                    )
+                }
+                .onFailure { err ->
+                    _state.value = _state.value.copy(loading = false, errorMessage = err.message)
+                }
+        }
+    }
+
+    fun sendAddCreditsNudgeEmail(context: Context, creditType: String = "credits") {
+        val client = CodexAppServerHost.shared.client ?: return
+        scope.launch {
+            _state.value = _state.value.copy(loading = true, errorMessage = null)
+            runCatching { client.account.sendAddCreditsNudgeEmail(creditType = creditType) }
+                .onSuccess { status ->
+                    _state.value = _state.value.copy(
+                        loading = false,
+                        statusBanner = tr(
+                            "已发送加额申请提醒${if (status.isNotBlank()) "（$status）" else ""}",
+                            "Sent credits request nudge${if (status.isNotBlank()) " ($status)" else ""}",
+                        ),
+                    )
+                }
+                .onFailure { err ->
+                    _state.value = _state.value.copy(loading = false, errorMessage = err.message)
+                }
+        }
+    }
+
     fun consumeResetCredit(context: Context, creditId: String? = null) {
         val client = CodexAppServerHost.shared.client ?: return
         scope.launch {

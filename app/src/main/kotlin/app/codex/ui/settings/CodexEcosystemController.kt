@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
 import java.io.File
 
 /**
@@ -68,6 +69,7 @@ class CodexEcosystemController {
         val memoryStatus: MemoryStatusInfo? = null,
         val diagnostics: ServerDiagnosticsInfo? = null,
         val config: CodexConfigSnapshot = CodexConfigSnapshot(),
+        val configRequirements: JsonObject? = null,
         val storage: StorageBreakdown = StorageBreakdown(),
         val configTomlPath: String = "",
         val configTomlContent: String = "",
@@ -122,6 +124,7 @@ class CodexEcosystemController {
                 val memDef = async { runCatching { client.threads.memoryStatusTyped() }.getOrNull() }
                 val diagDef = async { runCatching { client.remote.diagnosticsTyped() }.getOrNull() }
                 val cfgDef = async { runCatching { client.config.read().config }.getOrNull() }
+                val reqDef = async { runCatching { client.config.requirementsRead() as? JsonObject }.getOrNull() }
 
                 val pluginResult = pluginsDef.await()
                 val cfgObj = cfgDef.await()
@@ -129,6 +132,7 @@ class CodexEcosystemController {
                     cur.copy(
                         loading = false,
                         config = cfgObj?.let(::parseCodexConfigSnapshot) ?: cur.config,
+                        configRequirements = reqDef.await(),
                         storage = storageStats,
                         skills = skillsDef.await(),
                         mcpServers = mcpsDef.await(),
