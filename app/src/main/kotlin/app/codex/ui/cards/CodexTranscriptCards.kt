@@ -6,6 +6,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -31,8 +32,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -70,6 +69,8 @@ import app.codex.protocol.ThreadItemType
 import app.codex.protocol.ThreadRecord
 import app.codex.protocol.TranscriptItem
 import app.codex.runtime.CodexAppServerHost
+import app.codex.ui.chat.CodexDesktopActionItem
+import app.codex.ui.chat.CodexDesktopActionSheet
 import app.codex.ui.effects.CodexVisualCapabilities
 import app.codex.ui.effects.codexSquircle
 import app.codex.ui.theme.CodexRadii
@@ -84,6 +85,7 @@ import com.composables.icons.lucide.GitFork
 import com.composables.icons.lucide.Image
 import com.composables.icons.lucide.Link2
 import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.Moon
 import com.composables.icons.lucide.RotateCcw
 import com.composables.icons.lucide.Sparkles
@@ -92,6 +94,7 @@ import com.composables.icons.lucide.VolumeX
 import com.composables.icons.lucide.Wrench
 import com.composables.icons.lucide.X
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -285,124 +288,223 @@ private fun UserMessageRow(
     val p = LocalCodexPalette.current
     val ctx = LocalContext.current
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    val maxBubbleWidth = (screenWidthDp * 0.84f).coerceAtMost(360f).dp
-    var showMenu by remember { mutableStateOf(false) }
-    val shape = codexSquircle(CodexRadii.Card)
+    val maxBubbleWidth = (screenWidthDp * 0.86f).coerceAtMost(380f).dp
+    var showInlineActions by remember { mutableStateOf(false) }
+    var showActionSheet by remember { mutableStateOf(false) }
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_800L)
+            copied = false
+        }
+    }
 
-    Box(
+    val bubbleShape = remember {
+        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 6.dp)
+    }
+    val bubbleFill = if (p.isDark) Color(0xFF262626) else Color(0xFFF2F2F4)
+    val imageAttachments = remember(item.attachments) {
+        item.attachments.filter { it.kind == "image" || it.kind == "localImage" }
+    }
+    val chipAttachments = remember(item.attachments) {
+        item.attachments.filterNot { it.kind == "image" || it.kind == "localImage" }
+    }
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 8.dp, bottom = 4.dp),
-        contentAlignment = Alignment.CenterEnd,
+            .padding(top = 10.dp, bottom = 4.dp),
+        horizontalAlignment = Alignment.End,
     ) {
-        Box {
-            Column(
-                modifier = Modifier
-                    .widthIn(min = 48.dp, max = maxBubbleWidth)
-                    .clip(shape)
-                    .background(p.surfaceDock, shape)
-                    .border(0.5.dp, p.border, shape)
-                    .combinedClickable(
-                        onClick = { showMenu = !showMenu },
-                        onLongClick = { showMenu = true },
-                    )
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (item.attachments.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        item.attachments.forEach { att ->
-                            val (icon, prefix) = when (att.kind) {
-                                "skill" -> Lucide.Sparkles to "$"
-                                "mention" -> Lucide.AtSign to "@"
-                                "image", "localImage" -> Lucide.Image to ""
-                                else -> Lucide.FileCode2 to ""
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(p.surfaceWell)
-                                    .border(0.5.dp, p.borderLight, RoundedCornerShape(6.dp))
-                                    .padding(horizontal = 6.dp, vertical = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(icon, null, tint = p.accent, modifier = Modifier.size(11.dp))
-                                Text(
-                                    text = "$prefix${att.label.substringAfterLast('/')}",
-                                    style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp),
-                                    color = p.inkSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+        Column(
+            modifier = Modifier
+                .widthIn(min = 52.dp, max = maxBubbleWidth)
+                .clip(bubbleShape)
+                .background(bubbleFill, bubbleShape)
+                .border(0.5.dp, p.borderLight, bubbleShape)
+                .combinedClickable(
+                    onClick = { showInlineActions = !showInlineActions },
+                    onLongClick = { showActionSheet = true },
+                )
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            // Render real image thumbnails when attached
+            if (imageAttachments.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    imageAttachments.forEach { att ->
+                        UserAttachmentThumb(path = att.pathOrUrl.ifBlank { att.label })
+                    }
+                }
+            }
+            // Render @file & $skill chips cleanly
+            if (chipAttachments.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    chipAttachments.forEach { att ->
+                        val (icon, prefix) = when (att.kind) {
+                            "skill" -> Lucide.Sparkles to "$"
+                            "mention" -> Lucide.AtSign to "@"
+                            else -> Lucide.FileCode2 to ""
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(codexSquircle(7.dp))
+                                .background(p.surfaceWell)
+                                .border(0.5.dp, p.borderLight, codexSquircle(7.dp))
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(icon, null, tint = p.accent, modifier = Modifier.size(11.dp))
+                            Text(
+                                text = "$prefix${att.label.removePrefix("$").removePrefix("@").substringAfterLast('/')}",
+                                style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp),
+                                color = p.inkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
-                if (item.text.isNotBlank() || item.attachments.isEmpty()) {
-                    SelectionContainer {
-                        Text(
-                            text = item.text.ifBlank { tr("[附件消息]", "[Attachment]") },
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = p.ink,
-                        )
-                    }
+            }
+            if (item.text.isNotBlank() || item.attachments.isEmpty()) {
+                SelectionContainer {
+                    Text(
+                        text = item.text.ifBlank { tr("[附件消息]", "[Attachment]") },
+                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, lineHeight = 22.sp),
+                        color = p.ink,
+                    )
                 }
             }
+        }
 
-            DropdownMenu(
-                expanded = showMenu,
-                onDismissRequest = { showMenu = false },
-                containerColor = p.surfaceElevated,
+        // Whisper-quiet inline action bar on tap (zero stock DropdownMenu!)
+        AnimatedVisibility(visible = showInlineActions) {
+            Row(
+                modifier = Modifier.padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                DropdownMenuItem(
-                    text = { Text(tr("复制内容", "Copy"), color = p.ink) },
-                    leadingIcon = { Icon(Lucide.Copy, null, tint = p.inkSecondary, modifier = Modifier.size(16.dp)) },
+                SmallGhostAction(
+                    icon = if (copied) Lucide.Check else Lucide.Copy,
+                    label = if (copied) tr("已复制", "Copied") else tr("复制", "Copy"),
+                    tint = if (copied) p.success else p.inkMuted,
                     onClick = {
                         copyText(ctx, item.text)
-                        showMenu = false
+                        copied = true
                     },
                 )
                 if (!item.turnId.isNullOrBlank() && onEditAndRevert != null) {
-                    DropdownMenuItem(
-                        text = { Text(tr("回退并重新编辑此轮", "Edit & Revert Turn"), color = p.accent) },
-                        leadingIcon = { Icon(Lucide.RotateCcw, null, tint = p.accent, modifier = Modifier.size(16.dp)) },
+                    SmallGhostAction(
+                        icon = Lucide.RotateCcw,
+                        label = tr("回退编辑", "Edit"),
+                        tint = p.accent,
                         onClick = {
+                            showInlineActions = false
                             onEditAndRevert(item.turnId!!, item.text)
-                            showMenu = false
                         },
                     )
                 }
-                DropdownMenuItem(
-                    text = { Text(tr("填入输入框重发", "Edit / Reuse"), color = p.ink) },
-                    leadingIcon = { Icon(Lucide.Sparkles, null, tint = p.inkSecondary, modifier = Modifier.size(16.dp)) },
+                SmallGhostAction(
+                    icon = Lucide.ChevronRight,
+                    label = tr("更多", "More"),
+                    tint = p.inkMuted,
                     onClick = {
-                        onReuseInComposer(item.text)
-                        showMenu = false
+                        showInlineActions = false
+                        showActionSheet = true
                     },
                 )
-                DropdownMenuItem(
-                    text = { Text(tr("从此处分叉对话", "Fork Thread"), color = p.ink) },
-                    leadingIcon = { Icon(Lucide.GitFork, null, tint = p.inkSecondary, modifier = Modifier.size(16.dp)) },
-                    onClick = {
-                        onForkThread()
-                        showMenu = false
-                    },
-                )
-                if (!threadId.isNullOrBlank()) {
-                    DropdownMenuItem(
-                        text = { Text(tr("复制深链 (codex://)", "Copy Deep Link"), color = p.ink) },
-                        leadingIcon = { Icon(Lucide.Link2, null, tint = p.inkSecondary, modifier = Modifier.size(16.dp)) },
-                        onClick = {
-                            copyText(ctx, "codex://thread/$threadId")
-                            showMenu = false
-                        },
-                    )
-                }
             }
+        }
+    }
+
+    if (showActionSheet) {
+        val actions = buildList {
+            add(
+                CodexDesktopActionItem(
+                    icon = Lucide.Copy,
+                    label = tr("复制消息内容", "Copy Message"),
+                    onClick = { copyText(ctx, item.text) },
+                ),
+            )
+            if (!item.turnId.isNullOrBlank() && onEditAndRevert != null) {
+                add(
+                    CodexDesktopActionItem(
+                        icon = Lucide.RotateCcw,
+                        label = tr("回退并重新编辑此轮", "Edit & Revert Turn"),
+                        subtitle = tr("撤销本轮变更并将内容放回输入框", "Revert this turn and edit prompt"),
+                        accent = true,
+                        onClick = { onEditAndRevert(item.turnId!!, item.text) },
+                    ),
+                )
+            }
+            add(
+                CodexDesktopActionItem(
+                    icon = Lucide.Sparkles,
+                    label = tr("填入输入框重发", "Reuse in Composer"),
+                    onClick = { onReuseInComposer(item.text) },
+                ),
+            )
+            add(
+                CodexDesktopActionItem(
+                    icon = Lucide.GitFork,
+                    label = tr("从此处分叉新线程", "Fork Thread Here"),
+                    onClick = onForkThread,
+                ),
+            )
+            if (!threadId.isNullOrBlank()) {
+                add(
+                    CodexDesktopActionItem(
+                        icon = Lucide.Link2,
+                        label = tr("复制线程深链 (codex://)", "Copy Deep Link"),
+                        onClick = { copyText(ctx, "codex://thread/$threadId") },
+                    ),
+                )
+            }
+        }
+        CodexDesktopActionSheet(
+            title = tr("消息操作", "Message Actions"),
+            subtitle = item.text.trim().take(48).ifBlank { tr("附件消息", "Attachment") },
+            icon = Lucide.Sparkles,
+            actions = actions,
+            onDismiss = { showActionSheet = false },
+        )
+    }
+}
+
+@Composable
+private fun UserAttachmentThumb(path: String) {
+    val p = LocalCodexPalette.current
+    val ctx = LocalContext.current
+    var bmp by remember(path) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(path) {
+        bmp = withContext(Dispatchers.IO) { decodeLocalGuestImage(ctx, path) }
+    }
+    val shape = codexSquircle(10.dp)
+    Box(
+        modifier = Modifier
+            .size(64.dp)
+            .clip(shape)
+            .background(p.surfaceWell)
+            .border(0.5.dp, p.borderLight, shape),
+        contentAlignment = Alignment.Center,
+    ) {
+        val img = bmp
+        if (img != null) {
+            Image(
+                bitmap = img.asImageBitmap(),
+                contentDescription = path.substringAfterLast('/'),
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Icon(Lucide.Image, null, tint = p.inkMuted, modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -422,6 +524,18 @@ private fun AgentMessageRow(
     val ctx = LocalContext.current
     var copied by remember { mutableStateOf(false) }
     var copiedLink by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_800L)
+            copied = false
+        }
+    }
+    LaunchedEffect(copiedLink) {
+        if (copiedLink) {
+            delay(1_800L)
+            copiedLink = false
+        }
+    }
 
     val fileRefs = remember(item.text, item.completed) {
         if (!item.completed || onOpenFileAtLine == null) emptyList()

@@ -21,6 +21,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -45,7 +46,11 @@ data class CodexConfigSnapshot(
     val backgroundTerminalMaxTimeoutMs: Long? = null,
     val codeModeEnabled: Boolean = false,
     val codeModeHostEnabled: Boolean = true,
-    // Context, Reasoning & Memory
+    // Multi-Agent Concurrency (agents.max_threads, agents.max_depth)
+    val agentMaxThreads: Int? = null,
+    val agentMaxDepth: Int? = null,
+    // Context, Reasoning, Personalization & Memory
+    val personality: String = "none",
     val reasoningEffort: String = "medium",
     val planReasoningEffort: String? = null,
     val reasoningSummary: String = "auto",
@@ -165,6 +170,7 @@ internal fun parseCodexConfigSnapshot(config: JsonObject): CodexConfigSnapshot {
     fun obj(key: String): JsonObject? = runCatching { config[key]?.jsonObject }.getOrNull()
 
     val sandboxWs = obj("sandbox_workspace_write")
+    val agentsObj = obj("agents")
     val historyObj = obj("history")
     val memoriesObj = obj("memories")
     val analyticsObj = obj("analytics")
@@ -201,6 +207,9 @@ internal fun parseCodexConfigSnapshot(config: JsonObject): CodexConfigSnapshot {
         backgroundTerminalMaxTimeoutMs = long("background_terminal_max_timeout"),
         codeModeEnabled = runCatching { featuresObj?.get("code_mode")?.jsonPrimitive?.booleanOrNull }.getOrNull() ?: false,
         codeModeHostEnabled = runCatching { featuresObj?.get("code_mode_host")?.jsonPrimitive?.booleanOrNull }.getOrNull() ?: true,
+        agentMaxThreads = runCatching { agentsObj?.get("max_threads")?.jsonPrimitive?.intOrNull }.getOrNull(),
+        agentMaxDepth = runCatching { agentsObj?.get("max_depth")?.jsonPrimitive?.intOrNull }.getOrNull(),
+        personality = str("personality")?.lowercase(Locale.US) ?: "none",
         reasoningEffort = str("model_reasoning_effort") ?: "medium",
         planReasoningEffort = str("plan_mode_reasoning_effort"),
         reasoningSummary = str("model_reasoning_summary") ?: "auto",
@@ -358,6 +367,48 @@ private fun syncChatControllerFromConfig(keyPath: String, value: JsonElement) {
  * One-tap installs a curated MCP server preset into `[mcp_servers.<id>]` via `config/batchWrite`
  * and reloads MCP servers immediately.
  */
+fun CodexEcosystemController.addCustomMcpServer(
+    context: Context,
+    name: String,
+    isRemoteHttp: Boolean,
+    urlOrCommand: String,
+    argsLine: String = "",
+    bearerEnvVar: String = "",
+) {
+    val cleanName = name.trim().replace(Regex("[^A-Za-z0-9_-]"), "_")
+    val target = urlOrCommand.trim()
+    if (cleanName.isEmpty() || target.isEmpty()) {
+        setError(tr("请填写服务器名称与地址/命令", "Server name and URL/command are required"))
+        return
+    }
+    val payload = buildJsonObject {
+        put("enabled", true)
+        if (isRemoteHttp) {
+            put("url", target)
+            if (bearerEnvVar.isNotBlank()) put("bearer_token_env_var", bearerEnvVar.trim())
+        } else {
+            put("command", target)
+            val argsList = argsLine.trim().split(Regex("\s+")).filter { it.isNotBlank() }
+            if (argsList.isNotEmpty()) {
+                put("args", buildJsonArray { argsList.forEach { add(JsonPrimitive(it)) } })
+            }
+        }
+    }
+    controllerScope.launch {
+        val client = CodexAppServerHost.shared.client ?: run {
+            setError(tr("Codex 引擎未连接", "Codex engine is not connected"))
+            return@launch
+        }
+        runCatching {
+            client.config.writeValue("mcp_servers.$cleanName", payload, mergeStrategy = "replace")
+            runCatching { client.config.reloadMcpServers() }
+        }.onSuccess {
+            setStatus(tr("已添加并重载 MCP 服务器：$cleanName", "Added & reloaded MCP server: $cleanName"))
+            refresh(context)
+        }.onFailure { err -> setError(err.message) }
+    }
+}
+
 fun CodexEcosystemController.installMcpPreset(context: Context, preset: McpServerPreset) {
     val client = CodexAppServerHost.shared.client
     if (client == null) {

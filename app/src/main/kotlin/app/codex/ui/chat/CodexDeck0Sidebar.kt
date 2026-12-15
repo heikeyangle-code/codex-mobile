@@ -22,14 +22,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -378,37 +374,36 @@ fun CodexDeck0Sidebar(
                                         Icon(Lucide.Plus, tr("在此项目新建对话", "New thread in project"), tint = p.inkMuted, modifier = Modifier.size(13.dp))
                                     }
                                 }
-                                DropdownMenu(
-                                    expanded = projMenu,
-                                    onDismissRequest = { projMenu = false },
-                                    containerColor = p.surfaceElevated,
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text(tr("在此项目新建对话", "New Thread Here"), color = p.ink) },
-                                        leadingIcon = { Icon(Lucide.MessageSquarePlus, null, tint = p.accent, modifier = Modifier.size(15.dp)) },
-                                        onClick = {
-                                            projMenu = false
-                                            onNewThread(proj.primaryPath, proj.id)
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(tr("编辑名称与目录", "Edit Project & Folders"), color = p.ink) },
-                                        leadingIcon = { Icon(Lucide.Pencil, null, tint = p.inkSecondary, modifier = Modifier.size(15.dp)) },
-                                        onClick = {
-                                            projMenu = false
-                                            editingProject = proj
-                                            projectNameDraft = proj.name
-                                            projectRootsDraft = proj.roots.joinToString("\n") { it.path }
-                                            showProjectDialog = true
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(tr("移除项目", "Delete Project"), color = p.danger) },
-                                        leadingIcon = { Icon(Lucide.Trash2, null, tint = p.danger, modifier = Modifier.size(15.dp)) },
-                                        onClick = {
-                                            projMenu = false
-                                            CodexSidebarController.shared.deleteProject(proj.id)
-                                        },
+                                if (projMenu) {
+                                    CodexDesktopActionSheet(
+                                        title = proj.name.ifBlank { tr("项目操作", "Project Actions") },
+                                        subtitle = proj.primaryPath,
+                                        icon = Lucide.FolderGit2,
+                                        actions = listOf(
+                                            CodexDesktopActionItem(
+                                                icon = Lucide.MessageSquarePlus,
+                                                label = tr("在此项目新建对话", "New Thread Here"),
+                                                accent = true,
+                                                onClick = { onNewThread(proj.primaryPath, proj.id) },
+                                            ),
+                                            CodexDesktopActionItem(
+                                                icon = Lucide.Pencil,
+                                                label = tr("编辑名称与目录", "Edit Project & Folders"),
+                                                onClick = {
+                                                    editingProject = proj
+                                                    projectNameDraft = proj.name
+                                                    projectRootsDraft = proj.roots.joinToString("\n") { it.path }
+                                                    showProjectDialog = true
+                                                },
+                                            ),
+                                            CodexDesktopActionItem(
+                                                icon = Lucide.Trash2,
+                                                label = tr("移除项目", "Delete Project"),
+                                                destructive = true,
+                                                onClick = { CodexSidebarController.shared.deleteProject(proj.id) },
+                                            ),
+                                        ),
+                                        onDismiss = { projMenu = false },
                                     )
                                 }
                             }
@@ -499,28 +494,29 @@ fun CodexDeck0Sidebar(
                                     color = p.inkMuted,
                                 )
                             }
-                            DropdownMenu(
-                                expanded = secMenu,
-                                onDismissRequest = { secMenu = false },
-                                containerColor = p.surfaceElevated,
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text(tr("重命名分组", "Rename Section"), color = p.ink) },
-                                    leadingIcon = { Icon(Lucide.Pencil, null, tint = p.inkSecondary, modifier = Modifier.size(14.dp)) },
-                                    onClick = {
-                                        secMenu = false
-                                        editingSection = sec
-                                        sectionNameDraft = sec.name
-                                        showSectionDialog = true
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(tr("删除分组", "Delete Section"), color = p.danger) },
-                                    leadingIcon = { Icon(Lucide.Trash2, null, tint = p.danger, modifier = Modifier.size(14.dp)) },
-                                    onClick = {
-                                        secMenu = false
-                                        CodexSidebarController.shared.deleteSection(sec.id)
-                                    },
+                            if (secMenu) {
+                                CodexDesktopActionSheet(
+                                    title = sec.name,
+                                    subtitle = tr("分组操作", "Section Actions"),
+                                    icon = Lucide.Tag,
+                                    actions = listOf(
+                                        CodexDesktopActionItem(
+                                            icon = Lucide.Pencil,
+                                            label = tr("重命名分组", "Rename Section"),
+                                            onClick = {
+                                                editingSection = sec
+                                                sectionNameDraft = sec.name
+                                                showSectionDialog = true
+                                            },
+                                        ),
+                                        CodexDesktopActionItem(
+                                            icon = Lucide.Trash2,
+                                            label = tr("删除分组", "Delete Section"),
+                                            destructive = true,
+                                            onClick = { CodexSidebarController.shared.deleteSection(sec.id) },
+                                        ),
+                                    ),
+                                    onDismiss = { secMenu = false },
                                 )
                             }
                         }
@@ -935,62 +931,61 @@ private fun SidebarThreadRow(
             }
         }
 
-        DropdownMenu(
-            expanded = menuExpanded,
-            onDismissRequest = { menuExpanded = false },
-            containerColor = p.surfaceElevated,
-        ) {
-            DropdownMenuItem(
-                text = { Text(if (isPinned) tr("取消置顶", "Unpin") else tr("置顶", "Pin"), color = p.ink) },
-                leadingIcon = { Icon(Lucide.Pin, null, tint = p.inkSecondary, modifier = Modifier.size(15.dp)) },
-                onClick = {
-                    menuExpanded = false
-                    onTogglePin()
-                },
-            )
-            DropdownMenuItem(
-                text = { Text(tr("重命名", "Rename"), color = p.ink) },
-                leadingIcon = { Icon(Lucide.Pencil, null, tint = p.inkSecondary, modifier = Modifier.size(15.dp)) },
-                onClick = {
-                    menuExpanded = false
-                    onRename()
-                },
-            )
-            DropdownMenuItem(
-                text = { Text(tr("分叉", "Fork"), color = p.ink) },
-                leadingIcon = { Icon(Lucide.GitFork, null, tint = p.inkSecondary, modifier = Modifier.size(15.dp)) },
-                onClick = {
-                    menuExpanded = false
-                    onFork()
-                },
-            )
-            if (sections.isNotEmpty()) {
+        if (menuExpanded) {
+            val actions = buildList {
+                add(
+                    CodexDesktopActionItem(
+                        icon = Lucide.Pin,
+                        label = if (isPinned) tr("取消置顶", "Unpin") else tr("置顶对话", "Pin Thread"),
+                        onClick = onTogglePin,
+                    ),
+                )
+                add(
+                    CodexDesktopActionItem(
+                        icon = Lucide.Pencil,
+                        label = tr("重命名", "Rename"),
+                        onClick = onRename,
+                    ),
+                )
+                add(
+                    CodexDesktopActionItem(
+                        icon = Lucide.GitFork,
+                        label = tr("分叉新线程", "Fork Thread"),
+                        onClick = onFork,
+                    ),
+                )
                 sections.forEach { sec ->
-                    DropdownMenuItem(
-                        text = { Text(tr("移至分组「${sec.name}」", "Move to ${sec.name}"), color = p.ink) },
-                        leadingIcon = { Icon(Lucide.Tag, null, tint = p.accent, modifier = Modifier.size(14.dp)) },
-                        onClick = {
-                            menuExpanded = false
-                            onMoveToSection(sec.id)
-                        },
+                    add(
+                        CodexDesktopActionItem(
+                            icon = Lucide.Tag,
+                            label = tr("移至分组「${sec.name}」", "Move to ${sec.name}"),
+                            accent = true,
+                            onClick = { onMoveToSection(sec.id) },
+                        ),
                     )
                 }
+                add(
+                    CodexDesktopActionItem(
+                        icon = Lucide.Archive,
+                        label = if (thread.archived) tr("取消归档", "Unarchive") else tr("归档", "Archive"),
+                        onClick = onArchive,
+                    ),
+                )
+                add(
+                    CodexDesktopActionItem(
+                        icon = Lucide.Trash2,
+                        label = tr("删除对话", "Delete Thread"),
+                        destructive = true,
+                        onClick = onDelete,
+                    ),
+                )
             }
-            DropdownMenuItem(
-                text = { Text(if (thread.archived) tr("取消归档", "Unarchive") else tr("归档", "Archive"), color = p.ink) },
-                leadingIcon = { Icon(Lucide.Archive, null, tint = p.inkSecondary, modifier = Modifier.size(15.dp)) },
-                onClick = {
-                    menuExpanded = false
-                    onArchive()
-                },
-            )
-            DropdownMenuItem(
-                text = { Text(tr("删除", "Delete"), color = p.danger) },
-                leadingIcon = { Icon(Lucide.Trash2, null, tint = p.danger, modifier = Modifier.size(15.dp)) },
-                onClick = {
-                    menuExpanded = false
-                    onDelete()
-                },
+            CodexDesktopActionSheet(
+                title = thread.displayTitle,
+                subtitle = branch ?: thread.cwd.substringAfterLast('/').takeIf { it.isNotBlank() },
+                icon = Lucide.FolderGit2,
+                actions = actions,
+                onDismiss = { menuExpanded = false },
             )
         }
     }

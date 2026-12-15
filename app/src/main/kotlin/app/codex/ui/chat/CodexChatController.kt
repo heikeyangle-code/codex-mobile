@@ -82,6 +82,7 @@ class CodexChatController {
         val loadingSubAgents: Boolean = false,
         val agentsSheetRequestNonce: Int = 0,
         val agentsSheetInitialTab: Int = 0,
+        val composerSheetRequest: Pair<String, Int>? = null,
         val statusMessage: String? = null,
         val errorMessage: String? = null,
     ) {
@@ -120,6 +121,13 @@ class CodexChatController {
         val cur = _ui.value.pendingDraftInjection ?: return null
         _ui.update { it.copy(pendingDraftInjection = null) }
         return cur
+    }
+
+    fun requestComposerSheet(kind: String) {
+        _ui.update { cur ->
+            val nextNonce = (cur.composerSheetRequest?.second ?: 0) + 1
+            cur.copy(composerSheetRequest = kind to nextNonce)
+        }
     }
 
     fun requestGoalEditor() {
@@ -208,6 +216,11 @@ class CodexChatController {
             }
             cur.copy(serviceTier = next)
         }
+        syncActiveTurnSettings()
+    }
+
+    fun setApprovalMode(policy: AskForApproval, reviewer: ApprovalsReviewer) {
+        _ui.update { it.copy(approvalPolicy = policy, approvalsReviewer = reviewer) }
         syncActiveTurnSettings()
     }
 
@@ -417,7 +430,7 @@ class CodexChatController {
     ) {
         val clean = promptText.trim()
         val cfg = _ui.value
-        if (clean.isEmpty() && cfg.attachedImagePaths.isEmpty()) return
+        if (clean.isEmpty() && cfg.attachedImagePaths.isEmpty() && cfg.mentionedFiles.isEmpty() && cfg.selectedSkills.isEmpty()) return
 
         if (clean.startsWith("!") && clean.length > 1 && cfg.attachedImagePaths.isEmpty()) {
             runShellShortcut(context, clean.removePrefix("!").trim(), onAccepted)

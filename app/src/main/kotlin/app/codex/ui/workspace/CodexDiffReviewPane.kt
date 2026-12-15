@@ -20,14 +20,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -57,6 +55,8 @@ import app.codex.core.render.DiffLineKind
 import app.codex.core.render.DiffParser
 import app.codex.core.render.WordDiff
 import app.codex.core.render.WordDiffSpan
+import app.codex.ui.chat.CodexDesktopDialog
+import app.codex.ui.chat.CodexDesktopSheet
 import app.codex.ui.effects.codexSquircle
 import app.codex.ui.models.CodexInsetField
 import app.codex.ui.theme.CodexRadii
@@ -331,109 +331,83 @@ internal fun DiffReviewPane(
     }
 
     if (showRevertAllConfirm) {
-        AlertDialog(
-            onDismissRequest = { showRevertAllConfirm = false },
-            containerColor = p.surfaceElevated,
-            title = { Text(tr("确认丢弃全部未暂存改动？", "Revert all unstaged changes?"), color = p.ink) },
-            text = {
-                Text(
-                    text = tr("此操作会运行 `git checkout -- .`，工作区中尚未暂存的修改将不可恢复。", "This runs `git checkout -- .` and permanently discards unstaged edits."),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = p.inkSecondary,
-                )
+        CodexDesktopDialog(
+            title = tr("确认丢弃全部未暂存改动？", "Revert all unstaged changes?"),
+            icon = Lucide.RotateCcw,
+            onDismiss = { showRevertAllConfirm = false },
+            confirmLabel = tr("确认回滚", "Revert All"),
+            confirmDestructive = true,
+            onConfirm = {
+                showRevertAllConfirm = false
+                onRevertAll()
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showRevertAllConfirm = false
-                        onRevertAll()
-                    },
-                ) {
-                    Text(tr("确认回滚", "Revert All"), color = p.danger)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRevertAllConfirm = false }) {
-                    Text(tr("取消", "Cancel"), color = p.inkSecondary)
-                }
-            },
-        )
+            cancelLabel = tr("取消", "Cancel"),
+        ) {
+            Text(
+                text = tr("此操作会运行 `git checkout -- .`，工作区中尚未暂存的修改将不可恢复。", "This runs `git checkout -- .` and permanently discards unstaged edits."),
+                style = MaterialTheme.typography.bodySmall,
+                color = p.inkSecondary,
+            )
+        }
     }
 
     annotationTarget?.let { (filePath, lineNum, snippet) ->
-        AlertDialog(
-            onDismissRequest = { annotationTarget = null },
-            containerColor = p.surfaceElevated,
-            title = { Text(tr("添加行内代码批注", "Inline Code Annotation"), color = p.ink) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        CodexDesktopDialog(
+            title = tr("添加行内代码批注", "Inline Code Annotation"),
+            subtitle = if (lineNum != null) "$filePath:$lineNum" else filePath,
+            icon = Lucide.MessageSquarePlus,
+            onDismiss = { annotationTarget = null },
+            confirmLabel = tr("加入批量队列", "Add Comment"),
+            confirmEnabled = annotationText.isNotBlank(),
+            onConfirm = {
+                onAddAnnotation(filePath, lineNum, snippet, annotationText)
+                annotationTarget = null
+            },
+            cancelLabel = tr("取消", "Cancel"),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (snippet.isNotBlank()) {
                     Text(
-                        text = if (lineNum != null) "$filePath:$lineNum" else filePath,
-                        style = CodexTabularMonoStyle,
-                        color = p.accent,
-                    )
-                    if (snippet.isNotBlank()) {
-                        Text(
-                            text = snippet.take(100),
-                            style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
-                            color = p.inkSecondary,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(p.codeBg, codexSquircle(CodexRadii.Code))
-                                .padding(8.dp),
-                        )
-                    }
-                    CodexInsetField(
-                        value = annotationText,
-                        onValueChange = { annotationText = it },
-                        placeholder = tr("写下评审意见或修改指令…", "Write review comment…"),
-                        singleLine = false,
-                        minHeight = 72.dp,
-                        monospace = false,
+                        text = snippet.take(100),
+                        style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
+                        color = p.inkSecondary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(p.codeBg, codexSquircle(CodexRadii.Code))
+                            .padding(8.dp),
                     )
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onAddAnnotation(filePath, lineNum, snippet, annotationText)
-                        annotationTarget = null
-                    },
-                    enabled = annotationText.isNotBlank(),
-                ) {
-                    Text(tr("加入批量队列", "Add Comment"), color = p.accent)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { annotationTarget = null }) {
-                    Text(tr("取消", "Cancel"), color = p.inkSecondary)
-                }
-            },
-        )
+                CodexInsetField(
+                    value = annotationText,
+                    onValueChange = { annotationText = it },
+                    placeholder = tr("写下评审意见或修改指令…", "Write review comment…"),
+                    singleLine = false,
+                    minHeight = 72.dp,
+                    monospace = false,
+                )
+            }
+        }
     }
 
     if (showAnnotationsSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showAnnotationsSheet = false },
-            containerColor = p.surfaceElevated,
+        CodexDesktopSheet(
+            title = tr("待发送的行内批注", "Queued Review Annotations"),
+            subtitle = tr("共 ${state.inlineAnnotations.size} 条 · 一次打包发给 Codex 修复", "${state.inlineAnnotations.size} queued · Send together to Codex"),
+            icon = Lucide.MessageSquarePlus,
+            onDismiss = { showAnnotationsSheet = false },
         ) {
             Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = tr("待发送的行内批注（${state.inlineAnnotations.size}）", "Queued Review Annotations (${state.inlineAnnotations.size})"),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = p.ink,
-                )
                 state.inlineAnnotations.forEach { ann ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(codexSquircle(CodexRadii.Panel))
+                            .clip(codexSquircle(12.dp))
                             .background(p.surface)
-                            .border(0.5.dp, p.borderLight, codexSquircle(CodexRadii.Panel))
-                            .padding(10.dp),
+                            .border(0.5.dp, p.borderLight, codexSquircle(12.dp))
+                            .padding(11.dp),
                         verticalAlignment = Alignment.Top,
                     ) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -466,7 +440,6 @@ internal fun DiffReviewPane(
                 ) {
                     Text(tr("全部发送给 Codex 修复", "Send All Annotations to Codex"))
                 }
-                Spacer(Modifier.height(14.dp))
             }
         }
     }

@@ -563,12 +563,12 @@ internal fun CodexChatController.handleSlashCommand(context: Context, raw: Strin
             }
             true
         }
-        "/stop", "/interrupt" -> {
+        "/stop", "/interrupt", "/clean" -> {
             interruptActiveTurn()
             setStatus(tr("已请求中断当前执行", "Interrupt requested"))
             true
         }
-        "/rename" -> {
+        "/rename", "/title" -> {
             val tid = session.value.activeThreadId
             if (!tid.isNullOrBlank() && arg.isNotBlank()) {
                 renameThread(tid, arg)
@@ -605,6 +605,39 @@ internal fun CodexChatController.handleSlashCommand(context: Context, raw: Strin
         "/flex" -> {
             setServiceTier(app.codex.protocol.ServiceTier.Flex)
             setStatus(tr("已切换至 Flex 服务档位", "Switched service tier to Flex"))
+            true
+        }
+        "/permissions" -> {
+            requestComposerSheet("permissions")
+            true
+        }
+        "/model" -> {
+            requestComposerSheet("model")
+            true
+        }
+        "/skills" -> {
+            requestComposerSheet("skills")
+            true
+        }
+        "/mention" -> {
+            requestComposerSheet("mention")
+            true
+        }
+        "/voice" -> {
+            requestComposerSheet("voice")
+            true
+        }
+        "/usage" -> {
+            val u = session.value.tokenUsage
+            if (u == null) {
+                setStatus(tr("暂无上下文用量统计", "No token usage data yet"))
+            } else {
+                val pct = u.contextUsedPercent?.toInt()
+                val win = u.modelContextWindow
+                val pctStr = if (pct != null) "$pct%" else "—"
+                val winStr = if (win != null && win > 0L) " / ${win / 1000}k" else ""
+                setStatus("Context: $pctStr · Last ${u.last.totalTokens} tok · Total ${u.total.totalTokens} tok$winStr")
+            }
             true
         }
         "/approval", "/approve" -> {
@@ -757,7 +790,7 @@ internal fun CodexChatController.handleSlashCommand(context: Context, raw: Strin
             }
             true
         }
-        "/memory" -> {
+        "/memory", "/memories" -> {
             loadThreadMemory()
             setStatus(tr("已刷新当前线程记忆摘要", "Refreshed thread memory summary"))
             true

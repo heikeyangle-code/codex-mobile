@@ -18,9 +18,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -109,7 +107,6 @@ internal fun CodexExecutionSheet(
     val p = LocalCodexPalette.current
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val chatUi by CodexChatController.shared.ui.collectAsState()
 
     var tab by remember { mutableIntStateOf(0) }
@@ -222,12 +219,11 @@ internal fun CodexExecutionSheet(
         if (tab == 2) refreshBgTerminals()
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = p.bg,
-        contentColor = p.ink,
-        shape = codexSquircle(CodexRadii.Sheet),
+    CodexDesktopSheet(
+        onDismiss = onDismiss,
+        maxHeightFraction = 0.92f,
+        showHeader = false,
+        contentPaddingHorizontal = 0.dp,
     ) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.84f)) {
             Row(

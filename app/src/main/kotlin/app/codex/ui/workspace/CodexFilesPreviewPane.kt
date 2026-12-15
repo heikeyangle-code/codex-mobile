@@ -32,7 +32,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -68,6 +67,7 @@ import app.codex.core.i18n.tr
 import app.codex.core.render.CodeHighlightCache
 import app.codex.core.render.CodexMarkdownText
 import app.codex.core.render.LocalRenderStyle
+import app.codex.ui.chat.CodexDesktopDialog
 import app.codex.ui.effects.codexSquircle
 import app.codex.ui.models.CodexInsetField
 import app.codex.ui.models.CodexSearchField
@@ -86,6 +86,7 @@ import com.composables.icons.lucide.Folder
 import com.composables.icons.lucide.FolderPlus
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Pencil
+import com.composables.icons.lucide.Pin
 import com.composables.icons.lucide.Save
 import com.composables.icons.lucide.Send
 import com.composables.icons.lucide.Trash2
@@ -514,64 +515,42 @@ internal fun FilesAndPreviewPane(
     }
 
     createDialogMode?.let { mode ->
-        AlertDialog(
-            onDismissRequest = { createDialogMode = null },
-            containerColor = p.surfaceElevated,
-            title = {
-                Text(
-                    text = if (mode == "folder") tr("新建目录", "New Folder") else tr("新建文件", "New File"),
-                    color = p.ink,
-                )
+        CodexDesktopDialog(
+            title = if (mode == "folder") tr("新建目录", "New Folder") else tr("新建文件", "New File"),
+            icon = if (mode == "folder") Lucide.FolderPlus else Lucide.FilePlus,
+            onDismiss = { createDialogMode = null },
+            confirmLabel = tr("创建", "Create"),
+            confirmEnabled = createName.isNotBlank(),
+            onConfirm = {
+                if (mode == "folder") onCreateFolder(createName) else onCreateFile(createName)
+                createDialogMode = null
             },
-            text = {
-                CodexInsetField(
-                    value = createName,
-                    onValueChange = { createName = it },
-                    placeholder = if (mode == "folder") "components" else "notes.md",
-                    clearable = true,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = createName.isNotBlank(),
-                    onClick = {
-                        if (mode == "folder") onCreateFolder(createName) else onCreateFile(createName)
-                        createDialogMode = null
-                    },
-                ) {
-                    Text(tr("创建", "Create"), color = p.accent)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { createDialogMode = null }) {
-                    Text(tr("取消", "Cancel"), color = p.inkSecondary)
-                }
-            },
-        )
+            cancelLabel = tr("取消", "Cancel"),
+        ) {
+            CodexInsetField(
+                value = createName,
+                onValueChange = { createName = it },
+                placeholder = if (mode == "folder") "components" else "notes.md",
+                clearable = true,
+            )
+        }
     }
 
     deleteConfirm?.let { entry ->
-        AlertDialog(
-            onDismissRequest = { deleteConfirm = null },
-            containerColor = p.surfaceElevated,
-            title = { Text(tr("确认删除？", "Delete ${entry.name}?"), color = p.ink) },
-            text = { Text(entry.guestPath, style = CodexTabularMonoStyle, color = p.inkSecondary) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onDeleteEntry(entry)
-                        deleteConfirm = null
-                    },
-                ) {
-                    Text(tr("删除", "Delete"), color = p.danger)
-                }
+        CodexDesktopDialog(
+            title = tr("确认删除？", "Delete ${entry.name}?"),
+            icon = Lucide.Trash2,
+            onDismiss = { deleteConfirm = null },
+            confirmLabel = tr("删除", "Delete"),
+            confirmDestructive = true,
+            onConfirm = {
+                onDeleteEntry(entry)
+                deleteConfirm = null
             },
-            dismissButton = {
-                TextButton(onClick = { deleteConfirm = null }) {
-                    Text(tr("取消", "Cancel"), color = p.inkSecondary)
-                }
-            },
-        )
+            cancelLabel = tr("取消", "Cancel"),
+        ) {
+            Text(entry.guestPath, style = CodexTabularMonoStyle, color = p.inkSecondary)
+        }
     }
 }
 
@@ -691,36 +670,26 @@ private fun NativeImageAnnotateViewer(
     }
 
     pendingPin?.let { (nx, ny) ->
-        AlertDialog(
-            onDismissRequest = { pendingPin = null },
-            containerColor = p.surfaceElevated,
-            title = { Text(tr("添加图像坐标批注", "Pin Image Annotation"), color = p.ink) },
-            text = {
-                CodexInsetField(
-                    value = pinNoteDraft,
-                    onValueChange = { pinNoteDraft = it },
-                    placeholder = tr("描述该位置的视觉或布局问题…", "Describe visual feedback at this point…"),
-                    singleLine = false,
-                    minHeight = 68.dp,
-                    monospace = false,
-                )
+        CodexDesktopDialog(
+            title = tr("添加图像坐标批注", "Pin Image Annotation"),
+            icon = Lucide.Pin,
+            onDismiss = { pendingPin = null },
+            confirmLabel = tr("添加标记", "Add Pin"),
+            confirmEnabled = pinNoteDraft.isNotBlank(),
+            onConfirm = {
+                pins += ImagePinNote(pins.size + 1, nx, ny, pinNoteDraft.trim())
+                pendingPin = null
             },
-            confirmButton = {
-                TextButton(
-                    enabled = pinNoteDraft.isNotBlank(),
-                    onClick = {
-                        pins += ImagePinNote(pins.size + 1, nx, ny, pinNoteDraft.trim())
-                        pendingPin = null
-                    },
-                ) {
-                    Text(tr("添加标记", "Add Pin"), color = p.accent)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingPin = null }) {
-                    Text(tr("取消", "Cancel"), color = p.inkSecondary)
-                }
-            },
-        )
+            cancelLabel = tr("取消", "Cancel"),
+        ) {
+            CodexInsetField(
+                value = pinNoteDraft,
+                onValueChange = { pinNoteDraft = it },
+                placeholder = tr("描述该位置的视觉或布局问题…", "Describe visual feedback at this point…"),
+                singleLine = false,
+                minHeight = 68.dp,
+                monospace = false,
+            )
+        }
     }
 }

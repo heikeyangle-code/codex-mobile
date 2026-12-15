@@ -26,7 +26,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -47,6 +46,9 @@ import androidx.compose.ui.unit.sp
 import app.codex.core.i18n.tr
 import app.codex.core.runtime.GuestEngine
 import app.codex.core.runtime.termux.GuestSystem
+import app.codex.ui.chat.CodexDesktopDialog
+import app.codex.ui.chat.CodexDesktopSegmentedControl
+import app.codex.ui.chat.CodexDesktopSheet
 import app.codex.ui.models.CodexChip
 import app.codex.ui.models.CodexInsetField
 import app.codex.ui.models.CodexSearchField
@@ -69,6 +71,7 @@ import com.composables.icons.lucide.Activity
 import com.composables.icons.lucide.BatteryCharging
 import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.ChevronRight
+import com.composables.icons.lucide.Check
 import com.composables.icons.lucide.Copy
 import com.composables.icons.lucide.FileCode2
 import com.composables.icons.lucide.FolderPlus
@@ -104,6 +107,12 @@ internal fun CodexSettingsEcosystemTab(
     var mcpToolTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var mcpToolArgsDraft by remember { mutableStateOf("{}") }
     var showSkillRootsDialog by remember { mutableStateOf(false) }
+    var showCustomMcpSheet by remember { mutableStateOf(false) }
+    var customMcpMode by remember { mutableStateOf(0) } // 0 = Remote HTTP/SSE, 1 = Local Stdio
+    var customMcpName by remember { mutableStateOf("") }
+    var customMcpTarget by remember { mutableStateOf("") }
+    var customMcpArgs by remember { mutableStateOf("") }
+    var customMcpBearerEnv by remember { mutableStateOf("") }
     var skillRootsDraft by remember { mutableStateOf("") }
     var showAddMarketplaceDialog by remember { mutableStateOf(false) }
     var marketplaceSourceDraft by remember { mutableStateOf("") }
@@ -518,191 +527,228 @@ internal fun CodexSettingsEcosystemTab(
         }
     }
 
-    // Dialog: Add Extra Skill Roots
-    if (showSkillRootsDialog) {
-        AlertDialog(
-            onDismissRequest = { showSkillRootsDialog = false },
-            containerColor = p.surfaceElevated,
-            title = { Text(tr("设置 Skills 附加扫描目录", "Set Extra Skill Roots"), color = p.ink) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = tr("每行一个绝对路径（留空则清除附加目录）。", "One absolute path per line (leave empty to clear)."),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = p.inkMuted,
-                    )
+    // Custom-Drawn Sheet: Guided Custom MCP Server Form (HTTP/SSE or Local Stdio -> config/value/write RPC)
+    if (showCustomMcpSheet) {
+        CodexDesktopSheet(
+            title = tr("添加自定义 MCP 服务器", "Add Custom MCP Server"),
+            subtitle = tr("通过官方 config/value/write RPC 写入并热重载", "Writes via config/value/write RPC & hot-reloads"),
+            icon = Lucide.Plug,
+            onDismiss = { showCustomMcpSheet = false },
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                CodexDesktopSegmentedControl(
+                    options = listOf(tr("远程 HTTP / SSE", "Remote HTTP / SSE"), tr("本地 Stdio 命令", "Local Stdio")),
+                    selectedIndex = customMcpMode,
+                    onSelect = { customMcpMode = it },
+                )
+                CodexInsetField(
+                    value = customMcpName,
+                    onValueChange = { customMcpName = it },
+                    placeholder = tr("服务器名称（如 linear / postgres）", "Server name (e.g. linear, postgres)"),
+                    clearable = true,
+                )
+                CodexInsetField(
+                    value = customMcpTarget,
+                    onValueChange = { customMcpTarget = it },
+                    placeholder = if (customMcpMode == 0) "https://mcp.example.com/sse" else "npx",
+                    clearable = true,
+                )
+                if (customMcpMode == 0) {
                     CodexInsetField(
-                        value = skillRootsDraft,
-                        onValueChange = { skillRootsDraft = it },
-                        placeholder = "/home/user/.agents/skills",
-                        singleLine = false,
-                        minHeight = 76.dp,
+                        value = customMcpBearerEnv,
+                        onValueChange = { customMcpBearerEnv = it },
+                        placeholder = tr("可选 Bearer Token 环境变量名（如 LINEAR_API_KEY）", "Optional bearer_token_env_var (e.g. LINEAR_API_KEY)"),
+                        clearable = true,
                     )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        ecoController.setSkillExtraRoots(ctx, skillRootsDraft)
-                        showSkillRootsDialog = false
-                    },
-                ) { Text(tr("保存", "Save"), color = p.accent) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSkillRootsDialog = false }) { Text(tr("取消", "Cancel"), color = p.inkSecondary) }
-            },
-        )
-    }
-
-    // Dialog: Add Plugin Marketplace
-    if (showAddMarketplaceDialog) {
-        AlertDialog(
-            onDismissRequest = { showAddMarketplaceDialog = false },
-            containerColor = p.surfaceElevated,
-            title = { Text(tr("添加插件市场", "Add Plugin Marketplace"), color = p.ink) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CodexInsetField(
-                        value = marketplaceSourceDraft,
-                        onValueChange = { marketplaceSourceDraft = it },
-                        placeholder = tr("Git 仓库 URL 或本地路径", "Git URL or local path"),
-                    )
-                    CodexInsetField(
-                        value = marketplaceRefDraft,
-                        onValueChange = { marketplaceRefDraft = it },
-                        placeholder = tr("可选分支 / Tag（如 main）", "Optional branch / tag (e.g. main)"),
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = marketplaceSourceDraft.isNotBlank(),
-                    onClick = {
-                        ecoController.addMarketplace(ctx, marketplaceSourceDraft, marketplaceRefDraft)
-                        marketplaceSourceDraft = ""
-                        marketplaceRefDraft = ""
-                        showAddMarketplaceDialog = false
-                    },
-                ) { Text(tr("添加", "Add"), color = p.accent) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddMarketplaceDialog = false }) { Text(tr("取消", "Cancel"), color = p.inkSecondary) }
-            },
-        )
-    }
-
-    // Dialog: Plugin Detail (`plugin/read`)
-    eco.selectedPluginDetail?.let { detail ->
-        AlertDialog(
-            onDismissRequest = { ecoController.clearPluginDetail() },
-            containerColor = p.surfaceElevated,
-            title = { Text(detail.summary.displayTitle, color = p.ink) },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val desc = detail.description?.takeIf { it.isNotBlank() } ?: detail.summary.displayDescription
-                    if (desc.isNotBlank()) {
-                        Text(desc, style = MaterialTheme.typography.bodySmall, color = p.inkSecondary)
-                    }
-                    if (detail.marketplaceName.isNotBlank()) {
-                        TagPill("${tr("市场", "Marketplace")}: ${detail.marketplaceName}")
-                    }
-                    if (detail.skills.isNotEmpty()) {
-                        Text(
-                            text = "${tr("包含技能", "Skills")}: ${detail.skills.joinToString(", ") { "$${it.name}" }}",
-                            style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
-                            color = p.ink,
-                        )
-                    }
-                    if (detail.mcpServers.isNotEmpty()) {
-                        Text(
-                            text = "MCP: ${detail.mcpServers.joinToString(", ")}",
-                            style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
-                            color = p.ink,
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                if (detail.summary.installed) {
-                    TextButton(onClick = { ecoController.uninstallPlugin(ctx, detail.summary.id) }) {
-                        Text(tr("卸载", "Uninstall"), color = p.danger)
-                    }
                 } else {
-                    TextButton(
-                        onClick = {
-                            ecoController.installPlugin(ctx, detail.summary)
-                            ecoController.clearPluginDetail()
-                        },
-                    ) { Text(tr("安装", "Install"), color = p.accent) }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { ecoController.clearPluginDetail() }) { Text(tr("关闭", "Close"), color = p.inkSecondary) }
-            },
-        )
-    }
-
-    // Dialog: MCP Tool Call
-    mcpToolTarget?.let { (server, tool) ->
-        AlertDialog(
-            onDismissRequest = { mcpToolTarget = null },
-            containerColor = p.surfaceElevated,
-            title = { Text("$server / $tool", style = CodexTabularMonoStyle, color = p.ink) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(tr("输入 JSON 参数对象：", "JSON arguments object:"), style = MaterialTheme.typography.bodySmall, color = p.inkMuted)
                     CodexInsetField(
-                        value = mcpToolArgsDraft,
-                        onValueChange = { mcpToolArgsDraft = it },
-                        placeholder = "{}",
-                        singleLine = false,
-                        minHeight = 84.dp,
+                        value = customMcpArgs,
+                        onValueChange = { customMcpArgs = it },
+                        placeholder = tr("命令参数（空格分隔，如 -y @modelcontextprotocol/server-github）", "Arguments (space-separated, e.g. -y @scope/mcp-server)"),
+                        clearable = true,
                     )
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        ecoController.callMcpTool(server, tool, mcpToolArgsDraft)
-                        mcpToolTarget = null
-                    },
-                ) { Text(tr("执行", "Run"), color = p.accent) }
-            },
-            dismissButton = {
-                TextButton(onClick = { mcpToolTarget = null }) { Text(tr("取消", "Cancel"), color = p.inkSecondary) }
-            },
-        )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FormActionChip(
+                        label = tr("取消", "Cancel"),
+                        onClick = { showCustomMcpSheet = false },
+                    )
+                    FormActionChip(
+                        label = tr("保存并热重载", "Save & Reload"),
+                        icon = Lucide.Check,
+                        onClick = {
+                            ecoController.addCustomMcpServer(
+                                context = ctx,
+                                name = customMcpName,
+                                isRemoteHttp = customMcpMode == 0,
+                                urlOrCommand = customMcpTarget,
+                                argsLine = customMcpArgs,
+                                bearerEnvVar = customMcpBearerEnv,
+                            )
+                            customMcpName = ""
+                            customMcpTarget = ""
+                            customMcpArgs = ""
+                            customMcpBearerEnv = ""
+                            showCustomMcpSheet = false
+                        },
+                    )
+                }
+            }
+        }
     }
 
-    // Dialog: MCP Resource / Tool Inspection Output
-    if (!eco.mcpInspectionOutput.isNullOrBlank()) {
-        AlertDialog(
-            onDismissRequest = { ecoController.clearMcpInspection() },
-            containerColor = p.surfaceElevated,
-            title = { Text(eco.mcpInspectionTitle.orEmpty(), style = CodexTabularMonoStyle, color = p.ink) },
-            text = {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(p.surfaceWell)
-                        .padding(10.dp)
-                        .verticalScroll(rememberScrollState()),
-                ) {
+    // Custom-Drawn Dialog: Add Extra Skill Roots
+    if (showSkillRootsDialog) {
+        CodexDesktopDialog(
+            title = tr("设置 Skills 附加扫描目录", "Set Extra Skill Roots"),
+            subtitle = tr("每行一个绝对路径（留空则清除附加目录）", "One absolute path per line (empty clears)"),
+            icon = Lucide.Sparkles,
+            onDismiss = { showSkillRootsDialog = false },
+            confirmLabel = tr("保存", "Save"),
+            onConfirm = {
+                ecoController.setSkillExtraRoots(ctx, skillRootsDraft)
+                showSkillRootsDialog = false
+            },
+            cancelLabel = tr("取消", "Cancel"),
+        ) {
+            CodexInsetField(
+                value = skillRootsDraft,
+                onValueChange = { skillRootsDraft = it },
+                placeholder = "/home/user/.agents/skills",
+                singleLine = false,
+                minHeight = 76.dp,
+            )
+        }
+    }
+
+    // Custom-Drawn Dialog: Add Plugin Marketplace
+    if (showAddMarketplaceDialog) {
+        CodexDesktopDialog(
+            title = tr("添加插件市场", "Add Plugin Marketplace"),
+            icon = Lucide.Plug,
+            onDismiss = { showAddMarketplaceDialog = false },
+            confirmLabel = tr("添加", "Add"),
+            confirmEnabled = marketplaceSourceDraft.isNotBlank(),
+            onConfirm = {
+                ecoController.addMarketplace(ctx, marketplaceSourceDraft, marketplaceRefDraft)
+                marketplaceSourceDraft = ""
+                marketplaceRefDraft = ""
+                showAddMarketplaceDialog = false
+            },
+            cancelLabel = tr("取消", "Cancel"),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                CodexInsetField(
+                    value = marketplaceSourceDraft,
+                    onValueChange = { marketplaceSourceDraft = it },
+                    placeholder = tr("Git 仓库 URL 或本地路径", "Git URL or local path"),
+                )
+                CodexInsetField(
+                    value = marketplaceRefDraft,
+                    onValueChange = { marketplaceRefDraft = it },
+                    placeholder = tr("可选分支 / Tag（如 main）", "Optional branch / tag (e.g. main)"),
+                )
+            }
+        }
+    }
+
+    // Custom-Drawn Dialog: Plugin Detail (`plugin/read`)
+    eco.selectedPluginDetail?.let { detail ->
+        CodexDesktopDialog(
+            title = detail.summary.displayTitle,
+            subtitle = detail.marketplaceName.takeIf { it.isNotBlank() },
+            icon = Lucide.Plug,
+            onDismiss = { ecoController.clearPluginDetail() },
+            confirmLabel = if (detail.summary.installed) tr("卸载", "Uninstall") else tr("安装", "Install"),
+            confirmDestructive = detail.summary.installed,
+            onConfirm = {
+                if (detail.summary.installed) {
+                    ecoController.uninstallPlugin(ctx, detail.summary.id)
+                } else {
+                    ecoController.installPlugin(ctx, detail.summary)
+                }
+                ecoController.clearPluginDetail()
+            },
+            cancelLabel = tr("关闭", "Close"),
+        ) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val desc = detail.description?.takeIf { it.isNotBlank() } ?: detail.summary.displayDescription
+                if (desc.isNotBlank()) {
+                    Text(desc, style = MaterialTheme.typography.bodySmall, color = p.inkSecondary)
+                }
+                if (detail.skills.isNotEmpty()) {
                     Text(
-                        text = eco.mcpInspectionOutput.orEmpty(),
+                        text = "${tr("包含技能", "Skills")}: ${detail.skills.joinToString(", ") { "$${it.name}" }}",
                         style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
                         color = p.ink,
                     )
                 }
+                if (detail.mcpServers.isNotEmpty()) {
+                    Text(
+                        text = "MCP: ${detail.mcpServers.joinToString(", ")}",
+                        style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
+                        color = p.ink,
+                    )
+                }
+            }
+        }
+    }
+
+    // Custom-Drawn Dialog: MCP Tool Call
+    mcpToolTarget?.let { (server, tool) ->
+        CodexDesktopDialog(
+            title = "$server / $tool",
+            subtitle = tr("输入 JSON 参数对象后调用 MCP 工具", "JSON arguments object for MCP tool call"),
+            icon = Lucide.Wrench,
+            onDismiss = { mcpToolTarget = null },
+            confirmLabel = tr("执行", "Run"),
+            onConfirm = {
+                ecoController.callMcpTool(server, tool, mcpToolArgsDraft)
+                mcpToolTarget = null
             },
-            confirmButton = {
-                TextButton(onClick = { ecoController.clearMcpInspection() }) { Text(tr("关闭", "Close"), color = p.accent) }
-            },
-        )
+            cancelLabel = tr("取消", "Cancel"),
+        ) {
+            CodexInsetField(
+                value = mcpToolArgsDraft,
+                onValueChange = { mcpToolArgsDraft = it },
+                placeholder = "{}",
+                singleLine = false,
+                minHeight = 84.dp,
+            )
+        }
+    }
+
+    // Custom-Drawn Dialog: MCP Resource / Tool Inspection Output
+    if (!eco.mcpInspectionOutput.isNullOrBlank()) {
+        CodexDesktopDialog(
+            title = eco.mcpInspectionTitle.orEmpty(),
+            icon = Lucide.Plug,
+            onDismiss = { ecoController.clearMcpInspection() },
+            confirmLabel = tr("关闭", "Close"),
+            onConfirm = { ecoController.clearMcpInspection() },
+            cancelLabel = tr("完成", "Done"),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(p.surfaceWell)
+                    .padding(10.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    text = eco.mcpInspectionOutput.orEmpty(),
+                    style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
+                    color = p.ink,
+                )
+            }
+        }
     }
 }
 
@@ -1077,100 +1123,88 @@ internal fun CodexSettingsSystemTab(
         }
     }
 
-    // Dialog: Atomic config.toml Editor (uses CodexInsetField — zero stock OutlinedTextField)
+    // Custom-Drawn Dialog: Atomic config.toml Editor
     if (showConfigEditor) {
-        AlertDialog(
-            onDismissRequest = { showConfigEditor = false },
-            containerColor = p.surfaceElevated,
-            title = { Text("~/.codex/config.toml", style = CodexTabularMonoStyle, color = p.ink) },
-            text = {
-                CodexInsetField(
-                    value = configDraft,
-                    onValueChange = { configDraft = it },
-                    placeholder = "model = \"...\"",
-                    singleLine = false,
-                    minHeight = 220.dp,
-                    monospace = true,
-                )
+        CodexDesktopDialog(
+            title = "~/.codex/config.toml",
+            subtitle = tr("高级原始配置（原子写入）", "Advanced raw configuration (atomic save)"),
+            icon = Lucide.FileCode2,
+            onDismiss = { showConfigEditor = false },
+            confirmLabel = tr("原子保存", "Save"),
+            onConfirm = {
+                ecoController.saveConfigToml(ctx, configDraft)
+                showConfigEditor = false
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        ecoController.saveConfigToml(ctx, configDraft)
-                        showConfigEditor = false
-                    },
-                ) { Text(tr("原子保存", "Save"), color = p.accent) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showConfigEditor = false }) { Text(tr("取消", "Cancel"), color = p.inkSecondary) }
-            },
-        )
+            cancelLabel = tr("取消", "Cancel"),
+        ) {
+            CodexInsetField(
+                value = configDraft,
+                onValueChange = { configDraft = it },
+                placeholder = "model = \"...\"",
+                singleLine = false,
+                minHeight = 220.dp,
+                monospace = true,
+            )
+        }
     }
 
-    // Dialog: Feedback Upload / Local Save (`feedback/upload` & `feedback/save`)
+    // Custom-Drawn Dialog: Feedback Upload / Local Save (`feedback/upload` & `feedback/save`)
     if (showFeedbackDialog) {
-        AlertDialog(
-            onDismissRequest = { showFeedbackDialog = false },
-            containerColor = p.surfaceElevated,
-            title = { Text(tr("反馈与诊断报告", "Feedback & Diagnostics"), color = p.ink) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(
-                            "bug" to tr("缺陷 Bug", "Bug"),
-                            "bad_result" to tr("输出不佳", "Bad Result"),
-                            "good_result" to tr("效果很好", "Good Result"),
-                            "other" to tr("其他", "Other"),
-                        ).forEach { (id, label) ->
-                            CodexChip(
-                                text = label,
-                                selected = feedbackClass == id,
-                                onClick = { feedbackClass = id },
-                            )
-                        }
-                    }
-                    CodexInsetField(
-                        value = feedbackReason,
-                        onValueChange = { feedbackReason = it },
-                        placeholder = tr("补充说明问题或建议…", "Describe what happened…"),
-                        singleLine = false,
-                        minHeight = 84.dp,
-                        monospace = false,
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { feedbackIncludeLogs = !feedbackIncludeLogs },
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(tr("附带当前会话日志", "Include session logs"), style = MaterialTheme.typography.bodySmall, color = p.inkSecondary)
-                        TagPill(
-                            text = if (feedbackIncludeLogs) tr("包含", "Included") else tr("不含", "Excluded"),
-                            tone = if (feedbackIncludeLogs) p.accent else null,
+        CodexDesktopDialog(
+            title = tr("反馈与诊断报告", "Feedback & Diagnostics"),
+            icon = Lucide.Wrench,
+            onDismiss = { showFeedbackDialog = false },
+            confirmLabel = tr("上传反馈", "Upload"),
+            onConfirm = {
+                ecoController.uploadFeedback(feedbackClass, feedbackReason, feedbackIncludeLogs)
+                showFeedbackDialog = false
+            },
+            cancelLabel = tr("取消", "Cancel"),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        "bug" to tr("缺陷 Bug", "Bug"),
+                        "bad_result" to tr("输出不佳", "Bad Result"),
+                        "good_result" to tr("效果很好", "Good Result"),
+                        "other" to tr("其他", "Other"),
+                    ).forEach { (id, label) ->
+                        CodexChip(
+                            text = label,
+                            selected = feedbackClass == id,
+                            onClick = { feedbackClass = id },
                         )
                     }
                 }
-            },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(
-                        onClick = {
-                            ecoController.saveFeedbackLocally(ctx, feedbackClass, feedbackReason, feedbackIncludeLogs)
-                            showFeedbackDialog = false
-                        },
-                    ) { Text(tr("保存本地", "Save Local"), color = p.ink) }
-                    TextButton(
-                        onClick = {
-                            ecoController.uploadFeedback(feedbackClass, feedbackReason, feedbackIncludeLogs)
-                            showFeedbackDialog = false
-                        },
-                    ) { Text(tr("上传", "Upload"), color = p.accent) }
+                CodexInsetField(
+                    value = feedbackReason,
+                    onValueChange = { feedbackReason = it },
+                    placeholder = tr("补充说明问题或建议…", "Describe what happened…"),
+                    singleLine = false,
+                    minHeight = 84.dp,
+                    monospace = false,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { feedbackIncludeLogs = !feedbackIncludeLogs },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(tr("附带当前会话日志", "Include session logs"), style = MaterialTheme.typography.bodySmall, color = p.inkSecondary)
+                    TagPill(
+                        text = if (feedbackIncludeLogs) tr("包含", "Included") else tr("不含", "Excluded"),
+                        tone = if (feedbackIncludeLogs) p.accent else null,
+                    )
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { showFeedbackDialog = false }) { Text(tr("取消", "Cancel"), color = p.inkSecondary) }
-            },
-        )
+                FormActionChip(
+                    label = tr("仅保存到本地文件", "Save Local Copy Only"),
+                    onClick = {
+                        ecoController.saveFeedbackLocally(ctx, feedbackClass, feedbackReason, feedbackIncludeLogs)
+                        showFeedbackDialog = false
+                    },
+                )
+            }
+        }
     }
 }

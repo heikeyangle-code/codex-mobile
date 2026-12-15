@@ -30,10 +30,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -111,7 +109,6 @@ internal fun CodexModelConsoleSheet(
 ) {
     val p = LocalCodexPalette.current
     val ctx = LocalContext.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val modelsUi by CodexModelsController.shared.state.collectAsState()
 
     LaunchedEffect(Unit) {
@@ -148,12 +145,11 @@ internal fun CodexModelConsoleSheet(
     val maxWindow = session.tokenUsage?.modelContextWindow?.takeIf { it > 0L } ?: 258_000L
     val ringFraction = (usedTokens.toFloat() / maxWindow.toFloat()).coerceIn(0f, 1f)
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = p.bg,
-        contentColor = p.ink,
-        shape = codexSquircle(CodexRadii.Sheet),
+    CodexDesktopSheet(
+        onDismiss = onDismiss,
+        maxHeightFraction = 0.92f,
+        showHeader = false,
+        contentPaddingHorizontal = 0.dp,
     ) {
         val providerNames = remember(modelsUi.piCatalog, modelsUi.channelBProviders) {
             buildMap<String, String> {

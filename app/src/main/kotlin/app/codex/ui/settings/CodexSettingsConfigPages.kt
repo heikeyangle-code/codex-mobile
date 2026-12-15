@@ -43,6 +43,7 @@ import app.codex.ui.models.TagPill
 import app.codex.ui.theme.CodexTabularMonoStyle
 import app.codex.ui.theme.LocalCodexPalette
 import com.composables.icons.lucide.Activity
+import com.composables.icons.lucide.Bot
 import com.composables.icons.lucide.Cpu
 import com.composables.icons.lucide.Globe
 import com.composables.icons.lucide.HardDrive
@@ -315,6 +316,76 @@ internal fun ToolsSecuritySettingsPage(
                 }
             }
         }
+
+        // 4. Multi-Agent Concurrency & Nesting Depth (`agents.max_threads`, `agents.max_depth`)
+        item(key = "ts_agents_hdr") {
+            ModelsSectionLabel(tr("多代理并发与深度限制", "Multi-Agent Concurrency & Depth"))
+        }
+        item(key = "ts_agents_card") {
+            ModelsCard {
+                Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Lucide.Bot, null, tint = p.info, modifier = Modifier.size(15.dp))
+                        Text(
+                            text = tr("最大并行子代理数 (agents.max_threads)", "Max Parallel Subagents"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.ink,
+                        )
+                    }
+                    val threadLimits: List<Pair<Int?, String>> = listOf(
+                        null to tr("默认", "Default"),
+                        2 to "2",
+                        4 to "4",
+                        6 to "6",
+                        8 to "8",
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        threadLimits.forEach { (limit, label) ->
+                            CodexChip(
+                                text = label,
+                                selected = cfg.agentMaxThreads == limit,
+                                onClick = {
+                                    ecoController.writeConfigSetting(
+                                        context = ctx,
+                                        keyPath = "agents.max_threads",
+                                        value = if (limit == null) JsonNull else JsonPrimitive(limit),
+                                        successLabel = tr("子代理并发上限已设为 $label", "Max subagent threads set to $label"),
+                                    )
+                                },
+                            )
+                        }
+                    }
+                    ModelsDivider()
+                    Text(
+                        text = tr("子代理最大嵌套层级 (agents.max_depth)", "Max Subagent Nesting Depth"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = p.inkMuted,
+                    )
+                    val depthLimits: List<Pair<Int?, String>> = listOf(
+                        null to tr("默认", "Default"),
+                        1 to tr("1 层", "1 Level"),
+                        2 to tr("2 层", "2 Levels"),
+                        3 to tr("3 层", "3 Levels"),
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        depthLimits.forEach { (limit, label) ->
+                            CodexChip(
+                                text = label,
+                                selected = cfg.agentMaxDepth == limit,
+                                onClick = {
+                                    ecoController.writeConfigSetting(
+                                        context = ctx,
+                                        keyPath = "agents.max_depth",
+                                        value = if (limit == null) JsonNull else JsonPrimitive(limit),
+                                        successLabel = tr("子代理最大深度已设为 $label", "Max subagent depth set to $label"),
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -364,6 +435,8 @@ internal fun ContextMemorySettingsPage(
                             "medium" to tr("中", "Medium"),
                             "high" to tr("高", "High"),
                             "xhigh" to tr("极高", "XHigh"),
+                            "max" to tr("最大", "Max"),
+                            "ultra" to tr("极限", "Ultra"),
                         )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             efforts.forEach { (id, label) ->
@@ -440,6 +513,26 @@ internal fun ContextMemorySettingsPage(
                                 )
                             }
                         }
+
+                        Text(
+                            text = tr("协作人格风格 (personality)", "Codex Personality"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = p.inkMuted,
+                        )
+                        val personalities = listOf("none", "pragmatic", "friendly")
+                        CodexSegmentedTrack(
+                            options = listOf(tr("默认", "Default"), tr("务实精简", "Pragmatic"), tr("友好自然", "Friendly")),
+                            selectedIndex = personalities.indexOf(cfg.personality).coerceAtLeast(0),
+                            onSelect = { idx ->
+                                val target = personalities[idx]
+                                ecoController.writeConfigSetting(
+                                    context = ctx,
+                                    keyPath = "personality",
+                                    value = if (target == "none") JsonNull else JsonPrimitive(target),
+                                    successLabel = tr("协作风格已切换为 $target", "Personality set to $target"),
+                                )
+                            },
+                        )
 
                         Text(
                             text = tr("回复详略度 (model_verbosity)", "Response Verbosity"),

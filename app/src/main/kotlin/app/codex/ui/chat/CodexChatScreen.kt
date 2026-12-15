@@ -38,8 +38,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -56,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -600,7 +599,7 @@ fun CodexDeck1Canvas(
             color = p.bg,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(132.dp)
+                .height(156.dp)
                 .align(Alignment.BottomCenter),
         )
 
@@ -667,18 +666,26 @@ fun CodexDeck1Canvas(
                 .align(Alignment.TopCenter),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            val topCapsuleShape = remember { codexSquircle(CodexRadii.Pill) }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
+                    .shadow(
+                        elevation = 12.dp,
+                        shape = topCapsuleShape,
+                        ambientColor = Color.Black.copy(alpha = if (p.isDark) 0.42f else 0.12f),
+                        spotColor = Color.Black.copy(alpha = if (p.isDark) 0.54f else 0.16f),
+                    )
                     .codexGlassSurface(
                         hazeState = hazeState,
                         capabilities = capabilities,
                         radius = CodexRadii.Pill,
-                        tintColor = p.surfaceDock.copy(alpha = 0.86f),
+                        tintColor = p.surfaceDock.copy(alpha = if (p.isDark) 0.88f else 0.94f),
                         opaqueFallbackColor = p.surfaceDock,
                         isDark = p.isDark,
                     )
+                    .border(0.75.dp, p.borderStrong, topCapsuleShape)
                     .pointerInput(Unit) {
                         detectVerticalDragGestures(
                             onDragEnd = {
@@ -763,38 +770,35 @@ fun CodexDeck1Canvas(
                     }
                 }
 
-                // Live +N -M Diff capsule -> Deck 2
+                // Side Chat button (ephemeral Codex side thread)
+                IconButton(onClick = { showSideChatSheet = true }, modifier = Modifier.size(32.dp)) {
+                    Icon(Lucide.MessageSquareDashed, null, tint = p.inkSecondary, modifier = Modifier.size(15.5.dp))
+                }
+
+                // Command Palette (⌘K) button
+                IconButton(onClick = onOpenCommandPalette, modifier = Modifier.size(32.dp)) {
+                    Icon(Lucide.Search, null, tint = p.inkSecondary, modifier = Modifier.size(15.5.dp))
+                }
+
+                // Unified Diff (+N -M) OR Deck 2 Workbench toggle (zero redundant dual icons!)
                 if (session.diffStats.hasChanges) {
+                    Spacer(Modifier.width(2.dp))
                     Row(
                         modifier = Modifier
                             .clip(codexSquircle(CodexRadii.Pill))
                             .background(p.surfaceWell)
-                            .border(0.5.dp, p.border, codexSquircle(CodexRadii.Pill))
+                            .border(0.6.dp, p.borderStrong, codexSquircle(CodexRadii.Pill))
                             .clickable(onClick = onOpenDiffWorkbench)
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("+${session.diffStats.added}", style = CodexTabularMonoStyle.copy(fontSize = 11.sp), color = p.diffAddedFg)
-                        Spacer(Modifier.width(4.dp))
-                        Text("-${session.diffStats.removed}", style = CodexTabularMonoStyle.copy(fontSize = 11.sp), color = p.diffRemovedFg)
+                        Text("+${session.diffStats.added}", style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp), color = p.diffAddedFg)
+                        Spacer(Modifier.width(3.dp))
+                        Text("-${session.diffStats.removed}", style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp), color = p.diffRemovedFg)
                     }
-                    Spacer(Modifier.width(4.dp))
-                }
-
-                // Side Chat button (genuine ephemeral Codex thread)
-                IconButton(onClick = { showSideChatSheet = true }, modifier = Modifier.size(32.dp)) {
-                    Icon(Lucide.MessageSquareDashed, null, tint = p.inkSecondary, modifier = Modifier.size(16.dp))
-                }
-
-                // Command Palette button
-                IconButton(onClick = onOpenCommandPalette, modifier = Modifier.size(32.dp)) {
-                    Icon(Lucide.Search, null, tint = p.inkSecondary, modifier = Modifier.size(16.dp))
-                }
-
-                // Deck 2 Workbench toggle on phones
-                if (showWorkbenchButton) {
+                } else if (showWorkbenchButton) {
                     IconButton(onClick = onOpenDiffWorkbench, modifier = Modifier.size(32.dp)) {
-                        Icon(Lucide.Layers, null, tint = p.accent, modifier = Modifier.size(17.dp))
+                        Icon(Lucide.Layers, null, tint = p.accent, modifier = Modifier.size(16.5.dp))
                     }
                 }
             }
@@ -961,9 +965,9 @@ fun CodexDeck1Canvas(
                 .onSizeChanged { bottomDockHeightPx = it.height },
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (session.items.isNotEmpty()) {
+            if (session.items.isNotEmpty() && (tailFollow.showJumpToTop || tailFollow.showJumpToBottom)) {
                 Row(
-                    modifier = Modifier.padding(bottom = 8.dp),
+                    modifier = Modifier.padding(bottom = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

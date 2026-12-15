@@ -99,12 +99,15 @@ fun CodexDeck2Workbench(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // --- Top Deck 2 Chrome Bar (Back + 4-Tool Segmented Bar) ---
+        // --- Top Deck 2 Floating Pill Segmented Chrome Bar (1:1 Codex Desktop Workbench) ---
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(p.surfaceWell)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .clip(codexSquircle(CodexRadii.Pill))
+                .background(p.surfaceDock)
+                .border(0.75.dp, p.borderStrong, codexSquircle(CodexRadii.Pill))
+                .padding(horizontal = 6.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -124,12 +127,12 @@ fun CodexDeck2Workbench(
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(codexSquircle(CodexRadii.Button))
+                        .clip(codexSquircle(CodexRadii.Pill))
                         .background(if (selected) p.surfaceRaised else Color.Transparent)
                         .border(
                             width = if (selected) 0.75.dp else 0.dp,
-                            color = if (selected) p.border else Color.Transparent,
-                            shape = codexSquircle(CodexRadii.Button),
+                            color = if (selected) p.borderStrong else Color.Transparent,
+                            shape = codexSquircle(CodexRadii.Pill),
                         )
                         .clickable { controller.selectTab(ctx, tab) }
                         .padding(vertical = 7.dp, horizontal = 4.dp),

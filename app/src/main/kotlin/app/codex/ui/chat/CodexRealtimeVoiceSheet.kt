@@ -26,10 +26,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -78,7 +76,6 @@ internal fun CodexRealtimeVoiceSheet(
     val p = LocalCodexPalette.current
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val listState = rememberLazyListState()
 
     val rt = session.realtimeSession
@@ -112,12 +109,11 @@ internal fun CodexRealtimeVoiceSheet(
         if (lines.isNotEmpty()) listState.scrollToItem(lines.lastIndex)
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = p.bg,
-        contentColor = p.ink,
-        shape = codexSquircle(CodexRadii.Sheet),
+    CodexDesktopSheet(
+        onDismiss = onDismiss,
+        maxHeightFraction = 0.88f,
+        showHeader = false,
+        contentPaddingHorizontal = 0.dp,
     ) {
         Column(
             modifier = Modifier

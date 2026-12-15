@@ -73,13 +73,15 @@ import com.composables.icons.lucide.X
  */
 @Composable
 fun CodexDesktopSheet(
-    title: String,
+    title: String = "",
     subtitle: String? = null,
     icon: ImageVector? = null,
     iconTint: Color? = null,
     onDismiss: () -> Unit,
     headerActions: (@Composable RowScope.() -> Unit)? = null,
     maxHeightFraction: Float = 0.86f,
+    showHeader: Boolean = true,
+    contentPaddingHorizontal: Dp = 14.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val p = LocalCodexPalette.current
@@ -157,6 +159,7 @@ fun CodexDesktopSheet(
                     )
                     Spacer(Modifier.height(10.dp))
 
+                    if (showHeader) {
                     // Standardized Codex Desktop Header
                     Row(
                         modifier = Modifier
@@ -226,12 +229,13 @@ fun CodexDesktopSheet(
                             .height(0.5.dp)
                             .background(p.borderLight),
                     )
+                    }
 
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = (640 * maxHeightFraction).dp)
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                            .padding(horizontal = contentPaddingHorizontal, vertical = if (showHeader) 12.dp else 4.dp),
                         content = content,
                     )
                 }
@@ -570,6 +574,111 @@ fun CodexDesktopSegmentedControl(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+        }
+    }
+}
+
+
+/**
+ * Action descriptor for [CodexDesktopActionSheet] — replaces ugly stock Material DropdownMenu.
+ */
+data class CodexDesktopActionItem(
+    val icon: ImageVector,
+    val label: String,
+    val subtitle: String? = null,
+    val accent: Boolean = false,
+    val destructive: Boolean = false,
+    val onClick: () -> Unit,
+)
+
+/**
+ * Bespoke custom-drawn Codex Desktop Action Sheet for context actions on threads, projects,
+ * sections, and message bubbles (zero stock Material DropdownMenu chrome).
+ */
+@Composable
+fun CodexDesktopActionSheet(
+    title: String,
+    subtitle: String? = null,
+    icon: ImageVector? = null,
+    actions: List<CodexDesktopActionItem>,
+    onDismiss: () -> Unit,
+) {
+    val p = LocalCodexPalette.current
+    CodexDesktopSheet(
+        title = title,
+        subtitle = subtitle,
+        icon = icon,
+        onDismiss = onDismiss,
+        maxHeightFraction = 0.72f,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            actions.forEach { act ->
+                val shape = codexSquircle(12.dp)
+                val fg = when {
+                    act.destructive -> p.danger
+                    act.accent -> p.accent
+                    else -> p.ink
+                }
+                val iconBg = when {
+                    act.destructive -> p.dangerSoft
+                    act.accent -> p.accentSoft
+                    else -> p.surfaceWell
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(shape)
+                        .background(if (act.destructive) p.dangerSoft.copy(alpha = 0.45f) else p.surface)
+                        .border(
+                            width = 0.5.dp,
+                            color = if (act.destructive) p.danger.copy(alpha = 0.28f) else p.borderLight,
+                            shape = shape,
+                        )
+                        .clickable {
+                            onDismiss()
+                            act.onClick()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(codexSquircle(8.dp))
+                            .background(iconBg),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = act.icon,
+                            contentDescription = null,
+                            tint = if (act.destructive) p.danger else if (act.accent) p.accent else p.inkSecondary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = act.label,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                            color = fg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!act.subtitle.isNullOrBlank()) {
+                            Text(
+                                text = act.subtitle,
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                                color = p.inkMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

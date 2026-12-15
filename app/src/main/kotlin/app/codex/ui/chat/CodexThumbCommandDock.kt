@@ -40,15 +40,12 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,7 +55,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
@@ -108,9 +109,11 @@ import com.composables.icons.lucide.MicOff
 import com.composables.icons.lucide.Pause
 import com.composables.icons.lucide.Pencil
 import com.composables.icons.lucide.Play
+import com.composables.icons.lucide.GitCompare
+import com.composables.icons.lucide.MessageSquareDashed
+import com.composables.icons.lucide.Plus
 import com.composables.icons.lucide.Shield
 import com.composables.icons.lucide.ShieldCheck
-import com.composables.icons.lucide.Slash
 import com.composables.icons.lucide.Sparkles
 import com.composables.icons.lucide.Target
 import com.composables.icons.lucide.Square
@@ -167,9 +170,12 @@ fun CodexThumbCommandDock(
     val ctx = LocalContext.current
 
     var showModelConsole by remember { mutableStateOf(false) }
+    var showAttachMenu by remember { mutableStateOf(false) }
+    var showPermissionsSheet by remember { mutableStateOf(false) }
     var showSlashSheet by remember { mutableStateOf(false) }
     var showMentionSheet by remember { mutableStateOf(false) }
     var showSkillSheet by remember { mutableStateOf(false) }
+    var isComposerFocused by remember { mutableStateOf(false) }
     var showPlanChecklist by remember { mutableStateOf(false) }
     var showGoalDetails by remember { mutableStateOf(false) }
     var showGoalEditorDialog by remember { mutableStateOf(false) }
@@ -181,6 +187,22 @@ fun CodexThumbCommandDock(
         if (ui.goalEditorRequestNonce > 0) {
             goalEditorDraft = session.goal?.objective.orEmpty()
             showGoalEditorDialog = true
+        }
+    }
+
+    LaunchedEffect(ui.composerSheetRequest) {
+        when (ui.composerSheetRequest?.first) {
+            "permissions" -> showPermissionsSheet = true
+            "model" -> showModelConsole = true
+            "skills" -> {
+                controller.loadSkillsForComposer(ctx)
+                showSkillSheet = true
+            }
+            "mention" -> {
+                controller.searchFilesForMention(ctx, "")
+                showMentionSheet = true
+            }
+            "voice" -> onOpenRealtimeVoice()
         }
     }
 
@@ -202,8 +224,14 @@ fun CodexThumbCommandDock(
             "/fork" to tr("从当前对话分叉出新线程", "Fork current thread"),
             "/undo" to tr("撤回上一轮对话与文件变更", "Revert last turn and changes"),
             "/stop" to tr("立即中断当前正在运行的轮次", "Interrupt active turn"),
+            "/model" to tr("打开模型与思考深度控制台", "Open model & reasoning effort console"),
+            "/permissions" to tr("选择权限模式（Ask / Guardian / Full Auto）", "Choose permission mode (Ask / Guardian / Full Auto)"),
+            "/skills" to tr("浏览并附加 Codex 技能 ($)", "Browse & attach Codex skills ($)"),
+            "/mention" to tr("模糊检索并引用工作区文件 (@)", "Fuzzy search & mention workspace files (@)"),
+            "/voice" to tr("开启实时语音对话模式", "Open Live Realtime Voice session"),
+            "/usage" to tr("查看当前会话 Token 与上下文窗口用量", "Show token & context window usage"),
             "/effort " to tr("设置思考深度（low/medium/high/xhigh/max）", "Set reasoning effort"),
-            "/approval" to tr("切换工具审批策略", "Cycle tool approval policy"),
+            "/approval" to tr("快速循环切换工具审批策略", "Cycle tool approval policy"),
             "/fast" to tr("切换至 Fast 快速服务档位", "Switch to Fast service tier"),
             "/flex" to tr("切换至 Flex 弹性服务档位", "Switch to Flex service tier"),
             "/rename " to tr("重命名当前线程", "Rename active thread"),
@@ -270,8 +298,8 @@ fun CodexThumbCommandDock(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         // --- Inline Floating `/`, `@`, `$` Autocomplete Tray ---
         when (val trig = inlineTrigger) {
@@ -740,264 +768,167 @@ fun CodexThumbCommandDock(
             )
         }
 
-        // --- Main Glass Thumb Dock (Layer 2 + Layer 1) ---
+        // --- 1:1 Codex Desktop True Floating Island Composer (Detached Shadow + Frosted Glass + Quiet Footer) ---
+        val composerShape = remember { codexSquircle(CodexRadii.Dock) }
+        val composerBorderColor by animateColorAsState(
+            targetValue = when {
+                isComposerFocused -> p.accent.copy(alpha = 0.58f)
+                session.turnInFlight -> p.info.copy(alpha = 0.42f)
+                else -> p.borderStrong
+            },
+            animationSpec = tween(180),
+            label = "composerBorder",
+        )
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .codexGlassSurface(
-                    hazeState = hazeState,
-                    capabilities = capabilities,
-                    radius = CodexRadii.Dock,
-                    tintColor = p.surfaceDock.copy(alpha = 0.88f),
-                    opaqueFallbackColor = p.surfaceDock,
-                    isDark = p.isDark,
-                )
-                .padding(6.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            // Layer 2: Precision Capability Pills
-            Row(
+            // Main floating composer island
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val modelLabel = session.activeModel?.substringAfterLast('/') ?: tr("模型", "Model")
-                val effortTag = if (ui.persistentMode) "∞" else effortShortLabel(ui.effort)
-                DockPill(
-                    icon = if (ui.persistentMode) Lucide.Infinity else Lucide.Cpu,
-                    label = "$modelLabel · $effortTag",
-                    highlighted = ui.persistentMode,
-                    onClick = { showModelConsole = true },
-                )
-
-                val usage = session.tokenUsage
-                val ctxPct = usage?.contextUsedPercent?.toInt()?.takeIf { it > 0 }
-                if (ctxPct != null) {
-                    val usedTok = usage.last.totalTokens.takeIf { it > 0L } ?: usage.total.totalTokens
-                    val maxTok = usage.modelContextWindow
-                    val label = if (maxTok != null && maxTok > 0L && usedTok > 0L) {
-                        "${formatCompactGoalTokens(usedTok)}/${formatCompactGoalTokens(maxTok)}"
-                    } else {
-                        "$ctxPct%"
-                    }
-                    ContextUsageRingPill(
-                        percent = ctxPct,
-                        label = label,
-                        onClick = { showModelConsole = true },
+                    .shadow(
+                        elevation = if (isComposerFocused) 20.dp else 14.dp,
+                        shape = composerShape,
+                        ambientColor = Color.Black.copy(alpha = if (p.isDark) 0.48f else 0.14f),
+                        spotColor = Color.Black.copy(alpha = if (p.isDark) 0.62f else 0.20f),
                     )
-                }
-
-                val cwdBadge = session.activeCwd?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-                    ?: tr("工作区", "Local")
-                DockPill(
-                    icon = Lucide.FolderGit2,
-                    label = cwdBadge,
-                    highlighted = false,
-                    onClick = onOpenExecutionSheet,
-                )
-
-                val (approvalIcon, approvalLabel, approvalAccent) = when {
-                    ui.approvalPolicy == AskForApproval.Never ->
-                        Triple(Lucide.Zap, tr("全自动", "Full Auto"), true)
-                    ui.approvalsReviewer == ApprovalsReviewer.AutoReview ->
-                        Triple(Lucide.ShieldCheck, tr("Guardian", "Guardian"), true)
-                    else ->
-                        Triple(Lucide.Shield, tr("审批", "Ask"), false)
-                }
-                DockPill(
-                    icon = approvalIcon,
-                    label = approvalLabel,
-                    highlighted = approvalAccent,
-                    onClick = {
-                        haptics.sliderTick(2)
-                        controller.cycleApprovalMode()
-                    },
-                )
-
-                DockPill(
-                    icon = Lucide.ListChecks,
-                    label = "Plan",
-                    highlighted = ui.planMode,
-                    onClick = {
-                        haptics.sliderTick(1)
-                        controller.togglePlanMode()
-                    },
-                )
-
-                DockIconPill(
-                    icon = Lucide.AudioLines,
-                    highlighted = session.realtimeSession?.active == true,
-                    onClick = onOpenRealtimeVoice,
-                )
-                DockIconPill(icon = Lucide.Slash, onClick = { showSlashSheet = true })
-                DockIconPill(
-                    icon = Lucide.AtSign,
-                    onClick = {
-                        controller.searchFilesForMention(ctx, "")
-                        showMentionSheet = true
-                    },
-                )
-                DockIconPill(
-                    icon = Lucide.Sparkles,
-                    onClick = {
-                        controller.loadSkillsForComposer(ctx)
-                        showSkillSheet = true
-                    },
-                )
-            }
-
-            // Attached context chips row
-            if (ui.attachedImagePaths.isNotEmpty() || ui.mentionedFiles.isNotEmpty() || ui.selectedSkills.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    ui.attachedImagePaths.forEach { path ->
-                        ImageAttachmentThumbnail(
-                            path = path,
-                            onRemove = { controller.removeAttachedImage(path) },
-                        )
-                    }
-                    ui.mentionedFiles.forEach { (name, path) ->
-                        AttachmentChip(
-                            label = "@$name",
-                            onRemove = { controller.removeMentionedFile(path) },
-                        )
-                    }
-                    ui.selectedSkills.forEach { sk ->
-                        AttachmentChip(
-                            label = "$${sk.name}",
-                            onRemove = { controller.toggleSkillAttachment(sk) },
-                        )
-                    }
-                }
-            }
-
-            // Ghost Prediction Chip (Tap OR Swipe-Right to accept)
-            val prediction = session.prediction
-            if (prediction != null && textFieldState.text.isEmpty() && !session.turnInFlight) {
-                var ghostDragX by remember(prediction.text) { mutableFloatStateOf(0f) }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp)
-                        .clip(codexSquircle(CodexRadii.Panel))
-                        .background(if (ghostDragX > 48f) p.accentSoft else p.surfaceWell)
-                        .border(0.75.dp, p.borderLight, codexSquircle(CodexRadii.Panel))
-                        .pointerInput(prediction.text) {
-                            detectHorizontalDragGestures(
-                                onDragEnd = {
-                                    if (ghostDragX > 64f) {
-                                        haptics.swipeDetent(true)
-                                        textFieldState.setTextAndPlaceCursorAtEnd(prediction.text)
-                                        controller.dismissPrediction()
-                                    }
-                                    ghostDragX = 0f
-                                },
-                                onDragCancel = { ghostDragX = 0f },
-                                onHorizontalDrag = { _, delta -> if (delta > 0f) ghostDragX += delta },
+                    .codexGlassSurface(
+                        hazeState = hazeState,
+                        capabilities = capabilities,
+                        radius = CodexRadii.Dock,
+                        tintColor = p.surfaceDock.copy(alpha = if (p.isDark) 0.88f else 0.95f),
+                        opaqueFallbackColor = p.surfaceDock,
+                        isDark = p.isDark,
+                    )
+                    .border(0.85.dp, composerBorderColor, composerShape)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                // Attached context chips row (images, @files, $skills)
+                if (ui.attachedImagePaths.isNotEmpty() || ui.mentionedFiles.isNotEmpty() || ui.selectedSkills.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ui.attachedImagePaths.forEach { path ->
+                            ImageAttachmentThumbnail(
+                                path = path,
+                                onRemove = { controller.removeAttachedImage(path) },
                             )
                         }
-                        .clickable {
-                            haptics.swipeDetent(true)
-                            textFieldState.setTextAndPlaceCursorAtEnd(prediction.text)
-                            controller.dismissPrediction()
+                        ui.mentionedFiles.forEach { (name, path) ->
+                            AttachmentChip(
+                                label = "@$name",
+                                onRemove = { controller.removeMentionedFile(path) },
+                            )
                         }
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Lucide.Sparkles, null, tint = p.accent, modifier = Modifier.size(13.dp))
-                    Spacer(Modifier.width(7.dp))
-                    Text(
-                        text = prediction.text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = p.inkMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = tr("右滑 / 采纳", "Swipe / Accept"),
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = p.accent,
-                    )
+                        ui.selectedSkills.forEach { sk ->
+                            AttachmentChip(
+                                label = "$${sk.name}",
+                                onRemove = { controller.toggleSkillAttachment(sk) },
+                            )
+                        }
+                    }
                 }
-            }
 
-            // Live Dictation RMS Waveform Strip
-            AnimatedVisibility(visible = voiceState.dictating) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 6.dp)
-                        .clip(codexSquircle(CodexRadii.Panel))
-                        .background(p.accentSoft)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    VoiceWaveformBars(level = voiceState.rmsLevel, color = p.accent)
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        text = voiceState.partialTranscript.ifBlank { tr("正在听写…", "Listening…") },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = p.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Icon(
-                        imageVector = Lucide.MicOff,
-                        contentDescription = null,
-                        tint = p.danger,
+                // Ghost Prediction Chip (Tap OR Swipe-Right to accept)
+                val prediction = session.prediction
+                if (prediction != null && textFieldState.text.isEmpty() && !session.turnInFlight) {
+                    var ghostDragX by remember(prediction.text) { mutableFloatStateOf(0f) }
+                    Row(
                         modifier = Modifier
-                            .size(18.dp)
-                            .clickable { CodexVoiceHelper.shared.stopDictation() },
-                    )
+                            .fillMaxWidth()
+                            .clip(codexSquircle(10.dp))
+                            .background(if (ghostDragX > 48f) p.accentSoft else p.surfaceWell)
+                            .border(0.5.dp, p.borderLight, codexSquircle(10.dp))
+                            .pointerInput(prediction.text) {
+                                detectHorizontalDragGestures(
+                                    onDragEnd = {
+                                        if (ghostDragX > 64f) {
+                                            haptics.swipeDetent(true)
+                                            textFieldState.setTextAndPlaceCursorAtEnd(prediction.text)
+                                            controller.dismissPrediction()
+                                        }
+                                        ghostDragX = 0f
+                                    },
+                                    onDragCancel = { ghostDragX = 0f },
+                                    onHorizontalDrag = { _, delta -> if (delta > 0f) ghostDragX += delta },
+                                )
+                            }
+                            .clickable {
+                                haptics.swipeDetent(true)
+                                textFieldState.setTextAndPlaceCursorAtEnd(prediction.text)
+                                controller.dismissPrediction()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Lucide.Sparkles, null, tint = p.accent, modifier = Modifier.size(13.dp))
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            text = prediction.text,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                            color = p.inkMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        CodexDesktopKbdBadge(text = tr("采纳", "Tab"), accent = true)
+                    }
                 }
-            }
 
-            // Layer 1: Concentric 18dp TextFieldState Composer Row
-            val innerShape = codexSquircle(CodexRadii.DockInner)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(innerShape)
-                    .background(p.bg.copy(alpha = 0.84f), innerShape)
-                    .border(0.75.dp, p.borderLight, innerShape)
-                    .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                IconButton(
-                    onClick = {
-                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    },
-                    modifier = Modifier.size(34.dp),
-                ) {
-                    Icon(Lucide.ImagePlus, contentDescription = null, tint = p.inkSecondary, modifier = Modifier.size(18.dp))
+                // Live Dictation RMS Waveform Strip
+                AnimatedVisibility(visible = voiceState.dictating) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(codexSquircle(10.dp))
+                            .background(p.accentSoft)
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        VoiceWaveformBars(level = voiceState.rmsLevel, color = p.accent)
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = voiceState.partialTranscript.ifBlank { tr("正在听写…", "Listening…") },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = p.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            imageVector = Lucide.MicOff,
+                            contentDescription = null,
+                            tint = p.danger,
+                            modifier = Modifier
+                                .size(17.dp)
+                                .clickable { CodexVoiceHelper.shared.stopDictation() },
+                        )
+                    }
                 }
 
+                // Full-width clean TextFieldState input area (1:1 Codex Desktop)
                 Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 34.dp, max = 140.dp)
-                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                        .fillMaxWidth()
+                        .heightIn(min = 38.dp, max = 144.dp)
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     if (textFieldState.text.isEmpty()) {
                         Text(
                             text = if (session.turnInFlight) {
-                                tr("输入追问以排队（右滑立即插队）…", "Queue follow-up (swipe chip to steer)…")
+                                tr("输入追问以排队或插队…", "Ask a follow-up to queue or steer…")
                             } else {
-                                tr("向 Codex 提问或下达工程任务…", "Ask Codex to code, debug, or review…")
+                                tr("向 Codex 提问，输入 / 命令、@ 文件、$ 技能…", "Ask Codex anything, or type / @ $…")
                             },
-                            style = MaterialTheme.typography.bodyLarge,
+                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
                             color = p.inkMuted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1005,71 +936,441 @@ fun CodexThumbCommandDock(
                     }
                     BasicTextField(
                         state = textFieldState,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = p.ink),
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, lineHeight = 21.sp, color = p.ink),
                         cursorBrush = SolidColor(p.accent),
                         lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 6),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { isComposerFocused = it.isFocused },
                     )
                 }
 
-                IconButton(
-                    onClick = {
-                        if (voiceState.dictating) {
-                            CodexVoiceHelper.shared.stopDictation()
-                        } else {
-                            CodexVoiceHelper.shared.startDictation(ctx) { spoken ->
-                                val cur = textFieldState.text.toString()
-                                val next = if (cur.isBlank()) spoken else "$cur $spoken"
-                                textFieldState.setTextAndPlaceCursorAtEnd(next)
-                            }
-                        }
-                    },
-                    modifier = Modifier.size(34.dp),
-                ) {
-                    Icon(
-                        imageVector = if (voiceState.dictating) Lucide.MicOff else Lucide.Mic,
-                        contentDescription = null,
-                        tint = if (voiceState.dictating) p.danger else p.inkSecondary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-
-                Spacer(Modifier.width(4.dp))
-
-                val hasInput = textFieldState.text.isNotBlank() || ui.attachedImagePaths.isNotEmpty() || ui.mentionedFiles.isNotEmpty()
+                // Bottom Action Bar inside composer card: [+] [Model·Effort] [Plan]  <--->  [CtxRing] [Steer?] [Mic] [Send/Stop]
+                val hasInput = textFieldState.text.isNotBlank() ||
+                    ui.attachedImagePaths.isNotEmpty() ||
+                    ui.mentionedFiles.isNotEmpty() ||
+                    ui.selectedSkills.isNotEmpty()
                 val showStop = session.turnInFlight && !hasInput
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(
-                            when {
-                                showStop -> p.danger
-                                hasInput -> p.ctaBg
-                                else -> p.surfaceRaised
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    // Unified [+] Attach & Insert Tools button (1:1 Codex Desktop)
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(p.surfaceWell)
+                            .border(0.5.dp, p.borderLight, CircleShape)
+                            .clickable {
+                                haptics.sliderTick(0)
+                                showAttachMenu = true
                             },
-                        )
-                        .clickable(enabled = showStop || hasInput) {
-                            if (showStop) {
-                                haptics.emergencyAbort()
-                                onInterrupt()
-                            } else {
-                                haptics.sliderTick(3)
-                                onSend()
-                            }
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Lucide.Plus, tr("插入与工具", "Add"), tint = p.inkSecondary, modifier = Modifier.size(16.dp))
+                    }
+
+                    // Model · Effort selector pill (1-tap opens Reasoning Slider + Persistent + Model Console)
+                    val modelLabel = session.activeModel?.substringAfterLast('/')?.take(18) ?: tr("模型", "Model")
+                    val effortTag = if (ui.persistentMode) "∞" else effortShortLabel(ui.effort)
+                    DockPill(
+                        icon = if (ui.persistentMode) Lucide.Infinity else Lucide.Cpu,
+                        label = "$modelLabel · $effortTag",
+                        highlighted = ui.persistentMode,
+                        onClick = { showModelConsole = true },
+                    )
+
+                    // Compact Plan Mode pill
+                    DockPill(
+                        icon = Lucide.ListChecks,
+                        label = "Plan",
+                        highlighted = ui.planMode,
+                        onClick = {
+                            haptics.sliderTick(1)
+                            controller.togglePlanMode()
                         },
-                    contentAlignment = Alignment.Center,
+                    )
+
+                    Spacer(Modifier.weight(1f))
+
+                    // Mid-turn 1-tap Steer button when typing while a turn is running (1:1 Codex Desktop)
+                    if (session.turnInFlight && hasInput) {
+                        Row(
+                            modifier = Modifier
+                                .clip(codexSquircle(CodexRadii.Pill))
+                                .background(p.accentSoft)
+                                .border(0.5.dp, p.accent.copy(alpha = 0.45f), codexSquircle(CodexRadii.Pill))
+                                .clickable {
+                                    haptics.sliderTick(2)
+                                    val txt = textFieldState.text.toString()
+                                    controller.sendOrQueuePrompt(ctx, txt, forceSteer = true) {
+                                        textFieldState.clearText()
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(Lucide.Zap, null, tint = p.accent, modifier = Modifier.size(11.dp))
+                            Text(
+                                text = tr("插队", "Steer"),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = p.accent,
+                            )
+                        }
+                    } else {
+                        // Circular Context Usage Ring (1:1 Codex Desktop)
+                        val usage = session.tokenUsage
+                        val ctxPct = usage?.contextUsedPercent?.toInt()?.takeIf { it > 0 }
+                        if (ctxPct != null) {
+                            val usedTok = usage.last.totalTokens.takeIf { it > 0L } ?: usage.total.totalTokens
+                            val maxTok = usage.modelContextWindow
+                            val label = if (maxTok != null && maxTok > 0L && usedTok > 0L) {
+                                "${formatCompactGoalTokens(usedTok)}/${formatCompactGoalTokens(maxTok)}"
+                            } else {
+                                "$ctxPct%"
+                            }
+                            ContextUsageRingPill(
+                                percent = ctxPct,
+                                label = label,
+                                onClick = { showModelConsole = true },
+                            )
+                        }
+                    }
+
+                    // Voice Dictation icon button
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(if (voiceState.dictating) p.danger.copy(alpha = 0.16f) else Color.Transparent)
+                            .clickable {
+                                if (voiceState.dictating) {
+                                    CodexVoiceHelper.shared.stopDictation()
+                                } else {
+                                    CodexVoiceHelper.shared.startDictation(ctx) { spoken ->
+                                        val cur = textFieldState.text.toString()
+                                        val next = if (cur.isBlank()) spoken else "$cur $spoken"
+                                        textFieldState.setTextAndPlaceCursorAtEnd(next)
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (voiceState.dictating) Lucide.MicOff else Lucide.Mic,
+                            contentDescription = null,
+                            tint = if (voiceState.dictating) p.danger else p.inkSecondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+
+                    // Send / Queue / Stop Primary Circle CTA
+                    val ctaBgColor by animateColorAsState(
+                        targetValue = when {
+                            showStop -> p.danger
+                            hasInput -> p.ctaBg
+                            else -> p.surfaceRaised
+                        },
+                        animationSpec = tween(150),
+                        label = "ctaBg",
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(ctaBgColor)
+                            .clickable(enabled = showStop || hasInput) {
+                                if (showStop) {
+                                    haptics.emergencyAbort()
+                                    onInterrupt()
+                                } else {
+                                    haptics.sliderTick(3)
+                                    onSend()
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (showStop) Lucide.Square else Lucide.ArrowUp,
+                            contentDescription = null,
+                            tint = when {
+                                showStop -> Color.White
+                                hasInput -> p.ctaInk
+                                else -> p.inkMuted
+                            },
+                            modifier = Modifier.size(if (showStop) 12.dp else 16.dp),
+                        )
+                    }
+                }
+            }
+
+            // Quiet Codex Desktop Footer Bar below composer: Workspace (left) · Approval + Live Voice (right)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                val cwdBadge = session.activeCwd?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                    ?: tr("工作区", "Local")
+                Row(
+                    modifier = Modifier
+                        .clip(codexSquircle(6.dp))
+                        .clickable(onClick = onOpenExecutionSheet)
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(Lucide.FolderGit2, null, tint = p.inkMuted, modifier = Modifier.size(11.dp))
+                    Text(
+                        text = cwdBadge,
+                        style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp),
+                        color = p.inkMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Spacer(Modifier.weight(1f))
+
+                val (approvalIcon, approvalLabel, approvalAccent) = when {
+                    ui.approvalPolicy == AskForApproval.Never ->
+                        Triple(Lucide.Zap, tr("全自动", "Full Auto"), true)
+                    ui.approvalsReviewer == ApprovalsReviewer.AutoReview ->
+                        Triple(Lucide.ShieldCheck, tr("Guardian", "Guardian"), true)
+                    else ->
+                        Triple(Lucide.Shield, tr("需审批", "Ask"), false)
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(codexSquircle(6.dp))
+                        .clickable {
+                            haptics.sliderTick(1)
+                            showPermissionsSheet = true
+                        }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Icon(
-                        imageVector = if (showStop) Lucide.Square else Lucide.ArrowUp,
+                        imageVector = approvalIcon,
                         contentDescription = null,
-                        tint = when {
-                            showStop -> Color.White
-                            hasInput -> p.ctaInk
-                            else -> p.inkMuted
-                        },
-                        modifier = Modifier.size(if (showStop) 14.dp else 18.dp),
+                        tint = if (approvalAccent) p.accent else p.inkMuted,
+                        modifier = Modifier.size(11.dp),
                     )
+                    Text(
+                        text = approvalLabel,
+                        style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp),
+                        color = if (approvalAccent) p.accent else p.inkMuted,
+                    )
+                }
+
+                if (session.realtimeSession?.active == true) {
+                    Row(
+                        modifier = Modifier
+                            .clip(codexSquircle(6.dp))
+                            .background(p.accentSoft)
+                            .clickable(onClick = onOpenRealtimeVoice)
+                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(Lucide.AudioLines, null, tint = p.accent, modifier = Modifier.size(11.dp))
+                        Text(tr("语音中", "Live"), style = CodexTabularMonoStyle.copy(fontSize = 10.sp), color = p.accent)
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Unified [+] Insert & Tools Bento Sheet (1:1 Codex Desktop) ---
+    if (showAttachMenu) {
+        CodexDesktopSheet(
+            title = tr("插入与工具", "Add to Prompt"),
+            subtitle = tr("附件、文件引用、技能、斜杠命令与实时语音", "Photos, @files, $skills, /commands & voice"),
+            icon = Lucide.Plus,
+            onDismiss = { showAttachMenu = false },
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AttachBentoTile(
+                        icon = Lucide.ImagePlus,
+                        title = tr("图片 / 截图", "Photo"),
+                        badge = "IMG",
+                        onClick = {
+                            showAttachMenu = false
+                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    AttachBentoTile(
+                        icon = Lucide.AtSign,
+                        title = tr("引用文件", "Mention File"),
+                        badge = "@",
+                        onClick = {
+                            showAttachMenu = false
+                            controller.searchFilesForMention(ctx, "")
+                            showMentionSheet = true
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AttachBentoTile(
+                        icon = Lucide.Sparkles,
+                        title = tr("Codex 技能", "Skills"),
+                        badge = "$",
+                        onClick = {
+                            showAttachMenu = false
+                            controller.loadSkillsForComposer(ctx)
+                            showSkillSheet = true
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    AttachBentoTile(
+                        icon = Lucide.Terminal,
+                        title = tr("斜杠命令", "Commands"),
+                        badge = "/",
+                        onClick = {
+                            showAttachMenu = false
+                            showSlashSheet = true
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AttachBentoTile(
+                        icon = Lucide.Target,
+                        title = tr("长时目标", "Goal"),
+                        badge = "/goal",
+                        onClick = {
+                            showAttachMenu = false
+                            goalEditorDraft = session.goal?.objective.orEmpty()
+                            showGoalEditorDialog = true
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    AttachBentoTile(
+                        icon = Lucide.AudioLines,
+                        title = tr("实时语音", "Live Voice"),
+                        badge = "VOICE",
+                        onClick = {
+                            showAttachMenu = false
+                            onOpenRealtimeVoice()
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AttachBentoTile(
+                        icon = Lucide.MessageSquareDashed,
+                        title = tr("旁路提问", "Side Chat"),
+                        badge = "/side",
+                        onClick = {
+                            showAttachMenu = false
+                            controller.requestSideChat(null)
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    AttachBentoTile(
+                        icon = Lucide.GitCompare,
+                        title = tr("代码审查", "Code Review"),
+                        badge = "/review",
+                        onClick = {
+                            showAttachMenu = false
+                            controller.startUncommittedCodeReview()
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+
+    // --- 1:1 Codex Desktop Permission Mode Picker Sheet (Ask / Guardian / Full Auto) ---
+    if (showPermissionsSheet) {
+        val currentModeIdx = when {
+            ui.approvalPolicy == AskForApproval.Never -> 2
+            ui.approvalsReviewer == ApprovalsReviewer.AutoReview -> 1
+            else -> 0
+        }
+        CodexDesktopSheet(
+            title = tr("权限与审批策略", "Permission Mode"),
+            subtitle = tr("对齐 Codex 桌面端三档执行审批模式", "Official Codex Desktop approval modes"),
+            icon = Lucide.ShieldCheck,
+            onDismiss = { showPermissionsSheet = false },
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val modes = listOf(
+                    Triple(
+                        Lucide.Shield,
+                        tr("需审批 · Ask for approval", "Ask for approval"),
+                        tr("每次执行高风险命令或修改前弹窗请求你确认", "Prompts you before running commands or sensitive edits"),
+                    ) to (AskForApproval.OnRequest to ApprovalsReviewer.User),
+                    Triple(
+                        Lucide.ShieldCheck,
+                        tr("Guardian 自动审查 · Auto-review", "Guardian · Auto-review"),
+                        tr("由安全审查代理自动评估风险，仅拦截异常操作", "Automated security reviewer approves safe actions for you"),
+                    ) to (AskForApproval.OnRequest to ApprovalsReviewer.AutoReview),
+                    Triple(
+                        Lucide.Zap,
+                        tr("全自动 · Full Auto", "Full Auto"),
+                        tr("工作区内直接自主执行，不中断等待人工审批", "Runs autonomously inside workspace without approval prompts"),
+                    ) to (AskForApproval.Never to ApprovalsReviewer.User),
+                )
+                modes.forEachIndexed { idx, (meta, pair) ->
+                    val (mIcon, mTitle, mDesc) = meta
+                    val selected = idx == currentModeIdx
+                    val rowShape = codexSquircle(13.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(rowShape)
+                            .background(if (selected) p.accentSoft else p.surface)
+                            .border(
+                                width = if (selected) 0.9.dp else 0.5.dp,
+                                color = if (selected) p.accent.copy(alpha = 0.55f) else p.borderLight,
+                                shape = rowShape,
+                            )
+                            .clickable {
+                                haptics.sliderTick(idx + 1)
+                                controller.setApprovalMode(pair.first, pair.second)
+                                showPermissionsSheet = false
+                            }
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(codexSquircle(9.dp))
+                                .background(if (selected) p.accent.copy(alpha = 0.18f) else p.surfaceWell),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(mIcon, null, tint = if (selected) p.accent else p.inkSecondary, modifier = Modifier.size(16.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = mTitle,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (selected) p.accent else p.ink,
+                            )
+                            Text(
+                                text = mDesc,
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                                color = p.inkSecondary,
+                            )
+                        }
+                        if (selected) {
+                            Icon(Lucide.Check, null, tint = p.accent, modifier = Modifier.size(16.dp))
+                        }
+                    }
                 }
             }
         }
@@ -1109,8 +1410,8 @@ fun CodexThumbCommandDock(
             listOf(
                 tr("工作流与规划", "WORKFLOW & PLANNING") to filteredSlash.filter { it.first.trim() in setOf("/plan", "/goal", "/goal pause", "/goal resume", "/goal clear", "/persistent", "/review", "/recap", "/init") },
                 tr("子代理与旁路", "AGENTS & SIDE CHAT") to filteredSlash.filter { it.first.trim() in setOf("/side", "/subagents", "/agents") },
-                tr("模型、思考与权限", "MODEL & POLICY") to filteredSlash.filter { it.first.trim() in setOf("/effort", "/approval", "/fast", "/flex", "/status", "/memory") },
-                tr("会话与终端", "SESSION & SHELL") to filteredSlash.filter { it.first.trim() in setOf("/new", "/fork", "/undo", "/stop", "/compact", "/rename", "/copy", "/pwd", "/ps", "/archive", "/help", "!git status") },
+                tr("模型、思考与权限", "MODEL & POLICY") to filteredSlash.filter { it.first.trim() in setOf("/model", "/permissions", "/effort", "/approval", "/fast", "/flex", "/usage", "/status", "/memory") },
+                tr("会话、上下文与终端", "SESSION & TOOLS") to filteredSlash.filter { it.first.trim() in setOf("/skills", "/mention", "/voice", "/new", "/fork", "/undo", "/stop", "/compact", "/rename", "/copy", "/pwd", "/ps", "/archive", "/help", "!git status") },
             ).filter { it.second.isNotEmpty() }
         }
         CodexDesktopSheet(
@@ -1497,9 +1798,16 @@ private fun InlineAutocompleteCard(
     content: @Composable () -> Unit,
 ) {
     val p = LocalCodexPalette.current
+    val autoShape = remember { codexSquircle(CodexRadii.Card) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .shadow(
+                elevation = 14.dp,
+                shape = autoShape,
+                ambientColor = Color.Black.copy(alpha = if (p.isDark) 0.45f else 0.12f),
+                spotColor = Color.Black.copy(alpha = if (p.isDark) 0.55f else 0.16f),
+            )
             .codexGlassSurface(
                 hazeState = hazeState,
                 capabilities = capabilities,
@@ -1678,27 +1986,6 @@ private fun DockPill(
             color = if (highlighted) p.accent else p.ink,
             maxLines = 1,
         )
-    }
-}
-
-@Composable
-private fun DockIconPill(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    highlighted: Boolean = false,
-    onClick: () -> Unit,
-) {
-    val p = LocalCodexPalette.current
-    val shape = codexSquircle(CodexRadii.Pill)
-    Box(
-        modifier = Modifier
-            .clip(shape)
-            .background(if (highlighted) p.accentSoft else p.surfaceRaised, shape)
-            .border(0.5.dp, if (highlighted) p.accent.copy(alpha = 0.5f) else p.border, shape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 5.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(icon, null, tint = if (highlighted) p.accent else p.inkSecondary, modifier = Modifier.size(13.dp))
     }
 }
 
@@ -1917,5 +2204,51 @@ private fun ContextUsageRingPill(
             color = if (clamped >= 75) ringColor else p.inkSecondary,
             maxLines = 1,
         )
+    }
+}
+
+@Composable
+private fun AttachBentoTile(
+    icon: ImageVector,
+    title: String,
+    badge: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalCodexPalette.current
+    val shape = codexSquircle(13.dp)
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(p.surface)
+            .border(0.5.dp, p.borderLight, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(codexSquircle(9.dp))
+                .background(p.accentSoft),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, null, tint = p.accent, modifier = Modifier.size(15.dp))
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = p.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = badge,
+                style = CodexTabularMonoStyle.copy(fontSize = 9.5.sp),
+                color = p.inkMuted,
+            )
+        }
     }
 }

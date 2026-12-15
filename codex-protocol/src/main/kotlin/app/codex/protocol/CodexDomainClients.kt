@@ -199,6 +199,15 @@ class AccountClient(private val rpc: CodexRpcClient) {
         rpc.requestRaw(CodexMethods.ACCOUNT_LOGOUT, JsonObject(emptyMap()))
     }
 
+    suspend fun sessionsAdd(switchToAddedAccount: Boolean = false): JsonObject {
+        return rpc.requestRaw(
+            method = CodexMethods.ACCOUNT_SESSIONS_ADD,
+            params = buildJsonObject {
+                if (switchToAddedAccount) put("switchToAddedAccount", true)
+            },
+        ) as? JsonObject ?: JsonObject(emptyMap())
+    }
+
     suspend fun sessionsList(refreshWorkspaceMetadata: Boolean = false): AccountSessionsResponse {
         val raw = rpc.requestRaw(
             method = CodexMethods.ACCOUNT_SESSIONS_LIST,
@@ -545,6 +554,25 @@ class ThreadsClient(private val rpc: CodexRpcClient) {
             },
         )
         return CodexWireCodec.json.decodeFromJsonElement(ThreadItemsPage.serializer(), raw)
+    }
+
+    suspend fun imagesRead(
+        threadId: String,
+        turnId: String,
+        itemId: String,
+        index: Int = 0,
+        sourceKey: String? = null,
+    ): JsonObject {
+        return rpc.requestRaw(
+            method = CodexMethods.THREAD_IMAGES_READ,
+            params = buildJsonObject {
+                put("threadId", threadId)
+                put("turnId", turnId)
+                put("itemId", itemId)
+                put("index", index)
+                sourceKey?.let { put("sourceKey", it) }
+            },
+        ) as? JsonObject ?: JsonObject(emptyMap())
     }
 
     suspend fun itemsRead(threadId: String, turnId: String, itemIds: List<String>): List<ThreadItemEntryRecord> {
