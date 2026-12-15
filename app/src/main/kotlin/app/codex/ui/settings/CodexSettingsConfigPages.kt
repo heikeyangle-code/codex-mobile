@@ -39,6 +39,7 @@ import app.codex.ui.models.ModelsCardPadding
 import app.codex.ui.models.ModelsDivider
 import app.codex.ui.models.ModelsSectionLabel
 import app.codex.ui.models.ModelsToggleRow
+import app.codex.ui.models.PrimaryAction
 import app.codex.ui.models.SecondaryAction
 import app.codex.ui.models.TagPill
 import app.codex.ui.theme.CodexTabularMonoStyle
@@ -882,6 +883,80 @@ internal fun ContextMemorySettingsPage(
                             )
                         },
                     )
+                    ModelsDivider(startIndent = ModelsCardPadding)
+                    var extractModelDraft by remember(cfg.memoriesExtractModel) { mutableStateOf(cfg.memoriesExtractModel) }
+                    var consolidationModelDraft by remember(cfg.memoriesConsolidationModel) { mutableStateOf(cfg.memoriesConsolidationModel) }
+                    Column(
+                        modifier = Modifier.padding(ModelsCardPadding),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = tr("记忆后台模型（可选，留空跟随默认）", "Memory Pipeline Models (Optional)"),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = p.ink,
+                        )
+                        Text(
+                            text = tr(
+                                "切换第三方模型时会自动同步；也可手动指定便宜快速的模型用于阶段 1 提取与阶段 2 整合。",
+                                "Auto-synced for Channel B models; override here to use a faster or cheaper model for Stage 1 extraction & Stage 2 consolidation.",
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = p.inkMuted,
+                        )
+                        CodexInsetField(
+                            value = extractModelDraft,
+                            onValueChange = { extractModelDraft = it },
+                            placeholder = tr("提取模型（memories.extract_model，留空=默认）", "Extract model (memories.extract_model, empty = default)"),
+                            singleLine = true,
+                        )
+                        CodexInsetField(
+                            value = consolidationModelDraft,
+                            onValueChange = { consolidationModelDraft = it },
+                            placeholder = tr("整合模型（memories.consolidation_model，留空=默认）", "Consolidation model (memories.consolidation_model, empty = default)"),
+                            singleLine = true,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        ) {
+                            SecondaryAction(
+                                text = tr("恢复默认", "Reset Default"),
+                                onClick = {
+                                    extractModelDraft = ""
+                                    consolidationModelDraft = ""
+                                    ecoController.writeConfigSettingsBatch(
+                                        ctx,
+                                        listOf(
+                                            app.codex.protocol.ConfigEdit("memories.extract_model", JsonNull),
+                                            app.codex.protocol.ConfigEdit("memories.consolidation_model", JsonNull),
+                                        ),
+                                        tr("记忆模型已恢复默认", "Memory models reset to default"),
+                                    )
+                                },
+                            )
+                            PrimaryAction(
+                                text = tr("保存模型", "Save Models"),
+                                onClick = {
+                                    val ex = extractModelDraft.trim()
+                                    val co = consolidationModelDraft.trim()
+                                    ecoController.writeConfigSettingsBatch(
+                                        ctx,
+                                        listOf(
+                                            app.codex.protocol.ConfigEdit(
+                                                "memories.extract_model",
+                                                if (ex.isNotEmpty()) JsonPrimitive(ex) else JsonNull,
+                                            ),
+                                            app.codex.protocol.ConfigEdit(
+                                                "memories.consolidation_model",
+                                                if (co.isNotEmpty()) JsonPrimitive(co) else JsonNull,
+                                            ),
+                                        ),
+                                        tr("记忆后台模型已保存", "Memory pipeline models saved"),
+                                    )
+                                },
+                            )
+                        }
+                    }
                     ModelsDivider(startIndent = ModelsCardPadding)
                     Box(Modifier.padding(ModelsCardPadding)) {
                         DestructiveAction(

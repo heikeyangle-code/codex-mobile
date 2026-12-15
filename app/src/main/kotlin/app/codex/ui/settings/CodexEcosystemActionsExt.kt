@@ -4,12 +4,16 @@ import android.content.Context
 import app.codex.core.i18n.tr
 import app.codex.protocol.CodexWireCodec
 import app.codex.protocol.ExternalAgentConfigItem
+import app.codex.protocol.PluginAppInfo
 import app.codex.protocol.PluginSummary
 import app.codex.runtime.CodexAppServerHost
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 
 /**
@@ -61,6 +65,10 @@ fun CodexEcosystemController.clearPluginDetail() {
     _state.update { it.copy(selectedPluginDetail = null) }
 }
 
+fun CodexEcosystemController.clearPendingPluginAuth() {
+    _state.update { it.copy(pendingPluginAuthApps = emptyList()) }
+}
+
 fun CodexEcosystemController.installPlugin(context: Context, plugin: PluginSummary) {
     val client = CodexAppServerHost.shared.client ?: return
     scope.launch {
@@ -71,9 +79,23 @@ fun CodexEcosystemController.installPlugin(context: Context, plugin: PluginSumma
                 marketplacePath = plugin.marketplacePath,
                 remoteMarketplaceName = plugin.marketplaceName.takeIf { it.isNotBlank() && plugin.marketplacePath.isNullOrBlank() },
             )
-        }.onSuccess {
+        }.onSuccess { rawResp ->
+            val needingAuth = ((rawResp as? JsonObject)?.get("appsNeedingAuth") as? JsonArray)?.mapNotNull { el ->
+                val aObj = el as? JsonObject ?: return@mapNotNull null
+                val aName = aObj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                PluginAppInfo(
+                    id = aObj["id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    name = aName,
+                    description = aObj["description"]?.jsonPrimitive?.contentOrNull,
+                    installUrl = aObj["installUrl"]?.jsonPrimitive?.contentOrNull,
+                    category = aObj["category"]?.jsonPrimitive?.contentOrNull,
+                )
+            }.orEmpty()
             _state.update {
-                it.copy(statusMessage = tr("已安装插件 ${plugin.displayTitle}", "Installed plugin ${plugin.displayTitle}"))
+                it.copy(
+                    statusMessage = tr("已安装插件 ${plugin.displayTitle}", "Installed plugin ${plugin.displayTitle}"),
+                    pendingPluginAuthApps = needingAuth,
+                )
             }
             refresh(context)
         }.onFailure { err ->

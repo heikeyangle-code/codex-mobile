@@ -655,11 +655,24 @@ internal fun CodexSettingsEcosystemTab(
         }
     }
 
-    // Custom-Drawn Dialog: Plugin Detail (`plugin/read`)
+    // Custom-Drawn Dialog: Plugin Detail (`plugin/read` — 1:1 official components)
     eco.selectedPluginDetail?.let { detail ->
+        val subtitleParts = listOfNotNull(
+            detail.marketplaceName.takeIf { it.isNotBlank() },
+            detail.developerName?.takeIf { it.isNotBlank() },
+            detail.category?.takeIf { it.isNotBlank() },
+        )
+        val hasAnyComponent = detail.skills.isNotEmpty() ||
+            detail.apps.isNotEmpty() ||
+            detail.appNames.isNotEmpty() ||
+            detail.appTemplates.isNotEmpty() ||
+            detail.mcpServers.isNotEmpty() ||
+            detail.hookEvents.isNotEmpty() ||
+            detail.scheduledTasks.isNotEmpty()
+
         CodexDesktopDialog(
             title = detail.summary.displayTitle,
-            subtitle = detail.marketplaceName.takeIf { it.isNotBlank() },
+            subtitle = subtitleParts.joinToString(" · ").takeIf { it.isNotBlank() },
             icon = Lucide.Plug,
             onDismiss = { ecoController.clearPluginDetail() },
             confirmLabel = if (detail.summary.installed) tr("卸载", "Uninstall") else tr("安装", "Install"),
@@ -676,25 +689,288 @@ internal fun CodexSettingsEcosystemTab(
         ) {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 val desc = detail.description?.takeIf { it.isNotBlank() } ?: detail.summary.displayDescription
                 if (desc.isNotBlank()) {
                     Text(desc, style = MaterialTheme.typography.bodySmall, color = p.inkSecondary)
                 }
+
+                if (detail.capabilities.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        detail.capabilities.forEach { cap -> TagPill(cap) }
+                    }
+                }
+
                 if (detail.skills.isNotEmpty()) {
+                    PluginDetailSectionBlock(
+                        title = tr("技能 (${detail.skills.size})", "Skills (${detail.skills.size})"),
+                    ) {
+                        detail.skills.forEach { sk ->
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "$${sk.name}",
+                                        style = CodexTabularMonoStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+                                        color = p.ink,
+                                    )
+                                    if (detail.onboardingSkillName == sk.name) {
+                                        TagPill(tr("引导", "Onboarding"), tone = p.accent)
+                                    }
+                                    if (!sk.enabled) {
+                                        TagPill(tr("已停用", "Disabled"))
+                                    }
+                                }
+                                if (sk.displayDescription.isNotBlank()) {
+                                    Text(
+                                        text = sk.displayDescription,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = p.inkMuted,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val resolvedApps = detail.apps.ifEmpty {
+                    detail.appNames.map { app.codex.protocol.PluginAppInfo(name = it) }
+                }
+                if (resolvedApps.isNotEmpty()) {
+                    PluginDetailSectionBlock(
+                        title = tr("连接器 Apps (${resolvedApps.size})", "Apps (${resolvedApps.size})"),
+                    ) {
+                        resolvedApps.forEach { appItem ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = appItem.name,
+                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                            color = p.ink,
+                                        )
+                                        appItem.category?.takeIf { it.isNotBlank() }?.let { TagPill(it) }
+                                    }
+                                    appItem.description?.takeIf { it.isNotBlank() }?.let {
+                                        Text(
+                                            text = it,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = p.inkMuted,
+                                        )
+                                    }
+                                }
+                                appItem.installUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                                    FormActionChip(
+                                        label = tr("去授权", "Connect"),
+                                        accent = true,
+                                        onClick = {
+                                            runCatching {
+                                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (detail.appTemplates.isNotEmpty()) {
+                    PluginDetailSectionBlock(
+                        title = tr("连接器模板 (${detail.appTemplates.size})", "App Templates (${detail.appTemplates.size})"),
+                    ) {
+                        detail.appTemplates.forEach { tpl ->
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = tpl.name,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                        color = p.ink,
+                                    )
+                                    tpl.category?.takeIf { it.isNotBlank() }?.let { TagPill(it) }
+                                    tpl.reason?.takeIf { it.isNotBlank() }?.let { reason ->
+                                        val reasonLabel = when (reason) {
+                                            "NOT_CONFIGURED_FOR_WORKSPACE" -> tr("工作区未配置", "Unconfigured")
+                                            "NO_ACTIVE_WORKSPACE" -> tr("无活动工作区", "No workspace")
+                                            else -> reason
+                                        }
+                                        TagPill(reasonLabel, tone = p.warning)
+                                    }
+                                }
+                                tpl.description?.takeIf { it.isNotBlank() }?.let {
+                                    Text(it, style = MaterialTheme.typography.bodySmall, color = p.inkMuted)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (detail.mcpServers.isNotEmpty()) {
+                    PluginDetailSectionBlock(
+                        title = tr("MCP 服务器 (${detail.mcpServers.size})", "MCP Servers (${detail.mcpServers.size})"),
+                    ) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            detail.mcpServers.forEach { srv -> TagPill(srv, tone = p.accent) }
+                        }
+                    }
+                }
+
+                if (detail.hookEvents.isNotEmpty()) {
+                    PluginDetailSectionBlock(
+                        title = tr("钩子 Hooks (${detail.hookEvents.size})", "Hooks (${detail.hookEvents.size})"),
+                    ) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            detail.hookEvents.forEach { ev -> TagPill(ev) }
+                        }
+                    }
+                }
+
+                if (detail.scheduledTasks.isNotEmpty()) {
+                    PluginDetailSectionBlock(
+                        title = tr("定时任务 (${detail.scheduledTasks.size})", "Scheduled Tasks (${detail.scheduledTasks.size})"),
+                    ) {
+                        detail.scheduledTasks.forEach { task ->
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = task.name,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                        color = p.ink,
+                                    )
+                                    if (task.scheduleSummary.isNotBlank()) {
+                                        TagPill(task.scheduleSummary)
+                                    }
+                                }
+                                if (task.prompt.isNotBlank()) {
+                                    Text(
+                                        text = task.prompt,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = p.inkMuted,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!hasAnyComponent) {
                     Text(
-                        text = "${tr("包含技能", "Skills")}: ${detail.skills.joinToString(", ") { "$${it.name}" }}",
-                        style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
-                        color = p.ink,
+                        text = tr("该插件未声明额外组件。", "No bundled components declared."),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.inkMuted,
                     )
                 }
-                if (detail.mcpServers.isNotEmpty()) {
-                    Text(
-                        text = "MCP: ${detail.mcpServers.joinToString(", ")}",
-                        style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
-                        color = p.ink,
-                    )
+
+                if (detail.defaultPrompts.isNotEmpty()) {
+                    PluginDetailSectionBlock(
+                        title = tr("推荐开场词", "Starter Prompts"),
+                    ) {
+                        detail.defaultPrompts.forEach { prompt ->
+                            Text(
+                                text = "• $prompt",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = p.inkSecondary,
+                            )
+                        }
+                    }
+                }
+
+                detail.websiteUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        FormActionChip(
+                            label = tr("访问主页", "Website"),
+                            onClick = {
+                                runCatching {
+                                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Custom-Drawn Dialog: Post-Install Apps Needing Auth (`plugin/install` -> `appsNeedingAuth`)
+    if (eco.pendingPluginAuthApps.isNotEmpty()) {
+        CodexDesktopDialog(
+            title = tr("需要授权连接器", "Connector Authorization Required"),
+            subtitle = tr(
+                "插件已安装，以下连接器需要完成授权后才能调用。",
+                "Plugin installed. Authorize these connectors before using them.",
+            ),
+            icon = Lucide.Plug,
+            onDismiss = { ecoController.clearPendingPluginAuth() },
+            confirmLabel = tr("完成", "Done"),
+            onConfirm = { ecoController.clearPendingPluginAuth() },
+            cancelLabel = tr("稍后", "Later"),
+        ) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                eco.pendingPluginAuthApps.forEach { appItem ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(p.surfaceWell)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = appItem.name,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = p.ink,
+                            )
+                            appItem.description?.takeIf { it.isNotBlank() }?.let {
+                                Text(it, style = MaterialTheme.typography.bodySmall, color = p.inkMuted)
+                            }
+                        }
+                        appItem.installUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                            FormActionChip(
+                                label = tr("去授权", "Authorize"),
+                                accent = true,
+                                onClick = {
+                                    runCatching {
+                                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                    }
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1252,5 +1528,28 @@ internal fun CodexSettingsSystemTab(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun PluginDetailSectionBlock(
+    title: String,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    val p = LocalCodexPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(p.surfaceWell)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = p.inkSecondary,
+        )
+        content()
     }
 }

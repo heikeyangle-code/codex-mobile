@@ -70,6 +70,8 @@ data class CodexConfigSnapshot(
     val memoriesUseMemories: Boolean = true,
     val memoriesGenerateMemories: Boolean = true,
     val memoriesDedicatedTools: Boolean = false,
+    val memoriesExtractModel: String = "",
+    val memoriesConsolidationModel: String = "",
     // Resources, Lifecycle & Privacy
     val threadUnloadDelaySecs: Long? = null,
     val projectDocMaxBytes: Long? = null,
@@ -229,6 +231,8 @@ internal fun parseCodexConfigSnapshot(config: JsonObject): CodexConfigSnapshot {
         memoriesUseMemories = runCatching { memoriesObj?.get("use_memories")?.jsonPrimitive?.booleanOrNull }.getOrNull() ?: true,
         memoriesGenerateMemories = runCatching { memoriesObj?.get("generate_memories")?.jsonPrimitive?.booleanOrNull }.getOrNull() ?: true,
         memoriesDedicatedTools = runCatching { memoriesObj?.get("dedicated_tools")?.jsonPrimitive?.booleanOrNull }.getOrNull() ?: false,
+        memoriesExtractModel = runCatching { memoriesObj?.get("extract_model")?.jsonPrimitive?.contentOrNull }.getOrNull().orEmpty(),
+        memoriesConsolidationModel = runCatching { memoriesObj?.get("consolidation_model")?.jsonPrimitive?.contentOrNull }.getOrNull().orEmpty(),
         threadUnloadDelaySecs = long("thread_unload_delay_secs"),
         projectDocMaxBytes = long("project_doc_max_bytes"),
         analyticsEnabled = runCatching { analyticsObj?.get("enabled")?.jsonPrimitive?.booleanOrNull }.getOrNull() ?: true,
@@ -243,6 +247,44 @@ internal fun parseCodexConfigSnapshot(config: JsonObject): CodexConfigSnapshot {
  * Atomically writes a single Codex config key via `config/batchWrite(reloadUserConfig = true)`
  * and refreshes the live structured config snapshot.
  */
+fun CodexEcosystemController.writeConfigSettingsBatch(
+    context: Context,
+    edits: List<ConfigEdit>,
+    successLabel: String,
+) {
+    if (edits.isEmpty()) return
+    val client = CodexAppServerHost.shared.client
+    if (client == null) {
+        _state.update {
+            it.copy(errorMessage = tr("Codex 引擎尚未连接，请稍后重试", "Codex server not connected yet"))
+        }
+        return
+    }
+    val app = context.applicationContext
+    scope.launch {
+        _state.update { it.copy(loading = true, errorMessage = null) }
+        runCatching {
+            client.config.batchWrite(edits = edits, reloadUserConfig = true)
+        }.onSuccess {
+            edits.forEach { syncChatControllerFromConfig(it.keyPath, it.value) }
+            val refreshedConfig = runCatching { client.config.read().config }.getOrNull()
+            val refreshedText = withContext(Dispatchers.IO) {
+                runCatching { CodexConfigBootstrapper.ensureReady(activeCodexHome(app)).readText() }.getOrDefault("")
+            }
+            _state.update { cur ->
+                cur.copy(
+                    loading = false,
+                    config = refreshedConfig?.let(::parseCodexConfigSnapshot) ?: cur.config,
+                    configTomlContent = refreshedText.ifBlank { cur.configTomlContent },
+                    statusMessage = successLabel,
+                )
+            }
+        }.onFailure { err ->
+            _state.update { it.copy(loading = false, errorMessage = err.message) }
+        }
+    }
+}
+
 fun CodexEcosystemController.writeConfigSetting(
     context: Context,
     keyPath: String,

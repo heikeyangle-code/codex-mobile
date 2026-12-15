@@ -12,6 +12,7 @@ import app.codex.protocol.ExternalAgentImportHistory
 import app.codex.protocol.HookSummary
 import app.codex.protocol.McpServerStatus
 import app.codex.protocol.MemoryStatusInfo
+import app.codex.protocol.PluginAppInfo
 import app.codex.protocol.PluginDetailInfo
 import app.codex.protocol.PluginMarketplaceEntry
 import app.codex.protocol.PluginSummary
@@ -57,6 +58,7 @@ class CodexEcosystemController {
         val pluginSearching: Boolean = false,
         val pluginSearchResults: List<PluginSummary> = emptyList(),
         val selectedPluginDetail: PluginDetailInfo? = null,
+        val pendingPluginAuthApps: List<PluginAppInfo> = emptyList(),
         val hooks: List<HookSummary> = emptyList(),
         val apps: List<AppInfo> = emptyList(),
         val experimentalFeatures: List<ExperimentalFeature> = emptyList(),

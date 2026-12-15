@@ -602,6 +602,32 @@ data class PluginListResult(
 }
 
 @Serializable
+data class PluginAppInfo(
+    val id: String = "",
+    val name: String,
+    val description: String? = null,
+    val installUrl: String? = null,
+    val category: String? = null,
+)
+
+@Serializable
+data class PluginAppTemplateInfo(
+    val templateId: String = "",
+    val name: String,
+    val description: String? = null,
+    val category: String? = null,
+    val reason: String? = null,
+)
+
+@Serializable
+data class PluginScheduledTaskInfo(
+    val key: String = "",
+    val name: String,
+    val prompt: String = "",
+    val scheduleSummary: String = "",
+)
+
+@Serializable
 data class PluginDetailInfo(
     val marketplaceName: String = "",
     val marketplacePath: String? = null,
@@ -609,9 +635,18 @@ data class PluginDetailInfo(
     val description: String? = null,
     val shareUrl: String? = null,
     val skills: List<SkillMetadata> = emptyList(),
+    val onboardingSkillName: String? = null,
     val mcpServers: List<String> = emptyList(),
     val hookEvents: List<String> = emptyList(),
     val appNames: List<String> = emptyList(),
+    val apps: List<PluginAppInfo> = emptyList(),
+    val appTemplates: List<PluginAppTemplateInfo> = emptyList(),
+    val scheduledTasks: List<PluginScheduledTaskInfo> = emptyList(),
+    val developerName: String? = null,
+    val category: String? = null,
+    val capabilities: List<String> = emptyList(),
+    val websiteUrl: String? = null,
+    val defaultPrompts: List<String> = emptyList(),
 )
 
 @Serializable

@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
@@ -424,11 +425,16 @@ class CodexModelsController {
         val wasChannelB = _state.value.activeProviderId.startsWith(ChannelBRepository.MANAGED_PREFIX, ignoreCase = true)
         scope.launch {
             runCatching {
+                val nativeEdits = buildList {
+                    add(app.codex.protocol.ConfigEdit("model_provider", JsonPrimitive(targetProvider)))
+                    add(app.codex.protocol.ConfigEdit("model", JsonPrimitive(modelId)))
+                    if (wasChannelB) {
+                        add(app.codex.protocol.ConfigEdit("memories.extract_model", JsonNull))
+                        add(app.codex.protocol.ConfigEdit("memories.consolidation_model", JsonNull))
+                    }
+                }
                 client.config.batchWrite(
-                    edits = listOf(
-                        app.codex.protocol.ConfigEdit("model_provider", JsonPrimitive(targetProvider)),
-                        app.codex.protocol.ConfigEdit("model", JsonPrimitive(modelId)),
-                    ),
+                    edits = nativeEdits,
                     reloadUserConfig = true,
                 )
                 // Also notify modelProvider/default/set (best-effort) so upstream app-server invalidates model_catalog.

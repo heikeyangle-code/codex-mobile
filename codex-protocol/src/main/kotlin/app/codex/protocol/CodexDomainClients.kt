@@ -989,10 +989,73 @@ class EcosystemClient(private val rpc: CodexRpcClient) {
         val summary = parsePluginSummary(summaryObj, marketplaceName, mPath) ?: return null
         val skills = (p["skills"] as? JsonArray)?.mapNotNull { el ->
             runCatching { CodexWireCodec.json.decodeFromJsonElement(SkillMetadata.serializer(), el) }.getOrNull()
+                ?: (el as? JsonObject)?.let { sObj ->
+                    val sName = sObj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@let null
+                    SkillMetadata(
+                        name = sName,
+                        description = sObj["description"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        shortDescription = sObj["shortDescription"]?.jsonPrimitive?.contentOrNull,
+                        path = sObj["path"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        enabled = sObj["enabled"]?.jsonPrimitive?.booleanOrNull ?: true,
+                    )
+                }
         }.orEmpty()
+        val onboardingSkillName = (p["onboardingSkill"] as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull
         val mcps = (p["mcpServers"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
-        val hooks = (p["hooks"] as? JsonArray)?.mapNotNull { (it as? JsonObject)?.get("eventName")?.jsonPrimitive?.contentOrNull }.orEmpty()
-        val apps = (p["apps"] as? JsonArray)?.mapNotNull { (it as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull }.orEmpty()
+        val hooks = (p["hooks"] as? JsonArray)?.mapNotNull { el ->
+            val hObj = el as? JsonObject ?: return@mapNotNull null
+            hObj["eventName"]?.jsonPrimitive?.contentOrNull ?: hObj["key"]?.jsonPrimitive?.contentOrNull
+        }.orEmpty()
+        val parsedApps = (p["apps"] as? JsonArray)?.mapNotNull { el ->
+            val aObj = el as? JsonObject ?: return@mapNotNull null
+            val aName = aObj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            PluginAppInfo(
+                id = aObj["id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                name = aName,
+                description = aObj["description"]?.jsonPrimitive?.contentOrNull,
+                installUrl = aObj["installUrl"]?.jsonPrimitive?.contentOrNull,
+                category = aObj["category"]?.jsonPrimitive?.contentOrNull,
+            )
+        }.orEmpty()
+        val parsedTemplates = (p["appTemplates"] as? JsonArray)?.mapNotNull { el ->
+            val tObj = el as? JsonObject ?: return@mapNotNull null
+            val tName = tObj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            PluginAppTemplateInfo(
+                templateId = tObj["templateId"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                name = tName,
+                description = tObj["description"]?.jsonPrimitive?.contentOrNull,
+                category = tObj["category"]?.jsonPrimitive?.contentOrNull,
+                reason = tObj["reason"]?.jsonPrimitive?.contentOrNull,
+            )
+        }.orEmpty()
+        val parsedTasks = (p["scheduledTasks"] as? JsonArray)?.mapNotNull { el ->
+            val tObj = el as? JsonObject ?: return@mapNotNull null
+            val tName = tObj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val sched = tObj["schedule"] as? JsonObject
+            val schedType = sched?.get("type")?.jsonPrimitive?.contentOrNull.orEmpty()
+            val schedTime = sched?.get("time")?.jsonPrimitive?.contentOrNull.orEmpty()
+            val schedHours = sched?.get("intervalHours")?.jsonPrimitive?.contentOrNull.orEmpty()
+            val schedDays = (sched?.get("days") as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }?.joinToString(",")
+            val summaryText = when (schedType) {
+                "hourly" -> "Every ${schedHours.ifBlank { "1" }}h${if (!schedDays.isNullOrBlank()) " ($schedDays)" else ""}"
+                "daily" -> "Daily $schedTime".trim()
+                "weekdays" -> "Weekdays $schedTime".trim()
+                "weekly" -> "Weekly ${schedDays.orEmpty()} $schedTime".trim()
+                else -> schedType
+            }
+            PluginScheduledTaskInfo(
+                key = tObj["key"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                name = tName,
+                prompt = tObj["prompt"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                scheduleSummary = summaryText,
+            )
+        }.orEmpty()
+        val iface = summaryObj["interface"] as? JsonObject
+        val developerName = iface?.get("developerName")?.jsonPrimitive?.contentOrNull
+        val category = iface?.get("category")?.jsonPrimitive?.contentOrNull
+        val capabilities = (iface?.get("capabilities") as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+        val websiteUrl = iface?.get("websiteUrl")?.jsonPrimitive?.contentOrNull
+        val defaultPrompts = (iface?.get("defaultPrompt") as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
         return PluginDetailInfo(
             marketplaceName = marketplaceName,
             marketplacePath = mPath,
@@ -1000,9 +1063,18 @@ class EcosystemClient(private val rpc: CodexRpcClient) {
             description = p["description"]?.jsonPrimitive?.contentOrNull,
             shareUrl = p["shareUrl"]?.jsonPrimitive?.contentOrNull,
             skills = skills,
+            onboardingSkillName = onboardingSkillName,
             mcpServers = mcps,
             hookEvents = hooks,
-            appNames = apps,
+            appNames = parsedApps.map { it.name },
+            apps = parsedApps,
+            appTemplates = parsedTemplates,
+            scheduledTasks = parsedTasks,
+            developerName = developerName,
+            category = category,
+            capabilities = capabilities,
+            websiteUrl = websiteUrl,
+            defaultPrompts = defaultPrompts,
         )
     }
 

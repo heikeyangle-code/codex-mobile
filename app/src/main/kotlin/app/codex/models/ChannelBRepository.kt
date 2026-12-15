@@ -494,6 +494,16 @@ object ChannelBRepository {
                     value = JsonPrimitive(cleanModelId),
                     mergeStrategy = MergeStrategy.Replace,
                 ),
+                ConfigEdit(
+                    keyPath = "memories.extract_model",
+                    value = JsonPrimitive(cleanModelId),
+                    mergeStrategy = MergeStrategy.Replace,
+                ),
+                ConfigEdit(
+                    keyPath = "memories.consolidation_model",
+                    value = JsonPrimitive(cleanModelId),
+                    mergeStrategy = MergeStrategy.Replace,
+                ),
             )
             ActivationResult(
                 codexProviderId = codexProviderId,
