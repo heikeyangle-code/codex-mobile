@@ -104,5 +104,98 @@ class CodexFrontendContractTest {
         // Email address should NOT trigger @ mention autocomplete
         assertNull(app.codex.ui.chat.detectActiveAutocompleteToken("user@example.com"))
     }
+
+    @Test
+    fun `mcp config parser and merger retain disabled servers and full upstream RawMcpServerConfig fields`() {
+        val rawConfig = kotlinx.serialization.json.Json.parseToJsonElement(
+            """
+            {
+              "approval_policy": "on-request",
+              "mcp_servers": {
+                "filesystem": {
+                  "enabled": true,
+                  "command": "npx",
+                  "args": ["-y", "@modelcontextprotocol/server-filesystem", "/root/my project"],
+                  "cwd": "/root/projects",
+                  "env": { "NODE_ENV": "production", "TOKEN": "a=b=c" },
+                  "startup_timeout_sec": 15,
+                  "tool_timeout_sec": 60,
+                  "default_tools_approval_mode": "writes",
+                  "enabled_tools": ["read_file", "list_dir"],
+                  "required": true
+                },
+                "disabled_remote": {
+                  "enabled": false,
+                  "url": "https://mcp.example.com/sse",
+                  "bearer_token_env_var": "MCP_TOKEN",
+                  "http_headers": { "X-Custom": "val-1" },
+                  "disabled_tools": ["dangerous_op"],
+                  "startup_readiness": "catalog"
+                }
+              }
+            }
+            """.trimIndent(),
+        ) as kotlinx.serialization.json.JsonObject
+
+        val snap = app.codex.ui.settings.parseCodexConfigSnapshot(rawConfig)
+        assertEquals(setOf("filesystem", "disabled_remote"), snap.configuredMcpNames)
+        val fs = snap.configuredMcpServers["filesystem"]
+        assertNotNull(fs)
+        assertTrue(fs!!.enabled)
+        assertFalse(fs.isRemoteHttp)
+        assertEquals("npx", fs.command)
+        assertEquals(listOf("-y", "@modelcontextprotocol/server-filesystem", "/root/my project"), fs.args)
+        assertEquals("/root/projects", fs.cwd)
+        assertEquals("a=b=c", fs.env["TOKEN"])
+        assertEquals(15.0, fs.startupTimeoutSec!!, 0.001)
+        assertEquals("writes", fs.defaultToolsApprovalMode)
+        assertEquals(listOf("read_file", "list_dir"), fs.enabledTools)
+        assertTrue(fs.required)
+
+        val remote = snap.configuredMcpServers["disabled_remote"]
+        assertNotNull(remote)
+        assertFalse(remote!!.enabled)
+        assertTrue(remote.isRemoteHttp)
+        assertEquals("https://mcp.example.com/sse", remote.url)
+        assertEquals("MCP_TOKEN", remote.bearerTokenEnvVar)
+        assertEquals("val-1", remote.httpHeaders["X-Custom"])
+        assertEquals(listOf("dangerous_op"), remote.disabledTools)
+        assertEquals("catalog", remote.startupReadiness)
+
+        // Live server list omits disabled servers; mergeMcpServers MUST preserve them
+        val liveOnly = listOf(app.codex.protocol.McpServerStatus(name = "filesystem"))
+        val merged = app.codex.ui.settings.mergeMcpServers(liveOnly, snap.configuredMcpServers)
+        assertEquals(2, merged.size)
+        assertEquals("filesystem", merged[0].name)
+        assertTrue(merged[0].isConnected)
+        assertEquals("disabled_remote", merged[1].name)
+        assertFalse(merged[1].enabled)
+        assertNull(merged[1].live)
+    }
+
+    @Test
+    fun `mcp editor helper parsers handle quoted args and key-value lines safely`() {
+        assertEquals(
+            listOf("-y", "@scope/pkg", "/root/my folder", "single 'quoted'"),
+            app.codex.ui.settings.splitShellArgs("""-y @scope/pkg "/root/my folder" "single 'quoted'""""),
+        )
+        val parsedEnv = app.codex.ui.settings.parseKeyValueLines(
+            """
+            # comment line
+            API_KEY=sk-123=456
+            EMPTY=
+            """.trimIndent(),
+        )
+        assertEquals("sk-123=456", parsedEnv["API_KEY"])
+        assertEquals("", parsedEnv["EMPTY"])
+
+        val parsedHeaders = app.codex.ui.settings.parseKeyValueLines(
+            "X-Token: abc:def\nAuthorization=Bearer xyz",
+            allowColonSeparator = true,
+        )
+        assertEquals("abc:def", parsedHeaders["X-Token"])
+        assertEquals("Bearer xyz", parsedHeaders["Authorization"])
+        assertEquals(listOf("read_file", "search"), app.codex.ui.settings.parseCsvList("read_file, search, read_file"))
+    }
 }
 

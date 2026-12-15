@@ -69,6 +69,36 @@ fun CodexEcosystemController.clearPendingPluginAuth() {
     _state.update { it.copy(pendingPluginAuthApps = emptyList()) }
 }
 
+fun CodexEcosystemController.inspectApp(appId: String) {
+    val client = CodexAppServerHost.shared.client ?: return
+    val threadId = CodexAppServerHost.shared.session.value.activeThreadId
+    scope.launch {
+        _state.update { it.copy(loading = true, errorMessage = null) }
+        runCatching {
+            client.ecosystem.appsRead(
+                appIds = listOf(appId),
+                threadId = threadId,
+                includeTools = true,
+            )
+        }.onSuccess { items ->
+            val found = items.firstOrNull()
+            _state.update {
+                it.copy(
+                    loading = false,
+                    selectedAppDetail = found,
+                    errorMessage = if (found == null) tr("未找到该连接器详情", "Connector metadata not found") else null,
+                )
+            }
+        }.onFailure { err ->
+            _state.update { it.copy(loading = false, errorMessage = err.message) }
+        }
+    }
+}
+
+fun CodexEcosystemController.clearAppDetail() {
+    _state.update { it.copy(selectedAppDetail = null) }
+}
+
 fun CodexEcosystemController.installPlugin(context: Context, plugin: PluginSummary) {
     val client = CodexAppServerHost.shared.client ?: return
     scope.launch {

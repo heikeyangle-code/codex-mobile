@@ -6,10 +6,12 @@ import app.codex.core.runtime.CodexConfigBootstrapper
 import app.codex.core.runtime.RuntimePaths
 import app.codex.core.runtime.RuntimePreferences
 import app.codex.protocol.AppInfo
+import app.codex.protocol.ConnectorMetadata
 import app.codex.protocol.ExperimentalFeature
 import app.codex.protocol.ExternalAgentConfigItem
 import app.codex.protocol.ExternalAgentImportHistory
 import app.codex.protocol.HookSummary
+import app.codex.protocol.InstalledApp
 import app.codex.protocol.McpServerStatus
 import app.codex.protocol.MemoryStatusInfo
 import app.codex.protocol.PluginAppInfo
@@ -61,6 +63,8 @@ class CodexEcosystemController {
         val pendingPluginAuthApps: List<PluginAppInfo> = emptyList(),
         val hooks: List<HookSummary> = emptyList(),
         val apps: List<AppInfo> = emptyList(),
+        val installedApps: List<InstalledApp> = emptyList(),
+        val selectedAppDetail: ConnectorMetadata? = null,
         val experimentalFeatures: List<ExperimentalFeature> = emptyList(),
         val remoteControl: RemoteControlStatus? = null,
         val remotePairing: RemotePairingInfo? = null,
@@ -117,6 +121,7 @@ class CodexEcosystemController {
                 val pluginsDef = async { runCatching { client.ecosystem.pluginsListFull() }.getOrNull() }
                 val hooksDef = async { runCatching { client.remote.hooksList() }.getOrDefault(emptyList()) }
                 val appsDef = async { runCatching { client.ecosystem.appsList() }.getOrDefault(emptyList()) }
+                val installedAppsDef = async { runCatching { client.ecosystem.appsInstalled() }.getOrDefault(emptyList()) }
                 val expDef = async { runCatching { client.models.experimentalFeaturesList().data }.getOrDefault(emptyList()) }
                 val rcDef = async { runCatching { client.ecosystem.remoteControlStatus() }.getOrNull() }
                 val clientsDef = async { runCatching { client.remote.remoteControlClientsList() }.getOrDefault(emptyList()) }
@@ -142,6 +147,7 @@ class CodexEcosystemController {
                         marketplaces = pluginResult?.marketplaces.orEmpty(),
                         hooks = hooksDef.await(),
                         apps = appsDef.await(),
+                        installedApps = installedAppsDef.await(),
                         experimentalFeatures = expDef.await(),
                         remoteControl = rcDef.await(),
                         remoteClients = clientsDef.await(),
@@ -164,6 +170,24 @@ class CodexEcosystemController {
             runCatching { client.ecosystem.setSkillEnabled(skill.path, !skill.enabled) }
                 .onSuccess { refresh(context) }
                 .onFailure { err -> _state.update { it.copy(errorMessage = err.message) } }
+        }
+    }
+
+    fun forceReloadSkills(context: Context) {
+        val client = CodexAppServerHost.shared.client ?: return
+        scope.launch {
+            _state.update { it.copy(loading = true, errorMessage = null) }
+            runCatching { client.ecosystem.skillsList(forceReload = true) }
+                .onSuccess { list ->
+                    _state.update {
+                        it.copy(
+                            loading = false,
+                            skills = list,
+                            statusMessage = tr("已重新扫描全部 Skills（${list.size}）", "Reloaded all skills (${list.size})"),
+                        )
+                    }
+                }
+                .onFailure { err -> _state.update { it.copy(loading = false, errorMessage = err.message) } }
         }
     }
 
@@ -327,12 +351,16 @@ class CodexEcosystemController {
                     }
                 }
             }.onSuccess {
+                CodexAppServerHost.shared.client?.let { client ->
+                    runCatching { client.ecosystem.mcpReload() }
+                }
                 _state.update {
                     it.copy(
                         configTomlContent = content,
-                        statusMessage = tr("已保存 config.toml", "Saved config.toml"),
+                        statusMessage = tr("已原子保存并重载 config.toml", "Saved & reloaded config.toml"),
                     )
                 }
+                refresh(app)
             }.onFailure { err ->
                 _state.update { it.copy(errorMessage = err.message) }
             }

@@ -2,6 +2,7 @@ package app.codex.ui.settings
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,20 +48,24 @@ import app.codex.ui.models.ModelsToggleRow
 import app.codex.ui.models.PrimaryAction
 import app.codex.ui.models.SecondaryAction
 import app.codex.ui.models.TagPill
+import app.codex.ui.chat.CodexDesktopDialog
 import app.codex.ui.theme.CodexTabularMonoStyle
 import app.codex.ui.theme.LocalCodexPalette
 import com.composables.icons.lucide.Activity
 import com.composables.icons.lucide.Bot
 import com.composables.icons.lucide.Cpu
+import com.composables.icons.lucide.FileCode2
 import com.composables.icons.lucide.Globe
 import com.composables.icons.lucide.HardDrive
 import com.composables.icons.lucide.History
 import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.MessageSquare
 import com.composables.icons.lucide.Shield
 import com.composables.icons.lucide.ShieldCheck
 import com.composables.icons.lucide.Sparkles
 import com.composables.icons.lucide.Terminal
 import com.composables.icons.lucide.Trash2
+import com.composables.icons.lucide.Wrench
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -130,11 +135,10 @@ internal fun ToolsSecuritySettingsPage(
                             color = p.inkSecondary,
                         )
                     }
-                    val approvalOptions = listOf("on-request", "untrusted", "never")
+                    val approvalOptions = listOf("on-request", "never")
                     CodexSegmentedTrack(
                         options = listOf(
-                            tr("按需询问", "On Request"),
-                            tr("仅未信任", "Untrusted"),
+                            tr("按需审批", "On Request"),
                             tr("自动放行", "Never Ask"),
                         ),
                         selectedIndex = approvalOptions.indexOf(cfg.approvalPolicy).coerceAtLeast(0),
@@ -994,6 +998,13 @@ internal fun ResourcesStorageSettingsPage(
     val cfg = eco.config
     val st = eco.storage
 
+    var showConfigEditor by remember { mutableStateOf(false) }
+    var configDraft by remember(eco.configTomlContent) { mutableStateOf(eco.configTomlContent) }
+    var showFeedbackDialog by remember { mutableStateOf(false) }
+    var feedbackClass by remember { mutableStateOf("bug") }
+    var feedbackReason by remember { mutableStateOf("") }
+    var feedbackIncludeLogs by remember { mutableStateOf(true) }
+
     LazyColumn(
         modifier = modifier,
         contentPadding = PaddingValues(top = 8.dp, bottom = 36.dp),
@@ -1229,6 +1240,162 @@ internal fun ResourcesStorageSettingsPage(
                         },
                     )
                 }
+            }
+        }
+
+        // 4. Cross-Thread Memory Status, Feedback & Diagnostics Package
+        item(key = "rs_diag_feedback_hdr") {
+            ModelsSectionLabel(tr("记忆库与诊断反馈", "Memory & Diagnostic Feedback"))
+        }
+        item(key = "rs_diag_feedback_card") {
+            ModelsCard {
+                Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    eco.memoryStatus?.let { mem ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = tr("跨会话记忆库状态", "Cross-Thread Memory Store"),
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = p.ink,
+                            )
+                            TagPill(
+                                text = tr(
+                                    "已沉淀 ${mem.v2ConsolidatedThreads} 会话",
+                                    "${mem.v2ConsolidatedThreads} threads",
+                                ),
+                                tone = if (mem.v2Ready) p.success else null,
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        SecondaryAction(
+                            text = tr("提交反馈 / 导出诊断包", "Send / Save Feedback"),
+                            modifier = Modifier.weight(1.2f),
+                            onClick = { showFeedbackDialog = true },
+                        )
+                        DestructiveAction(
+                            text = tr("重置记忆库", "Reset Memory"),
+                            modifier = Modifier.weight(0.9f),
+                            onClick = { ecoController.resetMemory(ctx) },
+                        )
+                    }
+                }
+            }
+        }
+
+        // 5. Atomic ~/.codex/config.toml Editor
+        item(key = "rs_config_hdr") {
+            ModelsSectionLabel(tr("原始配置文件 config.toml", "Raw Configuration (config.toml)"))
+        }
+        item(key = "rs_config_card") {
+            ModelsCard {
+                Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Lucide.FileCode2, null, tint = p.accent, modifier = Modifier.size(15.dp))
+                        Text(
+                            text = eco.configTomlPath.ifBlank { "~/.codex/config.toml" },
+                            style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
+                            color = p.inkMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    PrimaryAction(
+                        text = tr("编辑并热重载 config.toml", "Edit & Reload config.toml"),
+                        fullWidth = true,
+                        onClick = {
+                            configDraft = eco.configTomlContent
+                            showConfigEditor = true
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    if (showConfigEditor) {
+        CodexDesktopDialog(
+            title = "~/.codex/config.toml",
+            subtitle = tr("保存后将原子写入磁盘并自动重载 MCP 与配置", "Atomically writes to disk & reloads config + MCP"),
+            icon = Lucide.FileCode2,
+            onDismiss = { showConfigEditor = false },
+            confirmLabel = tr("保存并重载", "Save & Reload"),
+            onConfirm = {
+                ecoController.saveConfigToml(ctx, configDraft)
+                showConfigEditor = false
+            },
+            cancelLabel = tr("取消", "Cancel"),
+        ) {
+            CodexInsetField(
+                value = configDraft,
+                onValueChange = { configDraft = it },
+                placeholder = "model = \"...\"",
+                singleLine = false,
+                minHeight = 230.dp,
+                monospace = true,
+            )
+        }
+    }
+
+    if (showFeedbackDialog) {
+        CodexDesktopDialog(
+            title = tr("反馈与诊断报告", "Feedback & Diagnostics"),
+            icon = Lucide.Wrench,
+            onDismiss = { showFeedbackDialog = false },
+            confirmLabel = tr("上传反馈", "Upload"),
+            onConfirm = {
+                ecoController.uploadFeedback(feedbackClass, feedbackReason, feedbackIncludeLogs)
+                showFeedbackDialog = false
+            },
+            cancelLabel = tr("取消", "Cancel"),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        "bug" to tr("缺陷 Bug", "Bug"),
+                        "bad_result" to tr("输出不佳", "Bad Result"),
+                        "good_result" to tr("效果很好", "Good Result"),
+                        "other" to tr("其他", "Other"),
+                    ).forEach { (id, label) ->
+                        CodexChip(
+                            text = label,
+                            selected = feedbackClass == id,
+                            onClick = { feedbackClass = id },
+                        )
+                    }
+                }
+                CodexInsetField(
+                    value = feedbackReason,
+                    onValueChange = { feedbackReason = it },
+                    placeholder = tr("补充说明问题或建议…", "Describe what happened…"),
+                    singleLine = false,
+                    minHeight = 84.dp,
+                    monospace = false,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { feedbackIncludeLogs = !feedbackIncludeLogs },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(tr("附带当前会话日志", "Include session logs"), style = MaterialTheme.typography.bodySmall, color = p.inkSecondary)
+                    TagPill(
+                        text = if (feedbackIncludeLogs) tr("包含", "Included") else tr("不含", "Excluded"),
+                        tone = if (feedbackIncludeLogs) p.accent else null,
+                    )
+                }
+                FormActionChip(
+                    label = tr("仅保存到本地文件", "Save Local Copy Only"),
+                    icon = Lucide.MessageSquare,
+                    onClick = {
+                        ecoController.saveFeedbackLocally(ctx, feedbackClass, feedbackReason, feedbackIncludeLogs)
+                        showFeedbackDialog = false
+                    },
+                )
             }
         }
     }
