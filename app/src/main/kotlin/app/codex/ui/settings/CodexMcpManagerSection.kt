@@ -45,9 +45,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.codex.core.i18n.CodexLocale
 import app.codex.core.i18n.tr
 import app.codex.protocol.McpServerStatus
+import app.codex.runtime.CodexAppServerHost
 import app.codex.ui.chat.CodexDesktopDialog
 import app.codex.ui.chat.CodexDesktopSheet
 import app.codex.ui.models.CodexChip
@@ -145,6 +147,7 @@ internal fun McpServersManagerView(
 ) {
     val p = LocalCodexPalette.current
     val ctx = LocalContext.current
+    val session by CodexAppServerHost.shared.session.collectAsStateWithLifecycle()
 
     val mergedServers = remember(eco.mcpServers, eco.config.configuredMcpServers) {
         mergeMcpServers(eco.mcpServers, eco.config.configuredMcpServers)
@@ -300,7 +303,48 @@ internal fun McpServersManagerView(
                     onReadResource = { uri ->
                         ecoController.readMcpResource(srv.name, uri)
                     },
+                    onStartEventStream = {
+                        ecoController.startMcpEventStream(srv.name)
+                    },
+                    onStopEventStream = {
+                        ecoController.stopMcpEventStream(srv.name)
+                    },
                 )
+            }
+        }
+
+        if (session.mcpEventLog.isNotEmpty()) {
+            item(key = "mcp_event_log_hdr") {
+                ModelsSectionLabel(
+                    text = tr("实时 MCP 事件流（${session.mcpEventLog.size}）", "Live MCP Event Stream (${session.mcpEventLog.size})"),
+                )
+            }
+            item(key = "mcp_event_log_card") {
+                ModelsCard {
+                    Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        session.mcpEventLog.takeLast(8).reversed().forEach { ev ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(p.surfaceWell)
+                                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                TagPill(ev.serverName.ifBlank { "mcp" })
+                                Text(
+                                    text = ev.summary.ifBlank { ev.eventType },
+                                    style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp),
+                                    color = p.inkSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -471,6 +515,8 @@ private fun McpServerCard(
     onRequestDelete: () -> Unit,
     onCallTool: (String) -> Unit,
     onReadResource: (String) -> Unit,
+    onStartEventStream: () -> Unit,
+    onStopEventStream: () -> Unit,
 ) {
     val p = LocalCodexPalette.current
     val statusDotColor: Color = when {
@@ -631,6 +677,17 @@ private fun McpServerCard(
                                 label = tr("删除", "Remove"),
                                 icon = Lucide.Trash2,
                                 onClick = onRequestDelete,
+                            )
+                        }
+                        if (server.enabled) {
+                            FormActionChip(
+                                label = tr("订阅事件", "Stream Events"),
+                                icon = Lucide.Plug,
+                                onClick = onStartEventStream,
+                            )
+                            FormActionChip(
+                                label = tr("停止订阅", "Stop Stream"),
+                                onClick = onStopEventStream,
                             )
                         }
                     }

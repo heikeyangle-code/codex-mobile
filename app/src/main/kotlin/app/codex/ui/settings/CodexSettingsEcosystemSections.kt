@@ -406,6 +406,12 @@ internal fun PluginsAppsManagerView(
     var marketplaceSourceDraft by remember { mutableStateOf("") }
     var marketplaceRefDraft by remember { mutableStateOf("") }
     var pendingRemoveMarketplace by remember { mutableStateOf<String?>(null) }
+    var showPluginShareDialog by remember { mutableStateOf(false) }
+    var sharePluginIdDraft by remember { mutableStateOf("") }
+    var shareIdDraft by remember { mutableStateOf("") }
+    var shareTargetsDraft by remember { mutableStateOf("") }
+    var shareOutputText by remember { mutableStateOf("") }
+    var pluginSkillNameDraft by remember { mutableStateOf("") }
 
     val installedAppsById = remember(eco.installedApps) {
         eco.installedApps.associateBy { it.id }
@@ -498,6 +504,19 @@ internal fun PluginsAppsManagerView(
         item(key = "pm_plugins_hdr") {
             ModelsSectionLabel(
                 text = tr("插件目录（${displayedPlugins.size}）", "Plugins (${displayedPlugins.size})"),
+                trailing = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FormActionChip(
+                            label = tr("已安装", "Installed"),
+                            onClick = { ecoController.refreshInstalledPlugins() },
+                        )
+                        FormActionChip(
+                            label = tr("分享 / 技能", "Share / Skill"),
+                            accent = true,
+                            onClick = { showPluginShareDialog = true },
+                        )
+                    }
+                },
             )
         }
         item(key = "pm_plugins_search") {
@@ -693,6 +712,119 @@ internal fun PluginsAppsManagerView(
                     placeholder = tr("分支或标签（可选，例如 main）", "Branch or tag (optional, e.g. main)"),
                     singleLine = true,
                 )
+            }
+        }
+    }
+
+    if (showPluginShareDialog) {
+        CodexDesktopDialog(
+            title = tr("插件分享与技能读取", "Plugin Share & Skill Reader"),
+            subtitle = tr("支持 plugin/share/* 分享协作与 plugin/skill/read 检视", "Manage plugin shares and inspect plugin skills"),
+            icon = Lucide.Plug,
+            onDismiss = { showPluginShareDialog = false },
+            confirmLabel = tr("列出分享", "List Shares"),
+            onConfirm = {
+                ecoController.listPluginShares { shareOutputText = it }
+            },
+            cancelLabel = tr("关闭", "Close"),
+        ) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CodexInsetField(
+                    value = sharePluginIdDraft,
+                    onValueChange = { sharePluginIdDraft = it },
+                    placeholder = tr("插件 ID（用于创建分享或读取技能）", "Plugin ID (for save share / read skill)"),
+                    singleLine = true,
+                )
+                CodexInsetField(
+                    value = pluginSkillNameDraft,
+                    onValueChange = { pluginSkillNameDraft = it },
+                    placeholder = tr("插件技能名（用于 plugin/skill/read）", "Plugin skill name (plugin/skill/read)"),
+                    singleLine = true,
+                )
+                CodexInsetField(
+                    value = shareIdDraft,
+                    onValueChange = { shareIdDraft = it },
+                    placeholder = tr("分享 ID（用于检出 / 更新目标 / 删除）", "Share ID (checkout / update / delete)"),
+                    singleLine = true,
+                )
+                CodexInsetField(
+                    value = shareTargetsDraft,
+                    onValueChange = { shareTargetsDraft = it },
+                    placeholder = tr("目标列表（逗号分隔，可选）", "Targets (comma-separated, optional)"),
+                    singleLine = true,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val targets = shareTargetsDraft.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                    FormActionChip(
+                        label = tr("保存分享", "Save Share"),
+                        accent = true,
+                        onClick = {
+                            if (sharePluginIdDraft.isNotBlank()) {
+                                ecoController.savePluginShare(sharePluginIdDraft.trim(), targets) {
+                                    shareOutputText = it
+                                }
+                            }
+                        },
+                    )
+                    FormActionChip(
+                        label = tr("更新目标", "Update Targets"),
+                        onClick = {
+                            if (shareIdDraft.isNotBlank()) {
+                                ecoController.updatePluginShareTargets(shareIdDraft.trim(), targets) {
+                                    shareOutputText = it
+                                }
+                            }
+                        },
+                    )
+                    FormActionChip(
+                        label = tr("检出分享", "Checkout"),
+                        onClick = {
+                            if (shareIdDraft.isNotBlank()) {
+                                ecoController.checkoutPluginShare(ctx, shareIdDraft.trim())
+                            }
+                        },
+                    )
+                    FormActionChip(
+                        label = tr("删除分享", "Delete"),
+                        onClick = {
+                            if (shareIdDraft.isNotBlank()) {
+                                ecoController.deletePluginShare(shareIdDraft.trim())
+                            }
+                        },
+                    )
+                    FormActionChip(
+                        label = tr("读取技能", "Read Skill"),
+                        onClick = {
+                            if (sharePluginIdDraft.isNotBlank() && pluginSkillNameDraft.isNotBlank()) {
+                                ecoController.readPluginSkillContent(
+                                    sharePluginIdDraft.trim(),
+                                    pluginSkillNameDraft.trim(),
+                                ) { shareOutputText = it }
+                            }
+                        },
+                    )
+                }
+                if (shareOutputText.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(p.surfaceWell)
+                            .padding(8.dp),
+                    ) {
+                        Text(
+                            text = shareOutputText,
+                            style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp),
+                            color = p.ink,
+                        )
+                    }
+                }
             }
         }
     }

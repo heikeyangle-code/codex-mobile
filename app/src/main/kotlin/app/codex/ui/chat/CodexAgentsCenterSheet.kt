@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -42,10 +43,15 @@ import app.codex.ui.effects.CodexMorphStatusOrb
 import app.codex.ui.effects.CodexOrbStatus
 import app.codex.ui.effects.CodexVisualCapabilities
 import app.codex.ui.effects.codexSquircle
+import app.codex.ui.theme.CodexExpressiveSegmentBar
+import app.codex.ui.theme.CodexExpressiveSheet
 import app.codex.ui.theme.CodexRadii
+import app.codex.ui.theme.CodexSectionTitle
 import app.codex.ui.theme.CodexTabularMonoStyle
+import app.codex.ui.theme.CodexTouchIconButton
 import app.codex.ui.theme.LocalCodexPalette
 import com.composables.icons.lucide.ArrowUpRight
+import com.composables.icons.lucide.BellOff
 import com.composables.icons.lucide.Bot
 import com.composables.icons.lucide.Check
 import com.composables.icons.lucide.CornerDownRight
@@ -57,7 +63,7 @@ private enum class OverviewFilter { All, NeedsYou, Working, Ready, Inactive }
 
 /**
  * 1:1 Codex CLI & Desktop Subagents Switcher (`/subagents`) + Agent Command Center (`/agents`),
- * rendered inside our custom-drawn [CodexDesktopSheet] with zero stock Material sheet chrome.
+ * styled with Late-2026 Android Expressive touch surfaces (`>=44dp` hitboxes) and `thread/unsubscribe`.
  */
 @Composable
 fun CodexAgentsCenterSheet(
@@ -68,6 +74,7 @@ fun CodexAgentsCenterSheet(
     onSelectThread: (String) -> Unit,
     onInterruptSubAgent: (String) -> Unit,
     onRefreshSubAgents: (String) -> Unit,
+    onUnsubscribeSubAgent: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val p = LocalCodexPalette.current
@@ -95,33 +102,28 @@ fun CodexAgentsCenterSheet(
     val totalSubAgents = indexedSubAgents.size + observedOnlyIds.size
     val runningSubAgents = indexedSubAgents.count { it.isActive }
 
-    CodexDesktopSheet(
+    CodexExpressiveSheet(
         title = if (selectedTab == 0) tr("子代理切换器", "Subagents") else tr("代理指挥中心", "Agent Command Center"),
         subtitle = if (selectedTab == 0) {
             tr("共 $totalSubAgents 个子代理 · $runningSubAgents 运行中", "$totalSubAgents subagents · $runningSubAgents running")
         } else {
             tr("全局任务与多代理状态总览", "Cross-thread agent overview")
         },
-        icon = Lucide.Bot,
-        iconTint = p.info,
         onDismiss = onDismiss,
-        headerActions = {
+        headerTrailing = {
             if (selectedTab == 0 && !rootThreadId.isNullOrBlank()) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(codexSquircle(8.dp))
-                        .background(p.surfaceWell)
-                        .border(0.5.dp, p.borderLight, codexSquircle(8.dp))
-                        .clickable(enabled = !ui.loadingSubAgents) { onRefreshSubAgents(rootThreadId) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Lucide.RefreshCw, tr("刷新", "Refresh"), tint = p.inkSecondary, modifier = Modifier.size(13.dp))
-                }
+                CodexTouchIconButton(
+                    icon = Lucide.RefreshCw,
+                    contentDescription = tr("刷新", "Refresh"),
+                    tint = p.inkSecondary,
+                    enabled = !ui.loadingSubAgents,
+                    onClick = { onRefreshSubAgents(rootThreadId) },
+                )
             }
         },
     ) {
-        CodexDesktopSegmentedControl(
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+        CodexExpressiveSegmentBar(
             labels = listOf(
                 tr("当前子代理 ($totalSubAgents)", "Subagents ($totalSubAgents)"),
                 tr("指挥中心 (${ui.threads.size})", "Command Center (${ui.threads.size})"),
@@ -189,9 +191,13 @@ fun CodexAgentsCenterSheet(
                                 }
                             }
                             if (isOnRoot) {
-                                Icon(Lucide.Check, null, tint = p.accent, modifier = Modifier.size(15.dp))
+                                Icon(Lucide.Check, null, tint = p.accent, modifier = Modifier.size(16.dp))
                             } else {
-                                CodexDesktopKbdBadge(text = tr("返回", "Back"), accent = true)
+                                Text(
+                                    text = tr("返回主线程", "Return"),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = p.accent,
+                                )
                             }
                         }
                     }
@@ -199,9 +205,8 @@ fun CodexAgentsCenterSheet(
 
                 item(key = "hdr_children") {
                     Spacer(Modifier.height(4.dp))
-                    CodexDesktopSectionHeader(
-                        title = tr("派生子代理", "SPAWNED SUBAGENTS"),
-                        count = totalSubAgents,
+                    CodexSectionTitle(
+                        title = tr("派生子代理 ($totalSubAgents)", "Spawned Subagents ($totalSubAgents)"),
                     )
                 }
 
@@ -310,17 +315,29 @@ fun CodexAgentsCenterSheet(
                             if (running) {
                                 Box(
                                     modifier = Modifier
-                                        .size(26.dp)
-                                        .clip(codexSquircle(7.dp))
+                                        .size(34.dp)
+                                        .clip(codexSquircle(9.dp))
                                         .background(p.danger.copy(alpha = 0.14f))
-                                        .border(0.5.dp, p.danger.copy(alpha = 0.35f), codexSquircle(7.dp))
+                                        .border(0.5.dp, p.danger.copy(alpha = 0.35f), codexSquircle(9.dp))
                                         .clickable { onInterruptSubAgent(sub.id) },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Icon(Lucide.Square, tr("中断", "Interrupt"), tint = p.danger, modifier = Modifier.size(10.dp))
+                                    Icon(Lucide.Square, tr("中断", "Interrupt"), tint = p.danger, modifier = Modifier.size(12.dp))
+                                }
+                            } else if (onUnsubscribeSubAgent != null && !isSelected) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(codexSquircle(9.dp))
+                                        .background(p.surfaceWell)
+                                        .border(0.5.dp, p.borderLight, codexSquircle(9.dp))
+                                        .clickable { onUnsubscribeSubAgent(sub.id) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Lucide.BellOff, tr("取消订阅", "Unsubscribe"), tint = p.inkSecondary, modifier = Modifier.size(13.dp))
                                 }
                             } else {
-                                Icon(Lucide.ArrowUpRight, null, tint = p.inkMuted, modifier = Modifier.size(13.dp))
+                                Icon(Lucide.ArrowUpRight, null, tint = p.inkMuted, modifier = Modifier.size(14.dp))
                             }
                         }
                     }
@@ -533,6 +550,7 @@ fun CodexAgentsCenterSheet(
                     }
                 }
             }
+        }
         }
     }
 }

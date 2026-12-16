@@ -155,6 +155,39 @@ class CodexClient(
     suspend fun respondLegacyReviewDecision(id: RequestId, decision: String) {
         rpc.respondToServer(id, buildJsonObject { put("decision", decision) })
     }
+
+    /**
+     * Exact upstream legacy `execCommandApproval` / `applyPatchApproval` wire mapping
+     * (`approved` / `approved_for_session` / `denied` / `abort`) so legacy server requests
+     * never fail deserialization against v2 enum strings.
+     */
+    suspend fun respondLegacyCommandApproval(
+        id: RequestId,
+        decision: CommandExecutionApprovalDecision,
+    ) {
+        val wire = when (decision) {
+            CommandExecutionApprovalDecision.Accept,
+            is CommandExecutionApprovalDecision.AcceptWithExecpolicyAmendment,
+            is CommandExecutionApprovalDecision.ApplyNetworkPolicyAmendment -> "approved"
+            CommandExecutionApprovalDecision.AcceptForSession -> "approved_for_session"
+            CommandExecutionApprovalDecision.Decline -> "denied"
+            CommandExecutionApprovalDecision.Cancel -> "abort"
+        }
+        respondLegacyReviewDecision(id, wire)
+    }
+
+    suspend fun respondLegacyFileChangeApproval(
+        id: RequestId,
+        decision: FileChangeApprovalDecision,
+    ) {
+        val wire = when (decision) {
+            FileChangeApprovalDecision.Accept -> "approved"
+            FileChangeApprovalDecision.AcceptForSession -> "approved_for_session"
+            FileChangeApprovalDecision.Decline -> "denied"
+            FileChangeApprovalDecision.Cancel -> "abort"
+        }
+        respondLegacyReviewDecision(id, wire)
+    }
 }
 
 class AccountClient(private val rpc: CodexRpcClient) {
@@ -313,6 +346,9 @@ class AccountClient(private val rpc: CodexRpcClient) {
 
     suspend fun bedrockSetup(params: JsonObject): JsonElement =
         rpc.requestRaw(CodexMethods.ACCOUNT_BEDROCK_SETUP, params)
+
+    suspend fun bedrockCheckGovCloudRequirements(params: JsonObject = JsonObject(emptyMap())): JsonElement =
+        rpc.requestRaw(CodexMethods.ACCOUNT_BEDROCK_CHECK_GOVCLOUD, params)
 
     suspend fun gcpSetup(params: JsonObject): JsonElement =
         rpc.requestRaw(CodexMethods.ACCOUNT_GCP_SETUP, params)
@@ -1245,6 +1281,70 @@ class EcosystemClient(private val rpc: CodexRpcClient) {
         )
         val arr = raw.jsonObject["apps"] as? JsonArray ?: return emptyList()
         return CodexWireCodec.json.decodeFromJsonElement(ListSerializer(ConnectorMetadata.serializer()), arr)
+    }
+
+    suspend fun mcpEventStreamStart(serverName: String, threadId: String? = null): JsonObject =
+        rpc.requestRaw(
+            method = CodexMethods.MCP_SERVER_EVENT_STREAM_START,
+            params = buildJsonObject {
+                put("server", serverName)
+                if (!threadId.isNullOrBlank()) put("threadId", threadId)
+            },
+        ).jsonObject
+
+    suspend fun mcpEventStreamStop(serverName: String, threadId: String? = null) {
+        rpc.requestRaw(
+            method = CodexMethods.MCP_SERVER_EVENT_STREAM_STOP,
+            params = buildJsonObject {
+                put("server", serverName)
+                if (!threadId.isNullOrBlank()) put("threadId", threadId)
+            },
+        )
+    }
+
+    suspend fun pluginSkillRead(pluginId: String, skillName: String): JsonObject =
+        rpc.requestRaw(
+            method = CodexMethods.PLUGIN_SKILL_READ,
+            params = buildJsonObject {
+                put("pluginId", pluginId)
+                put("skillName", skillName)
+            },
+        ).jsonObject
+
+    suspend fun pluginShareSave(pluginId: String, targets: List<String> = emptyList()): JsonObject =
+        rpc.requestRaw(
+            method = CodexMethods.PLUGIN_SHARE_SAVE,
+            params = buildJsonObject {
+                put("pluginId", pluginId)
+                if (targets.isNotEmpty()) {
+                    put("targets", buildJsonArray { targets.forEach { add(JsonPrimitive(it)) } })
+                }
+            },
+        ).jsonObject
+
+    suspend fun pluginShareUpdateTargets(shareId: String, targets: List<String>): JsonObject =
+        rpc.requestRaw(
+            method = CodexMethods.PLUGIN_SHARE_UPDATE_TARGETS,
+            params = buildJsonObject {
+                put("shareId", shareId)
+                put("targets", buildJsonArray { targets.forEach { add(JsonPrimitive(it)) } })
+            },
+        ).jsonObject
+
+    suspend fun pluginShareList(): JsonObject =
+        rpc.requestRaw(CodexMethods.PLUGIN_SHARE_LIST, JsonObject(emptyMap())).jsonObject
+
+    suspend fun pluginShareCheckout(shareId: String): JsonObject =
+        rpc.requestRaw(
+            method = CodexMethods.PLUGIN_SHARE_CHECKOUT,
+            params = buildJsonObject { put("shareId", shareId) },
+        ).jsonObject
+
+    suspend fun pluginShareDelete(shareId: String) {
+        rpc.requestRaw(
+            method = CodexMethods.PLUGIN_SHARE_DELETE,
+            params = buildJsonObject { put("shareId", shareId) },
+        )
     }
 
     suspend fun remoteControlStatus(): RemoteControlStatus {

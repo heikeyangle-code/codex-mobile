@@ -87,6 +87,7 @@ import com.composables.icons.lucide.Monitor
 import com.composables.icons.lucide.RefreshCw
 import com.composables.icons.lucide.Search
 import com.composables.icons.lucide.Send
+import com.composables.icons.lucide.SlidersHorizontal
 import com.composables.icons.lucide.Smartphone
 import com.composables.icons.lucide.Terminal
 import com.composables.icons.lucide.X
@@ -229,6 +230,7 @@ fun CodexBrowserAnnotatePane(
     var loupeTouchPos by remember { mutableStateOf<Offset?>(null) }
     var loupeBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
+    var showToolsBar by remember { mutableStateOf(false) }
     var showFindBar by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
     var showConsoleDrawer by remember { mutableStateOf(false) }
@@ -348,96 +350,158 @@ fun CodexBrowserAnnotatePane(
     }
 
     Column(modifier = modifier.fillMaxSize().background(p.bg)) {
-        // Compact Browser Toolbar (CodexInsetField fixes vertical clipping)
+        // Sleek Single-Row Mobile Browser Address Bar (zero cramped 8-icon toolbar, zero overlapping overlays)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(p.surfaceWell)
-                .padding(horizontal = 6.dp, vertical = 6.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            IconButton(onClick = { webViewRef?.goBack() }, modifier = Modifier.size(28.dp)) {
-                Icon(Lucide.ArrowLeft, null, tint = p.inkSecondary, modifier = Modifier.size(14.dp))
-            }
-            IconButton(onClick = { webViewRef?.goForward() }, modifier = Modifier.size(28.dp)) {
-                Icon(Lucide.ArrowRight, null, tint = p.inkSecondary, modifier = Modifier.size(14.dp))
-            }
-            IconButton(
-                onClick = {
-                    mainFrameError = null
-                    webViewRef?.reload()
-                },
-                modifier = Modifier.size(28.dp),
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(codexSquircle(11.dp))
+                    .background(p.surface)
+                    .border(0.5.dp, p.borderLight, codexSquircle(11.dp))
+                    .clickable {
+                        mainFrameError = null
+                        val dest = normalizeUrl(urlInput)
+                        onUrlChange(dest)
+                        webViewRef?.loadUrl(dest)
+                    },
+                contentAlignment = Alignment.Center,
             ) {
-                Icon(Lucide.RefreshCw, null, tint = p.inkSecondary, modifier = Modifier.size(13.dp))
+                Icon(Lucide.RefreshCw, tr("刷新", "Reload"), tint = p.inkSecondary, modifier = Modifier.size(15.dp))
             }
 
             CodexInsetField(
                 value = urlInput,
                 onValueChange = { urlInput = it },
                 placeholder = "http://127.0.0.1:3000",
-                minHeight = 34.dp,
+                minHeight = 38.dp,
                 clearable = true,
                 modifier = Modifier.weight(1f),
             )
 
             Box(
                 modifier = Modifier
-                    .clip(codexSquircle(CodexRadii.Button))
-                    .background(p.surfaceRaised)
+                    .height(38.dp)
+                    .clip(codexSquircle(11.dp))
+                    .background(if (annotateEnabled) p.accentSoft else p.surface)
+                    .border(0.6.dp, if (annotateEnabled) p.accent else p.borderLight, codexSquircle(11.dp))
                     .clickable {
-                        val dest = normalizeUrl(urlInput)
-                        mainFrameError = null
-                        onUrlChange(dest)
-                        webViewRef?.loadUrl(dest)
+                        haptics.swipeDetent(!annotateEnabled)
+                        onToggleAnnotate()
                     }
-                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                Text("Go", style = CodexTabularMonoStyle.copy(fontSize = 11.sp), color = p.ink)
-            }
-
-            IconButton(onClick = { showFindBar = !showFindBar }, modifier = Modifier.size(28.dp)) {
-                Icon(Lucide.Search, null, tint = if (showFindBar) p.accent else p.inkSecondary, modifier = Modifier.size(14.dp))
-            }
-
-            Box(
-                modifier = Modifier
-                    .clip(codexSquircle(CodexRadii.Button))
-                    .background(if (consoleLogs.isNotEmpty()) p.dangerSoft else Color.Transparent)
-                    .clickable { showConsoleDrawer = !showConsoleDrawer }
-                    .padding(horizontal = 5.dp, vertical = 4.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Lucide.Bug, null, tint = if (consoleLogs.isNotEmpty()) p.danger else p.inkSecondary, modifier = Modifier.size(14.dp))
-                    if (consoleLogs.isNotEmpty()) {
-                        Spacer(Modifier.width(2.dp))
-                        Text(consoleLogs.size.toString(), style = CodexTabularMonoStyle.copy(fontSize = 10.sp), color = p.danger)
-                    }
-                }
-            }
-
-            IconButton(onClick = onToggleDesktopMode, modifier = Modifier.size(28.dp)) {
                 Icon(
-                    imageVector = if (desktopMode) Lucide.Monitor else Lucide.Smartphone,
-                    contentDescription = null,
-                    tint = if (desktopMode) p.accent else p.inkSecondary,
-                    modifier = Modifier.size(14.dp),
+                    Lucide.Crosshair,
+                    tr("批注", "Annotate"),
+                    tint = if (annotateEnabled) p.accent else p.inkSecondary,
+                    modifier = Modifier.size(16.dp),
                 )
             }
 
             Box(
                 modifier = Modifier
-                    .clip(codexSquircle(CodexRadii.Button))
-                    .background(if (annotateEnabled) p.accentSoft else p.surfaceRaised)
-                    .border(0.5.dp, if (annotateEnabled) p.accent else p.border, codexSquircle(CodexRadii.Button))
-                    .clickable {
-                        haptics.swipeDetent(!annotateEnabled)
-                        onToggleAnnotate()
-                    }
-                    .padding(horizontal = 7.dp, vertical = 6.dp),
+                    .height(38.dp)
+                    .clip(codexSquircle(11.dp))
+                    .background(
+                        when {
+                            consoleLogs.isNotEmpty() -> p.dangerSoft
+                            showToolsBar -> p.accentSoft
+                            else -> p.surface
+                        },
+                    )
+                    .border(
+                        0.6.dp,
+                        when {
+                            consoleLogs.isNotEmpty() -> p.danger.copy(alpha = 0.4f)
+                            showToolsBar -> p.accent
+                            else -> p.borderLight
+                        },
+                        codexSquircle(11.dp),
+                    )
+                    .clickable { showToolsBar = !showToolsBar }
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                Icon(Lucide.Crosshair, tr("批注", "Annotate"), tint = if (annotateEnabled) p.accent else p.inkSecondary, modifier = Modifier.size(14.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        Lucide.SlidersHorizontal,
+                        tr("工具", "Tools"),
+                        tint = when {
+                            consoleLogs.isNotEmpty() -> p.danger
+                            showToolsBar -> p.accent
+                            else -> p.inkSecondary
+                        },
+                        modifier = Modifier.size(15.dp),
+                    )
+                    if (consoleLogs.isNotEmpty()) {
+                        Text(
+                            text = consoleLogs.size.toString(),
+                            style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
+                            color = p.danger,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Expandable Browser Tools Strip (Back/Forward/Go/Find/Console/Viewport — never crowds the URL bar)
+        AnimatedVisibility(visible = showToolsBar) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(p.surface)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                IconButton(onClick = { webViewRef?.goBack() }, modifier = Modifier.size(36.dp)) {
+                    Icon(Lucide.ArrowLeft, tr("后退", "Back"), tint = p.inkSecondary, modifier = Modifier.size(16.dp))
+                }
+                IconButton(onClick = { webViewRef?.goForward() }, modifier = Modifier.size(36.dp)) {
+                    Icon(Lucide.ArrowRight, tr("前进", "Forward"), tint = p.inkSecondary, modifier = Modifier.size(16.dp))
+                }
+                Box(
+                    modifier = Modifier
+                        .height(34.dp)
+                        .clip(codexSquircle(9.dp))
+                        .background(p.ctaBg)
+                        .clickable {
+                            val dest = normalizeUrl(urlInput)
+                            mainFrameError = null
+                            onUrlChange(dest)
+                            webViewRef?.loadUrl(dest)
+                        }
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(tr("访问", "Go"), style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = p.ctaInk)
+                }
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = { showFindBar = !showFindBar }, modifier = Modifier.size(36.dp)) {
+                    Icon(Lucide.Search, tr("查找", "Find"), tint = if (showFindBar) p.accent else p.inkSecondary, modifier = Modifier.size(16.dp))
+                }
+                IconButton(onClick = { showConsoleDrawer = !showConsoleDrawer }, modifier = Modifier.size(36.dp)) {
+                    Icon(Lucide.Bug, tr("控制台", "Console"), tint = if (consoleLogs.isNotEmpty() || showConsoleDrawer) p.danger else p.inkSecondary, modifier = Modifier.size(16.dp))
+                }
+                IconButton(onClick = onToggleDesktopMode, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        imageVector = if (desktopMode) Lucide.Monitor else Lucide.Smartphone,
+                        contentDescription = tr("桌面视图", "Desktop viewport"),
+                        tint = if (desktopMode) p.accent else p.inkSecondary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
         }
 

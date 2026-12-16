@@ -172,27 +172,28 @@ fun CodexDeck0Sidebar(
                     color = p.ink,
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
-                        .clip(codexSquircle(CodexRadii.Button))
+                        .size(40.dp)
+                        .clip(codexSquircle(12.dp))
                         .background(p.surfaceWell)
-                        .border(0.5.dp, p.border, codexSquircle(CodexRadii.Button))
+                        .border(0.5.dp, p.border, codexSquircle(12.dp))
                         .clickable(onClick = onOpenCommandPalette),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Lucide.Search, null, tint = p.inkSecondary, modifier = Modifier.size(15.dp))
+                    Icon(Lucide.Search, tr("搜索", "Search"), tint = p.inkSecondary, modifier = Modifier.size(16.dp))
                 }
                 Row(
                     modifier = Modifier
-                        .clip(codexSquircle(CodexRadii.Button))
+                        .height(40.dp)
+                        .clip(codexSquircle(12.dp))
                         .background(p.ctaBg)
                         .clickable { onNewThread(null, null) }
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                        .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Lucide.MessageSquarePlus, null, tint = p.ctaInk, modifier = Modifier.size(14.dp))
+                    Icon(Lucide.MessageSquarePlus, null, tint = p.ctaInk, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(5.dp))
                     Text(
                         text = tr("新对话", "New"),
@@ -477,12 +478,14 @@ fun CodexDeck0Sidebar(
                                         isRunning = isThreadRunning(t, session),
                                         isPinned = t.id in sidebarUi.pinnedThreadIds,
                                         sections = sidebarUi.sections,
+                                        projects = sidebarUi.projects,
                                         subAgents = chatUi.subAgentsByRoot[t.id].orEmpty(),
                                         activeThreadId = session.activeThreadId,
                                         onSelectSubAgent = onSelectThread,
                                         onClick = { onSelectThread(t.id) },
                                         onTogglePin = { CodexSidebarController.shared.togglePinThread(t.id) },
                                         onMoveToSection = { secId -> CodexSidebarController.shared.moveThreadToSection(t.id, secId) },
+                                        onAssignToProject = { pid -> CodexSidebarController.shared.assignThreadToProject(t.id, pid) },
                                         onRename = {
                                             renameTarget = t
                                             renameDraft = t.displayTitle
@@ -592,12 +595,14 @@ fun CodexDeck0Sidebar(
                                     isRunning = isThreadRunning(t, session),
                                     isPinned = t.id in sidebarUi.pinnedThreadIds,
                                     sections = sidebarUi.sections,
+                                    projects = sidebarUi.projects,
                                     subAgents = chatUi.subAgentsByRoot[t.id].orEmpty(),
                                     activeThreadId = session.activeThreadId,
                                     onSelectSubAgent = onSelectThread,
                                     onClick = { onSelectThread(t.id) },
                                     onTogglePin = { CodexSidebarController.shared.togglePinThread(t.id) },
                                     onMoveToSection = { secId -> CodexSidebarController.shared.moveThreadToSection(t.id, secId) },
+                                    onAssignToProject = { pid -> CodexSidebarController.shared.assignThreadToProject(t.id, pid) },
                                     onRename = {
                                         renameTarget = t
                                         renameDraft = t.displayTitle
@@ -626,12 +631,14 @@ fun CodexDeck0Sidebar(
                             isRunning = isThreadRunning(t, session),
                             isPinned = true,
                             sections = sidebarUi.sections,
+                            projects = sidebarUi.projects,
                             subAgents = chatUi.subAgentsByRoot[t.id].orEmpty(),
                             activeThreadId = session.activeThreadId,
                             onSelectSubAgent = onSelectThread,
                             onClick = { onSelectThread(t.id) },
                             onTogglePin = { CodexSidebarController.shared.togglePinThread(t.id) },
                             onMoveToSection = { secId -> CodexSidebarController.shared.moveThreadToSection(t.id, secId) },
+                            onAssignToProject = { pid -> CodexSidebarController.shared.assignThreadToProject(t.id, pid) },
                             onRename = {
                                 renameTarget = t
                                 renameDraft = t.displayTitle
@@ -676,12 +683,14 @@ fun CodexDeck0Sidebar(
                             isRunning = isThreadRunning(t, session),
                             isPinned = false,
                             sections = sidebarUi.sections,
+                            projects = sidebarUi.projects,
                             subAgents = chatUi.subAgentsByRoot[t.id].orEmpty(),
                             activeThreadId = session.activeThreadId,
                             onSelectSubAgent = onSelectThread,
                             onClick = { onSelectThread(t.id) },
                             onTogglePin = { CodexSidebarController.shared.togglePinThread(t.id) },
                             onMoveToSection = { secId -> CodexSidebarController.shared.moveThreadToSection(t.id, secId) },
+                            onAssignToProject = { pid -> CodexSidebarController.shared.assignThreadToProject(t.id, pid) },
                             onRename = {
                                 renameTarget = t
                                 renameDraft = t.displayTitle
@@ -892,12 +901,14 @@ private fun SidebarThreadRow(
     isRunning: Boolean,
     isPinned: Boolean,
     sections: List<ThreadSectionRecord>,
+    projects: List<ProjectRecord> = emptyList(),
     subAgents: List<ThreadRecord> = emptyList(),
     activeThreadId: String? = null,
     onSelectSubAgent: ((String) -> Unit)? = null,
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
     onMoveToSection: (String?) -> Unit,
+    onAssignToProject: (String) -> Unit = {},
     onRename: () -> Unit,
     onFork: () -> Unit,
     onArchive: () -> Unit,
@@ -1037,6 +1048,15 @@ private fun SidebarThreadRow(
                             label = tr("移至分组「${sec.name}」", "Move to ${sec.name}"),
                             accent = true,
                             onClick = { onMoveToSection(sec.id) },
+                        ),
+                    )
+                }
+                projects.filter { it.id != thread.projectId }.take(5).forEach { proj ->
+                    add(
+                        CodexDesktopActionItem(
+                            icon = Lucide.FolderGit2,
+                            label = tr("归属项目「${proj.name.ifBlank { proj.id.take(8) }}」", "Assign to ${proj.name.ifBlank { proj.id.take(8) }}"),
+                            onClick = { onAssignToProject(proj.id) },
                         ),
                     )
                 }

@@ -48,20 +48,23 @@ import app.codex.ui.effects.rememberCodexHaptics
 import app.codex.ui.theme.CodexRadii
 import app.codex.ui.theme.CodexTabularMonoStyle
 import app.codex.ui.theme.LocalCodexPalette
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import app.codex.ui.theme.CodexExpressiveSegmentBar
+import app.codex.ui.theme.CodexTouchIconButton
 import com.composables.icons.lucide.Activity
 import com.composables.icons.lucide.ArrowLeft
 import com.composables.icons.lucide.FileCode2
-import com.composables.icons.lucide.FolderGit2
-import com.composables.icons.lucide.GitBranch
-import com.composables.icons.lucide.ShieldAlert
-import com.composables.icons.lucide.Sparkles
 import com.composables.icons.lucide.GitCompare
 import com.composables.icons.lucide.Globe
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Plus
+import com.composables.icons.lucide.ShieldAlert
+import com.composables.icons.lucide.Sparkles
 import com.composables.icons.lucide.Terminal
-import kotlinx.coroutines.launch
 import com.composables.icons.lucide.X
+import kotlinx.coroutines.launch
 
 /**
  * Deck 2: Immersive Multi-Tool Engineering Workbench (Fullscreen on phone, Split Right Pane on sw >= 600dp).
@@ -137,20 +140,22 @@ fun CodexDeck2Workbench(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // --- Single Crisp Codex Desktop Workbench Top Bar (replaces stacked floating pill + repo bar) ---
+        // --- Single Sleek Expressive Workbench Top Bar (<=15% viewport chrome, >=44dp touch anchors) ---
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(50.dp)
+                .height(54.dp)
                 .background(p.bg)
-                .padding(horizontal = 8.dp),
+                .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (showBackToChat) {
-                IconButton(onClick = onBackToChat, modifier = Modifier.size(34.dp)) {
-                    Icon(Lucide.ArrowLeft, tr("返回对话", "Back to chat"), tint = p.ink, modifier = Modifier.size(18.dp))
-                }
+                CodexTouchIconButton(
+                    icon = Lucide.ArrowLeft,
+                    contentDescription = tr("返回对话", "Back to chat"),
+                    onClick = onBackToChat,
+                )
             }
             val tabs = listOf(
                 Triple(CodexWorkspaceController.WorkspaceTab.Diff, Lucide.GitCompare, tr("审查", "Diff")),
@@ -161,10 +166,11 @@ fun CodexDeck2Workbench(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(codexSquircle(11.dp))
+                    .height(40.dp)
+                    .clip(codexSquircle(14.dp))
                     .background(p.surfaceWell)
-                    .border(0.5.dp, p.borderLight, codexSquircle(11.dp))
-                    .padding(2.dp),
+                    .border(0.5.dp, p.borderLight, codexSquircle(14.dp))
+                    .padding(3.dp),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -173,15 +179,15 @@ fun CodexDeck2Workbench(
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(codexSquircle(9.dp))
+                            .fillMaxSize()
+                            .clip(codexSquircle(11.dp))
                             .background(if (selected) p.surfaceRaised else Color.Transparent)
                             .border(
                                 width = if (selected) 0.5.dp else 0.dp,
                                 color = if (selected) p.border else Color.Transparent,
-                                shape = codexSquircle(9.dp),
+                                shape = codexSquircle(11.dp),
                             )
-                            .clickable { controller.selectTab(ctx, tab) }
-                            .padding(vertical = 6.dp, horizontal = 3.dp),
+                            .clickable { controller.selectTab(ctx, tab) },
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -189,7 +195,7 @@ fun CodexDeck2Workbench(
                             icon,
                             null,
                             tint = if (selected) p.accent else p.inkSecondary,
-                            modifier = Modifier.size(13.dp),
+                            modifier = Modifier.size(13.5.dp),
                         )
                         Spacer(Modifier.width(3.dp))
                         Text(
@@ -201,21 +207,15 @@ fun CodexDeck2Workbench(
                     }
                 }
             }
-            // Compact AI Review trigger right in the top bar (saves a full 36dp vertical strip)
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(codexSquircle(9.dp))
-                    .background(p.surfaceWell)
-                    .border(0.5.dp, p.borderLight, codexSquircle(9.dp))
-                    .clickable {
-                        onSendPromptToChat("/review")
-                        if (showBackToChat) onBackToChat()
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Lucide.Sparkles, tr("AI 审查", "AI Review"), tint = p.accent, modifier = Modifier.size(15.dp))
-            }
+            CodexTouchIconButton(
+                icon = Lucide.Sparkles,
+                contentDescription = tr("AI 审查", "AI Review"),
+                tint = p.accent,
+                onClick = {
+                    onSendPromptToChat("/review")
+                    if (showBackToChat) onBackToChat()
+                },
+            )
         }
 
         // Cross-Deck Urgent Approval Banner (never miss a blocking Deck 1 approval while in Deck 2)
@@ -395,7 +395,9 @@ fun CodexDeck2Workbench(
                     },
                 )
 
-                CodexWorkspaceController.WorkspaceTab.Terminal -> MultiTabTerminalPane()
+                CodexWorkspaceController.WorkspaceTab.Terminal -> MultiTabTerminalPane(
+                    activeCwd = chatSession.activeCwd ?: state.currentGuestDir,
+                )
 
                 CodexWorkspaceController.WorkspaceTab.Browser -> CodexBrowserAnnotatePane(
                     url = state.browserUrl,
@@ -419,74 +421,83 @@ fun CodexDeck2Workbench(
 }
 
 @Composable
-private fun MultiTabTerminalPane() {
+private fun MultiTabTerminalPane(activeCwd: String) {
     val p = LocalCodexPalette.current
     val ctx = LocalContext.current
     val tabs = CodexTerminalManager.tabs
     val active = CodexTerminalManager.activeTab
+    var termMode by remember { mutableIntStateOf(0) } // 0=Native PTY, 1=Server Processes
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(p.surfaceWell)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            tabs.forEach { tab ->
-                val selected = active?.id == tab.id
-                Row(
-                    modifier = Modifier
-                        .clip(codexSquircle(CodexRadii.Button))
-                        .background(if (selected) p.surfaceRaised else p.surface)
-                        .border(0.75.dp, if (selected) p.accent else p.border, codexSquircle(CodexRadii.Button))
-                        .clickable { CodexTerminalManager.selectTab(tab.id) }
-                        .padding(horizontal = 9.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = tab.title.ifBlank { "bash #${tab.id}" },
-                        style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
-                        color = if (selected) p.ink else p.inkSecondary,
-                        maxLines = 1,
-                    )
-                    if (tabs.size > 1) {
-                        Spacer(Modifier.width(5.dp))
-                        Icon(
-                            Lucide.X,
-                            null,
-                            tint = p.inkMuted,
-                            modifier = Modifier.size(12.dp).clickable { CodexTerminalManager.closeTab(tab.id) },
+        Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+            CodexExpressiveSegmentBar(
+                labels = listOf(
+                    tr("原生 PTY 终端", "Native PTY"),
+                    tr("托管进程 (RPC)", "Managed Processes"),
+                ),
+                selectedIndex = termMode,
+                onSelect = { termMode = it },
+            )
+        }
+        if (termMode == 1) {
+            CodexServerProcessPane(
+                activeCwd = activeCwd,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(p.surfaceWell)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                tabs.forEach { tab ->
+                    val selected = active?.id == tab.id
+                    Row(
+                        modifier = Modifier
+                            .clip(codexSquircle(CodexRadii.Button))
+                            .background(if (selected) p.surfaceRaised else p.surface)
+                            .border(0.75.dp, if (selected) p.accent else p.border, codexSquircle(CodexRadii.Button))
+                            .clickable { CodexTerminalManager.selectTab(tab.id) }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = tab.title.ifBlank { "bash #${tab.id}" },
+                            style = CodexTabularMonoStyle.copy(fontSize = 11.5.sp),
+                            color = if (selected) p.ink else p.inkSecondary,
+                            maxLines = 1,
                         )
+                        if (tabs.size > 1) {
+                            Spacer(Modifier.width(6.dp))
+                            Icon(
+                                Lucide.X,
+                                null,
+                                tint = p.inkMuted,
+                                modifier = Modifier.size(13.dp).clickable { CodexTerminalManager.closeTab(tab.id) },
+                            )
+                        }
                     }
                 }
+                Box(
+                    modifier = Modifier
+                        .clip(codexSquircle(CodexRadii.Button))
+                        .background(p.accentSoft)
+                        .clickable { CodexTerminalManager.createTab(ctx) }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Icon(Lucide.Plus, null, tint = p.accent, modifier = Modifier.size(14.dp))
+                }
             }
-            Box(
-                modifier = Modifier
-                    .clip(codexSquircle(CodexRadii.Button))
-                    .background(p.accentSoft)
-                    .clickable { CodexTerminalManager.createTab(ctx) }
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
-            ) {
-                Icon(Lucide.Plus, null, tint = p.accent, modifier = Modifier.size(14.dp))
-            }
-            Box(
-                modifier = Modifier
-                    .clip(codexSquircle(CodexRadii.Button))
-                    .background(p.surface)
-                    .clickable { CodexTerminalManager.sendText("codex --version\n") }
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
-            ) {
-                Text("codex -V", style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp), color = p.inkSecondary)
-            }
-        }
 
-        TerminalPane(
-            tab = active,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-        )
+            TerminalPane(
+                tab = active,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+        }
     }
 }
 

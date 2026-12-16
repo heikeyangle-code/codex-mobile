@@ -114,6 +114,7 @@ fun CodexModelsScreen(
     var formRequest by remember { mutableStateOf<ProviderFormRequest?>(null) }
     var showJsonSheet by remember { mutableStateOf(false) }
     var showApiKeyDialog by remember { mutableStateOf(false) }
+    var showCloudAuthSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(session.accountRefreshEpoch) {
         controller.refresh(context)
@@ -376,6 +377,20 @@ fun CodexModelsScreen(
                         onApiKeyClick = { showApiKeyDialog = true },
                         onLogout = { controller.logout(context) },
                     )
+                }
+
+                item(key = "ch_a_cloud_auth_card") {
+                    ModelsCard {
+                        ActionRow(
+                            title = tr("企业云认证、Gateway OAuth 与身份核验", "Cloud Auth, Gateway OAuth & Verification"),
+                            detail = tr(
+                                "管理 Gateway OAuth、AWS Bedrock、GCP Vertex、供应商配置与生物/身份核验",
+                                "Manage Gateway OAuth, AWS Bedrock, GCP Vertex, provider config & verification",
+                            ),
+                            icon = Lucide.ShieldCheck,
+                            onClick = { showCloudAuthSheet = true },
+                        )
+                    }
                 }
 
                 if (ui.account != null || ui.accountSessions.isNotEmpty()) {
@@ -891,6 +906,13 @@ fun CodexModelsScreen(
                 secret = true,
             )
         }
+    }
+
+    if (showCloudAuthSheet) {
+        CodexCloudAuthVerificationSheet(
+            controller = controller,
+            onDismiss = { showCloudAuthSheet = false },
+        )
     }
 }
 

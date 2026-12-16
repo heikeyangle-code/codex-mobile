@@ -350,10 +350,10 @@ data class ClientInfo(
 @Serializable
 data class InitializeCapabilities(
     val requiredHumanApproval: Boolean = true,
-    val explicitGatewayOauth: Boolean = false,
+    val explicitGatewayOauth: Boolean = true,
     val experimentalApi: Boolean = true,
     val requestAttestation: Boolean = false,
-    val mcpServerOpenaiFormElicitation: Boolean = false,
+    val mcpServerOpenaiFormElicitation: Boolean = true,
     val optOutNotificationMethods: List<String>? = null,
     val extensions: Map<String, JsonElement>? = null,
 )
@@ -626,6 +626,13 @@ data class PendingServerRequest(
     val params: JsonElement?,
 )
 
+data class McpServerEventRecord(
+    val serverName: String,
+    val eventType: String,
+    val summary: String,
+    val timestampMs: Long,
+)
+
 data class CodexSessionState(
     val serverUserAgent: String? = null,
     val codexHome: String? = null,
@@ -657,6 +664,7 @@ data class CodexSessionState(
     val requiresOpenaiAuth: Boolean = false,
     val account: Account? = null,
     val accountRefreshEpoch: Long = 0L,
+    val gatewayOAuthEpoch: Long = 0L,
     val rateLimits: RateLimitSnapshot? = null,
     val autoReviews: Map<String, AutoApprovalReviewInfo> = emptyMap(),
     val activeHooks: Map<String, HookRunSummary> = emptyMap(),
@@ -672,6 +680,18 @@ data class CodexSessionState(
     val fsRefreshEpoch: Long = 0L,
     val threadAttachmentsEpoch: Long = 0L,
     val threadReloadEpoch: Long = 0L,
+    val sampleStreamText: String? = null,
+    val environmentConnected: Boolean? = null,
+    val environmentStatusDetail: String? = null,
+    val moderationNotice: String? = null,
+    val rawResponseCompletedCount: Long = 0L,
+    val lastRawResponseSummary: String? = null,
+    val mcpEventLog: List<McpServerEventRecord> = emptyList(),
+    val fuzzySearchSessionId: String? = null,
+    val fuzzySearchMatches: List<FuzzyFileSearchResult> = emptyList(),
+    val fuzzySearchCompleted: Boolean = false,
+    val processOutputById: Map<String, String> = emptyMap(),
+    val processExitCodeById: Map<String, Int> = emptyMap(),
     val externalImportProgressMessage: String? = null,
     val transientRetryMessage: String? = null,
     val lastWarningMessage: String? = null,
@@ -780,6 +800,7 @@ object CodexStateReducer {
         CodexMethods.NOTIFY_THREAD_READ_STATE_CHANGED,
         CodexMethods.NOTIFY_PROJECT_CHANGED,
         CodexMethods.ACCOUNT_UPDATED,
+        CodexMethods.ACCOUNT_GATEWAY_OAUTH_CHANGED,
         CodexMethods.ACCOUNT_LOGIN_COMPLETED,
         CodexMethods.ACCOUNT_RATE_LIMITS_UPDATED,
         CodexMethods.NOTIFY_SKILLS_CHANGED,
@@ -787,8 +808,14 @@ object CodexStateReducer {
         CodexMethods.NOTIFY_REMOTE_CONTROL_STATUS_CHANGED,
         CodexMethods.NOTIFY_MCP_STARTUP_STATUS_UPDATED,
         CodexMethods.NOTIFY_MCP_OAUTH_LOGIN_COMPLETED,
+        CodexMethods.NOTIFY_MCP_EVENT_STREAM,
         CodexMethods.NOTIFY_SERVER_REQUEST_RESOLVED,
         CodexMethods.NOTIFY_FS_CHANGED,
+        CodexMethods.NOTIFY_FUZZY_SEARCH_SESSION_UPDATED,
+        CodexMethods.NOTIFY_FUZZY_SEARCH_SESSION_COMPLETED,
+        CodexMethods.NOTIFY_COMMAND_EXEC_OUTPUT_DELTA,
+        CodexMethods.NOTIFY_PROCESS_OUTPUT_DELTA,
+        CodexMethods.NOTIFY_PROCESS_EXITED,
         CodexMethods.NOTIFY_EXTERNAL_AGENT_IMPORT_PROGRESS,
         CodexMethods.NOTIFY_EXTERNAL_AGENT_IMPORT_COMPLETED,
         CodexMethods.NOTIFY_MODEL_VERIFICATION,
@@ -1528,6 +1555,134 @@ object CodexStateReducer {
                         transientRetryMessage = null,
                     )
                 }
+            }
+
+            CodexMethods.ACCOUNT_GATEWAY_OAUTH_CHANGED -> {
+                state.copy(
+                    gatewayOAuthEpoch = state.gatewayOAuthEpoch + 1L,
+                    accountRefreshEpoch = state.accountRefreshEpoch + 1L,
+                )
+            }
+
+            CodexMethods.NOTIFY_THREAD_SAMPLE_TEXT_DELTA -> {
+                val delta = obj["delta"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["text"]?.jsonPrimitive?.contentOrNull
+                    ?: return state
+                if (delta.isEmpty()) return state
+                val next = ((state.sampleStreamText.orEmpty()) + delta).takeLast(8_000)
+                state.copy(sampleStreamText = next)
+            }
+
+            CodexMethods.NOTIFY_THREAD_ENV_CONNECTED -> {
+                val detail = obj["environmentId"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["name"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["status"]?.jsonPrimitive?.contentOrNull
+                state.copy(
+                    environmentConnected = true,
+                    environmentStatusDetail = detail,
+                )
+            }
+
+            CodexMethods.NOTIFY_THREAD_ENV_DISCONNECTED -> {
+                val detail = obj["reason"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["environmentId"]?.jsonPrimitive?.contentOrNull
+                state.copy(
+                    environmentConnected = false,
+                    environmentStatusDetail = detail,
+                )
+            }
+
+            CodexMethods.NOTIFY_TURN_MODERATION_METADATA -> {
+                val notice = obj["message"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["reason"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["category"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["status"]?.jsonPrimitive?.contentOrNull
+                if (!notice.isNullOrBlank()) state.copy(moderationNotice = notice) else state
+            }
+
+            CodexMethods.NOTIFY_RAW_RESPONSE_ITEM_COMPLETED,
+            CodexMethods.NOTIFY_RAW_RESPONSE_COMPLETED -> {
+                val summary = obj["type"]?.jsonPrimitive?.contentOrNull
+                    ?: (obj["item"] as? JsonObject)?.get("type")?.jsonPrimitive?.contentOrNull
+                    ?: notification.method
+                state.copy(
+                    rawResponseCompletedCount = state.rawResponseCompletedCount + 1L,
+                    lastRawResponseSummary = summary,
+                )
+            }
+
+            CodexMethods.NOTIFY_MCP_EVENT_STREAM -> {
+                val srv = obj["serverName"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["server"]?.jsonPrimitive?.contentOrNull
+                    ?: "mcp"
+                val evtType = obj["eventType"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["method"]?.jsonPrimitive?.contentOrNull
+                    ?: "notification"
+                val summary = obj["message"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["data"]?.toString()?.take(240)
+                    ?: obj.toString().take(240)
+                val record = McpServerEventRecord(
+                    serverName = srv,
+                    eventType = evtType,
+                    summary = summary,
+                    timestampMs = notification.emittedAtMs ?: System.currentTimeMillis(),
+                )
+                state.copy(mcpEventLog = (state.mcpEventLog + record).takeLast(80))
+            }
+
+            CodexMethods.NOTIFY_FUZZY_SEARCH_SESSION_UPDATED -> {
+                val sid = obj["sessionId"]?.jsonPrimitive?.contentOrNull
+                val arr = obj["files"] as? JsonArray ?: obj["matches"] as? JsonArray
+                val parsed = arr?.mapNotNull { el ->
+                    runCatching {
+                        CodexWireCodec.json.decodeFromJsonElement(FuzzyFileSearchResult.serializer(), el)
+                    }.getOrNull()
+                }.orEmpty()
+                state.copy(
+                    fuzzySearchSessionId = sid ?: state.fuzzySearchSessionId,
+                    fuzzySearchMatches = parsed,
+                    fuzzySearchCompleted = false,
+                )
+            }
+
+            CodexMethods.NOTIFY_FUZZY_SEARCH_SESSION_COMPLETED -> {
+                val sid = obj["sessionId"]?.jsonPrimitive?.contentOrNull
+                val arr = obj["files"] as? JsonArray ?: obj["matches"] as? JsonArray
+                val parsed = arr?.mapNotNull { el ->
+                    runCatching {
+                        CodexWireCodec.json.decodeFromJsonElement(FuzzyFileSearchResult.serializer(), el)
+                    }.getOrNull()
+                }
+                state.copy(
+                    fuzzySearchSessionId = sid ?: state.fuzzySearchSessionId,
+                    fuzzySearchMatches = parsed ?: state.fuzzySearchMatches,
+                    fuzzySearchCompleted = true,
+                )
+            }
+
+            CodexMethods.NOTIFY_COMMAND_EXEC_OUTPUT_DELTA,
+            CodexMethods.NOTIFY_PROCESS_OUTPUT_DELTA -> {
+                val procId = obj["processId"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["id"]?.jsonPrimitive?.contentOrNull
+                    ?: "exec"
+                val rawChunk = obj["delta"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["chunk"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["data"]?.jsonPrimitive?.contentOrNull
+                    ?: return state
+                if (rawChunk.isEmpty()) return state
+                val prev = state.processOutputById[procId].orEmpty()
+                val next = (prev + rawChunk).takeLast(16_384)
+                state.copy(processOutputById = state.processOutputById + (procId to next))
+            }
+
+            CodexMethods.NOTIFY_PROCESS_EXITED -> {
+                val procId = obj["processId"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["id"]?.jsonPrimitive?.contentOrNull
+                    ?: return state
+                val code = obj["exitCode"]?.jsonPrimitive?.intOrNull
+                    ?: obj["code"]?.jsonPrimitive?.intOrNull
+                    ?: 0
+                state.copy(processExitCodeById = state.processExitCodeById + (procId to code))
             }
 
             else -> state

@@ -84,6 +84,7 @@ import com.composables.icons.lucide.FileCode2
 import com.composables.icons.lucide.FilePlus
 import com.composables.icons.lucide.Folder
 import com.composables.icons.lucide.FolderPlus
+import com.composables.icons.lucide.Info
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Pencil
 import com.composables.icons.lucide.Pin
@@ -199,8 +200,14 @@ internal fun FilesAndPreviewPane(
                         Icon(Lucide.ExternalLink, tr("分享文件", "Share file"), tint = p.inkSecondary, modifier = Modifier.size(15.dp))
                     }
                 }
-                IconButton(onClick = { onAttachToChat(file.name, file.guestPath) }, modifier = Modifier.size(30.dp)) {
-                    Icon(Lucide.AtSign, null, tint = p.accent, modifier = Modifier.size(15.dp))
+                IconButton(
+                    onClick = { CodexWorkspaceController.shared.inspectFileMetadata(file.guestPath) {} },
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Icon(Lucide.Info, tr("文件元数据", "File Metadata"), tint = p.inkSecondary, modifier = Modifier.size(15.dp))
+                }
+                IconButton(onClick = { onAttachToChat(file.name, file.guestPath) }, modifier = Modifier.size(34.dp)) {
+                    Icon(Lucide.AtSign, tr("引用到对话", "Mention in chat"), tint = p.accent, modifier = Modifier.size(15.dp))
                 }
                 if (state.zipEntries.isEmpty() && !state.selectedFileIsImage) {
                     if (editing) {
@@ -527,12 +534,29 @@ internal fun FilesAndPreviewPane(
             },
             cancelLabel = tr("取消", "Cancel"),
         ) {
-            CodexInsetField(
-                value = createName,
-                onValueChange = { createName = it },
-                placeholder = if (mode == "folder") "components" else "notes.md",
-                clearable = true,
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                CodexInsetField(
+                    value = createName,
+                    onValueChange = { createName = it },
+                    placeholder = if (mode == "folder") "components" else "notes.md",
+                    clearable = true,
+                )
+                if (mode == "folder") {
+                    Text(
+                        text = tr("或点按生成防冲突唯一目录 (fs/createUniqueDirectory)", "Or create collision-free unique directory"),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = p.accent,
+                        modifier = Modifier
+                            .clip(codexSquircle(8.dp))
+                            .clickable {
+                                val base = createName.trim().ifBlank { "workspace" }
+                                CodexWorkspaceController.shared.createUniqueWorkspaceFolder(prefix = base)
+                                createDialogMode = null
+                            }
+                            .padding(vertical = 4.dp),
+                    )
+                }
+            }
         }
     }
 

@@ -781,6 +781,16 @@ class RemoteAndSystemClient(private val rpc: CodexRpcClient) {
         }
     }
 
+    suspend fun recordExternalAgentImportHistory(importId: String, providerId: String? = null) {
+        rpc.requestRaw(
+            method = CodexMethods.EXTERNAL_AGENT_CONFIG_RECORD_HISTORY,
+            params = buildJsonObject {
+                put("importId", importId)
+                if (!providerId.isNullOrBlank()) put("providerId", providerId)
+            },
+        )
+    }
+
     /**
      * Exact upstream `AccountVoiceSettingsReadResponse`: `{ selected, voices: [{ voice, name, description, accent, previewUrl }] }`.
      */

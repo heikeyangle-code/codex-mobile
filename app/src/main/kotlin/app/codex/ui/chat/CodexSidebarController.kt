@@ -220,9 +220,43 @@ class CodexSidebarController {
         unreadIds.forEach { markThreadRead(it) }
     }
 
+    fun assignThreadToProject(threadId: String, projectId: String) {
+        val client = CodexAppServerHost.shared.client ?: return
+        scope.launch {
+            runCatching { client.threads.updateMetadata(threadId, projectId = projectId) }
+                .onSuccess {
+                    refreshProjectsAndSections()
+                    CodexChatController.shared.refreshThreads()
+                }
+        }
+    }
+
+    fun cancelActiveSearch() {
+        val prevReqId = activeSearchRequestId
+        activeSearchJob?.cancel()
+        activeSearchJob = null
+        activeSearchRequestId = null
+        val client = CodexAppServerHost.shared.client
+        if (prevReqId != null && client != null) {
+            scope.launch {
+                runCatching { client.workflow.cancelStreamSearch(prevReqId) }
+                runCatching {
+                    client.rpc.requestRaw(
+                        method = CodexMethods.THREAD_SEARCH_CANCEL,
+                        params = kotlinx.serialization.json.buildJsonObject {
+                            put("requestId", kotlinx.serialization.json.JsonPrimitive(prevReqId.toString()))
+                        },
+                    )
+                }
+            }
+        }
+        _state.update { it.copy(searching = false) }
+    }
+
     /**
      * Live streaming thread search using `thread/search/stream`, collecting incremental
-     * `thread/search/partial` results and cancelling superseded queries via `thread/search/stream/cancel`.
+     * `thread/search/partial` results and cancelling superseded queries via `thread/search/stream/cancel`
+     * and `thread/search/cancel`.
      */
     fun searchGlobal(query: String) {
         val clean = query.trim()
@@ -232,7 +266,17 @@ class CodexSidebarController {
 
         val client = CodexAppServerHost.shared.client
         if (prevReqId != null && client != null) {
-            scope.launch { runCatching { client.workflow.cancelStreamSearch(prevReqId) } }
+            scope.launch {
+                runCatching { client.workflow.cancelStreamSearch(prevReqId) }
+                runCatching {
+                    client.rpc.requestRaw(
+                        method = CodexMethods.THREAD_SEARCH_CANCEL,
+                        params = kotlinx.serialization.json.buildJsonObject {
+                            put("requestId", kotlinx.serialization.json.JsonPrimitive(prevReqId.toString()))
+                        },
+                    )
+                }
+            }
         }
 
         if (clean.isEmpty()) {

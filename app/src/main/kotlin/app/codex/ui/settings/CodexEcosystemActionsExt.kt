@@ -278,6 +278,9 @@ fun CodexEcosystemController.importExternalConfigs(context: Context, items: List
         _state.update { it.copy(loading = true, errorMessage = null) }
         runCatching { client.remote.importExternalAgentConfigs(items) }
             .onSuccess { importId ->
+                if (importId.isNotBlank()) {
+                    recordExternalImportHistory(importId)
+                }
                 _state.update {
                     it.copy(
                         statusMessage = tr(

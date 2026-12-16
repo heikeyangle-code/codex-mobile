@@ -122,6 +122,50 @@ internal fun CodexWorkspaceController.deleteRemoteEntry(entry: CodexWorkspaceCon
     }
 }
 
+internal fun CodexWorkspaceController.inspectFileMetadata(
+    guestPath: String,
+    onResult: (String) -> Unit,
+) {
+    val client = CodexAppServerHost.shared.client ?: return
+    controllerScope.launch {
+        runCatching {
+            val raw = client.rpc.requestRaw(
+                method = app.codex.protocol.CodexMethods.FS_GET_METADATA,
+                params = kotlinx.serialization.json.buildJsonObject {
+                    put("path", kotlinx.serialization.json.JsonPrimitive(guestPath))
+                },
+            )
+            raw.toString()
+        }.onSuccess { info ->
+            updateState { it.copy(statusMessage = tr("元数据：$info", "Metadata: $info")) }
+            onResult(info)
+        }.onFailure { err ->
+            updateState { it.copy(errorMessage = err.message) }
+        }
+    }
+}
+
+internal fun CodexWorkspaceController.createUniqueWorkspaceFolder(prefix: String = "workspace") {
+    val client = CodexAppServerHost.shared.client ?: return
+    val base = state.value.currentGuestDir.ifBlank { "/root/projects/default" }
+    controllerScope.launch {
+        runCatching {
+            client.rpc.requestRaw(
+                method = app.codex.protocol.CodexMethods.FS_CREATE_UNIQUE_DIRECTORY,
+                params = kotlinx.serialization.json.buildJsonObject {
+                    put("parentPath", kotlinx.serialization.json.JsonPrimitive(base))
+                    put("prefix", kotlinx.serialization.json.JsonPrimitive(prefix))
+                },
+            )
+        }.onSuccess {
+            updateState { it.copy(statusMessage = tr("已创建唯一子目录", "Created unique folder")) }
+            browseRemoteDir(base)
+        }.onFailure { err ->
+            updateState { it.copy(errorMessage = err.message) }
+        }
+    }
+}
+
 internal fun CodexWorkspaceController.openLocalFile(
     entry: CodexWorkspaceController.FileEntry,
     lineNumber: Int? = null,

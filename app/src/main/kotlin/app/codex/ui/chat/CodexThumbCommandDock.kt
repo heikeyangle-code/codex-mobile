@@ -8,7 +8,6 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -20,15 +19,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
@@ -37,7 +34,6 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -55,9 +51,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -79,28 +73,20 @@ import app.codex.protocol.ThreadItemType
 import app.codex.protocol.TranscriptItem
 import app.codex.ui.effects.CodexHaptics
 import app.codex.ui.effects.CodexVisualCapabilities
-import app.codex.ui.effects.codexGlassSurface
 import app.codex.ui.effects.codexSquircle
-import app.codex.ui.theme.CodexRadii
+import app.codex.ui.theme.CodexStatusDot
 import app.codex.ui.theme.CodexTabularMonoStyle
 import app.codex.ui.theme.LocalCodexPalette
 import com.composables.icons.lucide.ArrowUp
 import com.composables.icons.lucide.AtSign
 import com.composables.icons.lucide.AudioLines
+import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.CornerDownRight
-import com.composables.icons.lucide.Cpu
-import com.composables.icons.lucide.Folder
-import com.composables.icons.lucide.GitBranch
 import com.composables.icons.lucide.Image
-import com.composables.icons.lucide.Infinity
-import com.composables.icons.lucide.ListChecks
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Mic
 import com.composables.icons.lucide.MicOff
-import com.composables.icons.lucide.Plus
-import com.composables.icons.lucide.Shield
-import com.composables.icons.lucide.ShieldAlert
-import com.composables.icons.lucide.ShieldCheck
+import com.composables.icons.lucide.Paperclip
 import com.composables.icons.lucide.Sparkles
 import com.composables.icons.lucide.Square
 import com.composables.icons.lucide.X
@@ -109,10 +95,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/**
- * Strips redundant provider namespace prefixes (e.g. `global:`, `anthropic/`, `openai/`)
- * so model names stay crisp and legible in the compact composer pill.
- */
 internal fun formatShortModelName(rawModel: String?): String {
     val clean = rawModel?.trim().orEmpty()
     if (clean.isEmpty()) return "Codex"
@@ -172,14 +154,20 @@ internal fun formatEffortBadge(effort: ReasoningEffort, persistent: Boolean): St
 }
 
 /**
- * 1:1 Codex Desktop Floating Composer Island & Contextual Trays.
+ * Ground-Up Redesigned Codex Mobile Composer Island (Late-2026 Android M3 Expressive × Codex Desktop).
  *
- * Clean layered structure:
- *  - Contextual trays docked cleanly above composer (Queued turns, Goal, Plan, Prediction, Inline `/` `@` `$` Autocomplete)
- *  - Elevated rounded composer card: attachment strip, dictation bar, auto-growing input, non-truncating control bar
- *  - Spacious bottom metadata strip (Workspace + Git branch · Permission mode) with proper gesture-bar clearance
+ * Completely eliminates the old bloated `+` mega-menu, stacked chip clutter, and scattered
+ * bottom-left / bottom-right footer bars.
+ *
+ * Clean 2-layer anatomy:
+ *  1. Optional contextual tray ONLY when active (Inline `/` `@` `$` autocomplete, Queued turns, Goal, Plan, Prediction).
+ *  2. Breathable floating composer card (`24.dp` radius):
+ *     - Optional attachment strip (only when media/files/skills attached)
+ *     - Multi-line auto-growing input (1..6 lines)
+ *     - ONE balanced control row with 4 thumb-first (`>=44dp`) touch anchors:
+ *       `[📎 Attach]`  `[Model · Effort · Mode ▾]` (Unified Session Control Cabin)  `[🎙 Voice / Steer]`  `[↑ / ■]`
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CodexThumbCommandDock(
     textFieldState: TextFieldState,
@@ -200,71 +188,23 @@ fun CodexThumbCommandDock(
     val p = LocalCodexPalette.current
     val ctx = LocalContext.current
 
-    var showModelConsole by remember { mutableStateOf(false) }
-    var showAttachMenu by remember { mutableStateOf(false) }
-    var showPermissionsSheet by remember { mutableStateOf(false) }
-    var showSlashSheet by remember { mutableStateOf(false) }
-    var showMentionSheet by remember { mutableStateOf(false) }
-    var showSkillSheet by remember { mutableStateOf(false) }
     var isComposerFocused by remember { mutableStateOf(false) }
     var showPlanChecklist by remember { mutableStateOf(false) }
     var showGoalDetails by remember { mutableStateOf(false) }
-    var showGoalEditorDialog by remember { mutableStateOf(false) }
-    var goalEditorDraft by remember { mutableStateOf("") }
     var editingQueueItem by remember { mutableStateOf<QueuedSubmission?>(null) }
     var dismissedAutoToken by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(ui.goalEditorRequestNonce) {
-        if (ui.goalEditorRequestNonce > 0) {
-            goalEditorDraft = session.goal?.objective.orEmpty()
-            showGoalEditorDialog = true
-        }
-    }
-
-    // Prevent composer dialogs/sheets from trapping behind Side Chat or Agents Center modals.
-    LaunchedEffect(ui.sideChatRequestNonce, ui.agentsSheetRequestNonce) {
-        if (ui.sideChatRequestNonce > 0 || ui.agentsSheetRequestNonce > 0) {
-            showGoalEditorDialog = false
-            showAttachMenu = false
-            showPermissionsSheet = false
-            showModelConsole = false
-            showSlashSheet = false
-            showMentionSheet = false
-            showSkillSheet = false
-            editingQueueItem = null
-        }
-    }
-
-    LaunchedEffect(ui.composerSheetRequest) {
-        when (ui.composerSheetRequest?.first) {
-            "permissions" -> {
-                controller.loadModelConsoleMetadata()
-                showPermissionsSheet = true
-            }
-            "model" -> showModelConsole = true
-            "skills" -> {
-                controller.loadSkillsForComposer(ctx)
-                showSkillSheet = true
-            }
-            "mention" -> {
-                controller.searchFilesForMention(ctx, "")
-                showMentionSheet = true
-            }
-            "voice" -> onOpenRealtimeVoice()
-        }
-    }
 
     val slashCatalog = remember {
         listOf(
             "/plan" to tr("切换规划模式（先产出可执行计划）", "Toggle Plan Mode"),
             "/side" to tr("开启旁路提问（继承上下文，不打断主线程）", "Open Side Chat with main context"),
             "/subagents" to tr("查看并切换当前线程的所有子代理", "Inspect & switch subagents"),
-            "/agents" to tr("打开代理指挥中心", "Open Agent Command Center"),
-            "/goal" to tr("查看、设定或编辑长时自主运行目标", "Set or edit a long-running Goal"),
+            "/agents" to tr("打开多代理指挥中心", "Open Agent Command Center"),
+            "/goal" to tr("设定或编辑长时自主运行目标", "Set or edit a long-running Goal"),
             "/goal pause" to tr("暂停当前长时目标", "Pause active Goal"),
             "/goal resume" to tr("恢复已暂停的长时目标", "Resume paused Goal"),
             "/goal clear" to tr("清除当前长时目标", "Clear active Goal"),
-            "/persistent" to tr("切换 Persistent (∞) 模式", "Toggle Persistent (∞) mode"),
+            "/persistent" to tr("切换持续自主运行 (∞) 模式", "Toggle Persistent (∞) mode"),
             "/review" to tr("对当前未提交更改发起代码审查", "Review uncommitted workspace changes"),
             "/compact" to tr("压缩当前会话上下文", "Compact conversation context"),
             "/recap" to tr("总结本线程进展与待办事项", "Summarize thread progress & next steps"),
@@ -272,7 +212,7 @@ fun CodexThumbCommandDock(
             "/fork" to tr("从当前对话分叉出新线程", "Fork current thread"),
             "/undo" to tr("撤回上一轮对话与文件变更", "Revert last turn and changes"),
             "/stop" to tr("立即中断当前运行轮次", "Interrupt active turn"),
-            "/model" to tr("打开模型与思考深度控制台", "Open model & reasoning console"),
+            "/model" to tr("打开模型与思考深度控制舱", "Open model & reasoning controls"),
             "/permissions" to tr("选择权限与审批模式", "Choose permission & approval mode"),
             "/skills" to tr("浏览并附加 Codex 技能 ($)", "Browse & attach Codex skills ($)"),
             "/mention" to tr("模糊检索并引用工作区文件 (@)", "Fuzzy search & mention files (@)"),
@@ -295,16 +235,6 @@ fun CodexThumbCommandDock(
         )
     }
 
-    val photoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia(),
-    ) { uri: Uri? ->
-        if (uri != null) {
-            copyPickedImageToCodexAttachments(ctx, uri)?.let { guestPath ->
-                controller.addAttachedImage(guestPath)
-            }
-        }
-    }
-
     val audioPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -317,7 +247,17 @@ fun CodexThumbCommandDock(
         }
     }
 
-    // Consume external draft injections (from Deck 2 Browser Annotate, Files, Diff, or Side Chat).
+    // Route slash-triggered composer sheet requests straight into the single CodexModalCoordinator
+    LaunchedEffect(ui.composerSheetRequest) {
+        when (ui.composerSheetRequest?.first) {
+            "permissions" -> CodexModalCoordinator.shared.open(CodexChatModal.SessionControl(initialTab = 1))
+            "model" -> CodexModalCoordinator.shared.open(CodexChatModal.SessionControl(initialTab = 0))
+            "skills" -> CodexModalCoordinator.shared.open(CodexChatModal.AttachPicker(initialTab = 1))
+            "mention" -> CodexModalCoordinator.shared.open(CodexChatModal.AttachPicker(initialTab = 0))
+            "voice" -> CodexModalCoordinator.shared.open(CodexChatModal.RealtimeVoice)
+        }
+    }
+
     LaunchedEffect(ui.pendingDraftInjection) {
         val injected = controller.consumeDraftInjection()
         if (!injected.isNullOrBlank()) {
@@ -333,14 +273,21 @@ fun CodexThumbCommandDock(
         ui.mentionedFiles.isNotEmpty() ||
         ui.selectedSkills.isNotEmpty()
 
-    // Inline `/`, `@`, `$` autocomplete detection
+    // Inline `/`, `@`, `$` autocomplete detection (powered by streaming fuzzyFileSearch session when `@` active)
     val activeToken = remember(draftText) { detectActiveAutocompleteToken(draftText) }
     LaunchedEffect(activeToken?.kind, activeToken?.query) {
         if (activeToken == null) {
             dismissedAutoToken = null
+            controller.stopFuzzySearchSession()
         } else {
             when (activeToken.kind) {
-                ComposerAutocompleteKind.Mention -> controller.searchFilesForMention(ctx, activeToken.query)
+                ComposerAutocompleteKind.Mention -> {
+                    if (session.fuzzySearchSessionId == null) {
+                        controller.startFuzzySearchSession(listOf(session.activeCwd ?: "/root/projects/default"))
+                    }
+                    controller.updateFuzzySearchSession(activeToken.query)
+                    controller.searchFilesForMention(ctx, activeToken.query)
+                }
                 ComposerAutocompleteKind.Skill -> if (ui.availableSkills.isEmpty()) controller.loadSkillsForComposer(ctx)
                 ComposerAutocompleteKind.Slash -> Unit
             }
@@ -367,20 +314,24 @@ fun CodexThumbCommandDock(
             }
         }
     }
+    val liveFileMatches = remember(session.fuzzySearchMatches, ui.fileSuggestions) {
+        if (session.fuzzySearchMatches.isNotEmpty()) session.fuzzySearchMatches else ui.fileSuggestions
+    }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .imePadding()
             .navigationBarsPadding()
-            .padding(bottom = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        // 1. Contextual Trays above the floating composer island
+        // 1. Contextual Trays (zero height when idle!)
         if (activeToken != null && dismissedAutoToken != draftText) {
             ComposerAutocompleteTray(
                 token = activeToken,
                 slashMatches = slashMatches,
-                fileSuggestions = ui.fileSuggestions,
+                fileSuggestions = liveFileMatches,
                 skillSuggestions = skillMatches,
                 onPickSlash = { cmd ->
                     if (cmd.endsWith(" ")) {
@@ -431,10 +382,7 @@ fun CodexThumbCommandDock(
                 expanded = showGoalDetails,
                 onToggleExpanded = { showGoalDetails = !showGoalDetails },
                 onTogglePause = { controller.toggleGoalPause() },
-                onEdit = {
-                    goalEditorDraft = goal.objective
-                    showGoalEditorDialog = true
-                },
+                onEdit = { CodexModalCoordinator.shared.open(CodexChatModal.GoalEditor(goal.objective)) },
                 onClear = { controller.clearGoal() },
             )
         }
@@ -459,32 +407,25 @@ fun CodexThumbCommandDock(
             )
         }
 
-        // 2. Main 1:1 Codex Desktop Floating Composer Card
-        val composerShape = remember { codexSquircle(22.dp) }
-        val borderColor = if (isComposerFocused) p.accent.copy(alpha = 0.65f) else p.borderStrong
+        // 2. Clean Breathable Expressive Composer Island (zero footer clutter!)
+        val composerShape = remember { codexSquircle(24.dp) }
+        val borderColor = if (isComposerFocused) p.accent.copy(alpha = 0.65f) else p.border
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 4.dp)
                 .shadow(
-                    elevation = if (isComposerFocused) 10.dp else 6.dp,
+                    elevation = if (isComposerFocused) 8.dp else 3.dp,
                     shape = composerShape,
-                    ambientColor = Color.Black.copy(alpha = if (p.isDark) 0.40f else 0.08f),
-                    spotColor = Color.Black.copy(alpha = if (p.isDark) 0.50f else 0.12f),
+                    ambientColor = Color.Black.copy(alpha = if (p.isDark) 0.34f else 0.06f),
+                    spotColor = Color.Black.copy(alpha = if (p.isDark) 0.42f else 0.10f),
                 )
-                .codexGlassSurface(
-                    hazeState = hazeState,
-                    capabilities = capabilities,
-                    radius = 22.dp,
-                    tintColor = p.surfaceDock.copy(alpha = if (p.isDark) 0.94f else 0.98f),
-                    opaqueFallbackColor = p.surfaceDock,
-                    isDark = p.isDark,
-                )
-                .border(if (isComposerFocused) 1.dp else 0.75.dp, borderColor, composerShape)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .clip(composerShape)
+                .background(p.surfaceElevated, composerShape)
+                .border(if (isComposerFocused) 1.dp else 0.5.dp, borderColor, composerShape)
+                .padding(start = 12.dp, end = 10.dp, top = 12.dp, bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Attachment Chips Row (Images, @Files, $Skills)
+            // Optional Attachment Strip (only shown when user attached items)
             val hasAttachments = ui.attachedImagePaths.isNotEmpty() ||
                 ui.mentionedFiles.isNotEmpty() ||
                 ui.selectedSkills.isNotEmpty()
@@ -493,7 +434,7 @@ fun CodexThumbCommandDock(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     ui.attachedImagePaths.forEach { imgPath ->
@@ -503,7 +444,7 @@ fun CodexThumbCommandDock(
                         )
                     }
                     ui.mentionedFiles.forEach { (name, path) ->
-                        AttachmentChip(
+                        AttachmentTag(
                             icon = Lucide.AtSign,
                             label = name,
                             tint = p.info,
@@ -511,7 +452,7 @@ fun CodexThumbCommandDock(
                         )
                     }
                     ui.selectedSkills.forEach { skill ->
-                        AttachmentChip(
+                        AttachmentTag(
                             icon = Lucide.Sparkles,
                             label = "$${skill.name}",
                             tint = p.accent,
@@ -521,21 +462,21 @@ fun CodexThumbCommandDock(
                 }
             }
 
-            // Live Dictation Strip
+            // Optional Live Dictation Banner
             if (voiceState.dictating) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(codexSquircle(12.dp))
                         .background(p.accentSoft)
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Lucide.AudioLines, null, tint = p.accent, modifier = Modifier.size(14.dp))
+                    Icon(Lucide.AudioLines, null, tint = p.accent, modifier = Modifier.size(15.dp))
                     Text(
-                        text = voiceState.partialTranscript.ifBlank { tr("正在聆听语音输入…", "Listening for voice input…") },
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                        text = voiceState.partialTranscript.ifBlank { tr("正在聆听语音输入…", "Listening…") },
+                        style = MaterialTheme.typography.bodySmall,
                         color = p.accent,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -543,27 +484,27 @@ fun CodexThumbCommandDock(
                     )
                     Text(
                         text = tr("停止", "Stop"),
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = p.danger,
                         modifier = Modifier.clickable { CodexVoiceHelper.shared.stopDictation() },
                     )
                 }
             }
 
-            // Multi-line Auto-Growing Input Field
+            // Multi-Line Auto-Growing Prompt Field
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                    .padding(horizontal = 4.dp),
             ) {
                 if (draftText.isEmpty()) {
                     Text(
                         text = if (session.turnInFlight) {
-                            tr("输入后续指令（将加入队列或插队）…", "Queue a follow-up or steer Codex…")
+                            tr("输入后续指令，将自动排队或插队…", "Queue a follow-up or steer Codex…")
                         } else {
-                            tr("向 Codex 提问，/ 命令 · @ 文件 · $ 技能", "Ask Codex anything… / commands · @ files · \$ skills")
+                            tr("向 Codex 提问，/ 命令 · @ 文件 · $ 技能", "Ask Codex… / commands · @ files · \$ skills")
                         },
-                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.5.sp),
                         color = p.inkMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -573,8 +514,8 @@ fun CodexThumbCommandDock(
                     state = textFieldState,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(
                         color = p.ink,
-                        fontSize = 15.sp,
-                        lineHeight = 21.sp,
+                        fontSize = 15.5.sp,
+                        lineHeight = 22.sp,
                     ),
                     cursorBrush = SolidColor(p.accent),
                     lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 6),
@@ -585,163 +526,120 @@ fun CodexThumbCommandDock(
                 )
             }
 
-            // Bottom Control Bar Inside Composer Card (spacious, balanced, zero clipping)
+            // ONE Clean, Spacious Control Row (4 thumb-friendly >=44dp anchors)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                // Left flexible group: + button, Model+Effort pill, Plan toggle
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    // + Add & Tools button
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(p.surfaceWell)
-                            .border(0.5.dp, p.borderLight, CircleShape)
-                            .clickable {
-                                haptics.sliderTick(0)
-                                showAttachMenu = true
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Lucide.Plus, tr("添加与工具", "Add & Tools"), tint = p.ink, modifier = Modifier.size(17.dp))
-                    }
-
-                    // Model + Effort Pill (no redundant double-∞, full remaining width before right CTAs)
-                    val shortModel = remember(session.activeModel) { formatShortModelName(session.activeModel) }
-                    val effortTag = formatEffortBadge(ui.effort, ui.persistentMode)
-                    val tierTag = when (ui.serviceTier) {
-                        ServiceTier.Fast -> " ⚡"
-                        ServiceTier.Flex -> " ~"
-                        null -> ""
-                    }
-                    val suffixTag = if (ui.persistentMode) {
-                        tierTag.trim()
-                    } else {
-                        "· $effortTag$tierTag"
-                    }
-                    Row(
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .clip(codexSquircle(CodexRadii.Pill))
-                            .background(p.surfaceWell)
-                            .border(0.5.dp, p.borderLight, codexSquircle(CodexRadii.Pill))
-                            .clickable {
-                                controller.loadModelConsoleMetadata()
-                                showModelConsole = true
-                            }
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(
-                            if (ui.persistentMode) Lucide.Infinity else Lucide.Cpu,
-                            null,
-                            tint = if (ui.persistentMode) p.accent else p.inkSecondary,
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Text(
-                            text = shortModel,
-                            style = CodexTabularMonoStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
-                            color = p.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (suffixTag.isNotEmpty()) {
-                            Text(
-                                text = suffixTag,
-                                style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
-                                color = p.inkSecondary,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-
-                    // Compact Plan Mode Toggle Pill
-                    Row(
-                        modifier = Modifier
-                            .clip(codexSquircle(CodexRadii.Pill))
-                            .background(if (ui.planMode) p.accentSoft else p.surfaceWell)
-                            .border(
-                                width = if (ui.planMode) 0.75.dp else 0.5.dp,
-                                color = if (ui.planMode) p.accent.copy(alpha = 0.6f) else p.borderLight,
-                                shape = codexSquircle(CodexRadii.Pill),
-                            )
-                            .clickable {
-                                haptics.sliderTick(if (ui.planMode) 0 else 1)
-                                controller.togglePlanMode()
-                            }
-                            .padding(horizontal = if (ui.planMode) 9.dp else 8.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            Lucide.ListChecks,
-                            tr("规划模式", "Plan Mode"),
-                            tint = if (ui.planMode) p.accent else p.inkSecondary,
-                            modifier = Modifier.size(13.5.dp),
-                        )
-                        if (ui.planMode) {
-                            Text(
-                                text = "Plan",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-                                color = p.accent,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-
-                // Context Usage Ring (visible when token window is reported and not mid-steer)
-                val ctxPercent = session.tokenUsage?.contextUsedPercent?.let { (it * 100f).toInt().coerceIn(0, 100) }
-                if (ctxPercent != null && !(session.turnInFlight && hasDraft)) {
-                    ContextRingDot(
-                        percent = ctxPercent,
-                        onClick = {
-                            controller.loadModelConsoleMetadata()
-                            showModelConsole = true
+                // Anchor 1: Pure Attachment Trigger (Paperclip)
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            haptics.sliderTick(0)
+                            CodexModalCoordinator.shared.open(CodexChatModal.AttachPicker(initialTab = 0))
                         },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Lucide.Paperclip,
+                        contentDescription = tr("附加图片、文件或技能", "Attach media, files, or skills"),
+                        tint = p.inkSecondary,
+                        modifier = Modifier.size(19.dp),
                     )
                 }
 
-                // Steer Now pill (only when typing while a turn is running)
+                // Anchor 2: Unified Session Control Cabin Trigger (Clean typography, zero pill bloat!)
+                val shortModel = remember(session.activeModel) { formatShortModelName(session.activeModel) }
+                val effortTag = formatEffortBadge(ui.effort, ui.persistentMode)
+                val statusDotColor = when {
+                    ui.planMode -> p.accent
+                    ui.approvalPolicy == AskForApproval.Never -> p.warning
+                    ui.approvalsReviewer == ApprovalsReviewer.AutoReview -> p.success
+                    session.environmentConnected == false -> p.danger
+                    else -> null
+                }
+                val modeSuffix = buildString {
+                    if (!ui.persistentMode) append(" · $effortTag") else append(" · ∞")
+                    if (ui.planMode) append(" · Plan")
+                    if (ui.serviceTier == ServiceTier.Fast) append(" ⚡")
+                }
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 44.dp)
+                        .clip(codexSquircle(12.dp))
+                        .clickable {
+                            haptics.sliderTick(0)
+                            CodexModalCoordinator.shared.open(CodexChatModal.SessionControl(initialTab = 0))
+                        }
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    if (statusDotColor != null) {
+                        CodexStatusDot(color = statusDotColor, size = 6.dp)
+                    }
+                    Text(
+                        text = shortModel,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = p.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Text(
+                        text = modeSuffix,
+                        style = CodexTabularMonoStyle.copy(fontSize = 11.5.sp),
+                        color = p.inkMuted,
+                        maxLines = 1,
+                    )
+                    Icon(
+                        imageVector = Lucide.ChevronDown,
+                        contentDescription = null,
+                        tint = p.inkMuted,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+
+                // Anchor 3: Steer (when running + typing) OR Voice Dictation / Live Voice (long-press)
                 if (session.turnInFlight && hasDraft) {
                     Box(
                         modifier = Modifier
-                            .clip(codexSquircle(CodexRadii.Pill))
+                            .defaultMinSize(minHeight = 44.dp)
+                            .clip(codexSquircle(14.dp))
                             .background(p.accentSoft)
-                            .border(0.75.dp, p.accent.copy(alpha = 0.5f), codexSquircle(CodexRadii.Pill))
                             .clickable {
                                 val prompt = textFieldState.text.toString()
                                 controller.sendOrQueuePrompt(ctx, prompt, forceSteer = true) {
                                     textFieldState.clearText()
                                 }
                             }
-                            .padding(horizontal = 9.dp, vertical = 7.dp),
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = tr("插队", "Steer"),
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = p.accent,
                         )
                     }
                 } else {
-                    // Mic button (Tap = Dictation, Long-Press = Live Realtime Voice)
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
                             .clip(CircleShape)
-                            .background(if (voiceState.dictating) p.accentSoft else Color.Transparent)
+                            .background(if (voiceState.dictating || session.realtimeSession?.active == true) p.accentSoft else Color.Transparent)
                             .combinedClickable(
                                 onClick = {
-                                    if (voiceState.dictating) {
+                                    if (session.realtimeSession?.active == true) {
+                                        onOpenRealtimeVoice()
+                                    } else if (voiceState.dictating) {
                                         CodexVoiceHelper.shared.stopDictation()
                                     } else {
                                         val granted = ContextCompat.checkSelfPermission(
@@ -767,31 +665,35 @@ fun CodexThumbCommandDock(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            if (voiceState.dictating) Lucide.MicOff else Lucide.Mic,
-                            tr("语音输入（长按实时语音）", "Dictate (long-press for Live Voice)"),
-                            tint = if (voiceState.dictating) p.accent else p.inkSecondary,
-                            modifier = Modifier.size(17.dp),
+                            imageVector = when {
+                                session.realtimeSession?.active == true -> Lucide.AudioLines
+                                voiceState.dictating -> Lucide.MicOff
+                                else -> Lucide.Mic
+                            },
+                            contentDescription = tr("语音输入（长按实时语音）", "Dictate (long-press for Live Voice)"),
+                            tint = if (voiceState.dictating || session.realtimeSession?.active == true) p.accent else p.inkSecondary,
+                            modifier = Modifier.size(19.dp),
                         )
                     }
                 }
 
-                // Primary Send / Queue / Stop Circular CTA
+                // Anchor 4: Primary Circular Send / Queue / Stop CTA (44dp)
                 val showStop = session.turnInFlight && !hasDraft
                 val showQueue = session.turnInFlight && hasDraft
                 val ctaEnabled = showStop || hasDraft
                 val ctaBg = when {
                     showStop -> p.danger
-                    ctaEnabled -> p.ink
+                    ctaEnabled -> p.ctaBg
                     else -> p.surfaceWell
                 }
                 val ctaTint = when {
                     showStop -> Color.White
-                    ctaEnabled -> p.bg
+                    ctaEnabled -> p.ctaInk
                     else -> p.inkMuted
                 }
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
                         .background(ctaBg)
                         .clickable(enabled = ctaEnabled) {
@@ -817,216 +719,14 @@ fun CodexThumbCommandDock(
                             else -> tr("发送", "Send")
                         },
                         tint = ctaTint,
-                        modifier = Modifier.size(if (showStop) 13.dp else 17.dp),
+                        modifier = Modifier.size(if (showStop) 14.dp else 19.dp),
                     )
                 }
             }
         }
-
-        // 3. Clean Workspace & Permissions Footer Strip (comfortable bottom clearance above gesture bar)
-        val workspaceName = session.activeCwd?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "workspace"
-        val gitBranch = remember(ui.threads, session.activeThreadId) {
-            ui.threads.firstOrNull { it.id == session.activeThreadId }?.gitInfo?.branch?.takeIf { it.isNotBlank() }
-        }
-        val (permIcon, permLabel, permColor) = when {
-            ui.approvalPolicy == AskForApproval.Never ->
-                Triple(Lucide.ShieldAlert, tr("全自动", "Full Auto"), p.warning)
-            ui.approvalsReviewer == ApprovalsReviewer.AutoReview ->
-                Triple(Lucide.ShieldCheck, tr("护航审批", "Guardian"), p.success)
-            else ->
-                Triple(Lucide.Shield, tr("按需审批", "Ask"), p.inkSecondary)
-        }
-        val profileSuffix = ui.selectedPermissionProfile
-            ?.takeIf { it.isNotBlank() }
-            ?.let { " · ${formatPermissionProfileLabel(it)}" }
-            .orEmpty()
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .clip(codexSquircle(8.dp))
-                    .clickable(onClick = onOpenExecutionSheet)
-                    .padding(horizontal = 4.dp, vertical = 3.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Icon(Lucide.Folder, null, tint = p.inkMuted, modifier = Modifier.size(12.dp))
-                Text(
-                    text = workspaceName,
-                    style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
-                    color = p.inkSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (gitBranch != null) {
-                    Icon(Lucide.GitBranch, null, tint = p.inkMuted, modifier = Modifier.size(11.dp))
-                    Text(
-                        text = gitBranch,
-                        style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
-                        color = p.inkMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            if (session.realtimeSession?.active == true) {
-                Row(
-                    modifier = Modifier
-                        .clip(codexSquircle(CodexRadii.Pill))
-                        .background(p.accentSoft)
-                        .clickable(onClick = onOpenRealtimeVoice)
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(Lucide.AudioLines, null, tint = p.accent, modifier = Modifier.size(11.dp))
-                    Text(
-                        text = tr("语音中", "Live"),
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                        color = p.accent,
-                    )
-                }
-            }
-
-            Spacer(Modifier.weight(1f))
-
-            Row(
-                modifier = Modifier
-                    .clip(codexSquircle(8.dp))
-                    .clickable {
-                        controller.loadModelConsoleMetadata()
-                        showPermissionsSheet = true
-                    }
-                    .padding(horizontal = 4.dp, vertical = 3.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Icon(permIcon, null, tint = permColor, modifier = Modifier.size(12.dp))
-                Text(
-                    text = permLabel + profileSuffix,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
-                    color = permColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
     }
 
-    // --- Modal Sheets & Dialogs ---
-    if (showAttachMenu) {
-        ComposerAttachAndToolsSheet(
-            planMode = ui.planMode,
-            hasActiveThread = session.activeThreadId != null,
-            onPickPhoto = {
-                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            },
-            onOpenMention = {
-                controller.searchFilesForMention(ctx, "")
-                showMentionSheet = true
-            },
-            onOpenSkills = {
-                controller.loadSkillsForComposer(ctx)
-                showSkillSheet = true
-            },
-            onOpenAttachments = { controller.openAttachmentsSheet() },
-            onOpenSlashCommands = { showSlashSheet = true },
-            onTogglePlanMode = { controller.togglePlanMode() },
-            onOpenSideChat = { controller.requestSideChat() },
-            onOpenRealtimeVoice = onOpenRealtimeVoice,
-            onOpenGoalEditor = {
-                goalEditorDraft = session.goal?.objective.orEmpty()
-                showGoalEditorDialog = true
-            },
-            onStartReview = { controller.startUncommittedCodeReview() },
-            onCompactContext = { controller.compactActiveThread() },
-            onOpenAgentsCenter = { controller.requestAgentsCenter(initialTab = 0) },
-            onDismiss = { showAttachMenu = false },
-        )
-    }
-
-    if (showPermissionsSheet) {
-        ComposerPermissionsSheet(
-            approvalPolicy = ui.approvalPolicy,
-            approvalsReviewer = ui.approvalsReviewer,
-            permissionProfiles = ui.permissionProfiles,
-            selectedPermissionProfile = ui.selectedPermissionProfile,
-            onSelectPolicy = { pol, rev -> controller.setApprovalMode(pol, rev) },
-            onSelectProfile = { profId -> controller.setPermissionProfile(profId) },
-            onDismiss = { showPermissionsSheet = false },
-        )
-    }
-
-    if (showSlashSheet) {
-        ComposerSlashCommandsSheet(
-            commands = slashCatalog,
-            onPickCommand = { cmd ->
-                if (cmd.endsWith(" ")) {
-                    textFieldState.setTextAndPlaceCursorAtEnd(cmd)
-                } else {
-                    controller.sendOrQueuePrompt(ctx, cmd) {}
-                }
-            },
-            onDismiss = { showSlashSheet = false },
-        )
-    }
-
-    if (showMentionSheet) {
-        ComposerFileMentionSheet(
-            suggestions = ui.fileSuggestions,
-            onSearch = { q -> controller.searchFilesForMention(ctx, q) },
-            onPickFile = { f ->
-                val name = f.fileName.ifBlank { f.path.substringAfterLast('/') }
-                controller.addMentionedFile(name, f.path)
-            },
-            onDismiss = { showMentionSheet = false },
-        )
-    }
-
-    if (showSkillSheet) {
-        ComposerSkillPickerSheet(
-            skills = ui.availableSkills,
-            selectedSkillPaths = ui.selectedSkills.map { it.path }.toSet(),
-            onToggleSkill = { controller.toggleSkillAttachment(it) },
-            onDismiss = { showSkillSheet = false },
-        )
-    }
-
-    if (showModelConsole) {
-        CodexModelConsoleSheet(
-            session = session,
-            chatUi = ui,
-            haptics = haptics,
-            onSelectEffort = { controller.setEffort(it) },
-            onTogglePersistent = { controller.togglePersistentMode() },
-            onSelectServiceTier = { controller.setServiceTier(it) },
-            onOpenFullModelsHub = {
-                showModelConsole = false
-                onOpenModelsScreen()
-            },
-            onDismiss = { showModelConsole = false },
-        )
-    }
-
-    if (showGoalEditorDialog) {
-        ComposerGoalEditorDialog(
-            initialObjective = goalEditorDraft,
-            onSave = { obj ->
-                controller.setGoal(obj, ctx)
-                showGoalEditorDialog = false
-            },
-            onDismiss = { showGoalEditorDialog = false },
-        )
-    }
-
+    // Inline Queue Edit Dialog (self-contained)
     editingQueueItem?.let { item ->
         ComposerEditQueuedDialog(
             initialText = item.previewText,
@@ -1040,7 +740,7 @@ fun CodexThumbCommandDock(
 }
 
 @Composable
-private fun AttachmentChip(
+private fun AttachmentTag(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     tint: Color,
@@ -1052,15 +752,14 @@ private fun AttachmentChip(
         modifier = Modifier
             .clip(shape)
             .background(tint.copy(alpha = if (p.isDark) 0.16f else 0.10f))
-            .border(0.5.dp, tint.copy(alpha = 0.35f), shape)
-            .padding(horizontal = 8.dp, vertical = 5.dp),
+            .padding(horizontal = 9.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Icon(icon, null, tint = tint, modifier = Modifier.size(12.dp))
+        Icon(icon, null, tint = tint, modifier = Modifier.size(13.dp))
         Text(
             text = label,
-            style = CodexTabularMonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+            style = CodexTabularMonoStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
             color = p.ink,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -1070,46 +769,9 @@ private fun AttachmentChip(
             tr("移除", "Remove"),
             tint = p.inkMuted,
             modifier = Modifier
-                .size(12.dp)
+                .size(14.dp)
                 .clickable(onClick = onRemove),
         )
-    }
-}
-
-@Composable
-private fun ContextRingDot(
-    percent: Int,
-    onClick: () -> Unit,
-) {
-    val p = LocalCodexPalette.current
-    val clamped = percent.coerceIn(0, 100)
-    val ringColor = when {
-        clamped >= 90 -> p.danger
-        clamped >= 75 -> p.warning
-        else -> p.accent
-    }
-    val trackColor = p.borderStrong
-    Row(
-        modifier = Modifier
-            .clip(codexSquircle(CodexRadii.Pill))
-            .background(if (clamped >= 75) ringColor.copy(alpha = 0.14f) else Color.Transparent)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 5.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Canvas(modifier = Modifier.size(14.dp)) {
-            val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
-            drawArc(color = trackColor, startAngle = 0f, sweepAngle = 360f, useCenter = false, style = stroke)
-            drawArc(color = ringColor, startAngle = -90f, sweepAngle = 360f * (clamped / 100f), useCenter = false, style = stroke)
-        }
-        if (clamped >= 60) {
-            Text(
-                text = "$clamped%",
-                style = CodexTabularMonoStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                color = ringColor,
-            )
-        }
     }
 }
 
@@ -1148,13 +810,13 @@ private fun ImageAttachmentThumbnail(
         }
     }
 
-    val shape = codexSquircle(10.dp)
+    val shape = codexSquircle(12.dp)
     Box(
         modifier = Modifier
-            .size(48.dp)
+            .size(50.dp)
             .clip(shape)
             .background(p.surfaceWell)
-            .border(0.75.dp, p.borderStrong, shape),
+            .border(0.5.dp, p.border, shape),
     ) {
         val img = bitmap
         if (img != null) {
@@ -1173,18 +835,18 @@ private fun ImageAttachmentThumbnail(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(3.dp)
-                .size(16.dp)
+                .size(18.dp)
                 .clip(CircleShape)
                 .background(Color.Black.copy(alpha = 0.72f))
                 .clickable(onClick = onRemove),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Lucide.X, tr("移除图片", "Remove image"), tint = Color.White, modifier = Modifier.size(10.dp))
+            Icon(Lucide.X, tr("移除图片", "Remove image"), tint = Color.White, modifier = Modifier.size(11.dp))
         }
     }
 }
 
-private fun copyPickedImageToCodexAttachments(context: Context, uri: Uri): String? {
+internal fun copyPickedImageToCodexAttachments(context: Context, uri: Uri): String? {
     return runCatching {
         val app = context.applicationContext
         val paths = RuntimePaths(

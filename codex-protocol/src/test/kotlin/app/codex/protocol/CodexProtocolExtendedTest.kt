@@ -227,4 +227,174 @@ class CodexProtocolExtendedTest {
         assertFalse(state.turnInFlight)
         assertEquals("upstream provider HTTP 400: unsupported reasoning_effort", state.lastErrorMessage)
     }
+
+    @Test
+    fun `reducer handles all 12 newly aligned notifications and gateway oauth changes`() {
+        var state = CodexSessionState(activeThreadId = "thr_1")
+
+        state = CodexStateReducer.onNotification(
+            state,
+            RpcMessage.Notification(
+                method = CodexMethods.NOTIFY_THREAD_SAMPLE_TEXT_DELTA,
+                params = buildJsonObject {
+                    put("threadId", "thr_1")
+                    put("delta", "draft reply ")
+                },
+            ),
+        )
+        assertEquals("draft reply ", state.sampleStreamText)
+
+        state = CodexStateReducer.onNotification(
+            state,
+            RpcMessage.Notification(
+                method = CodexMethods.NOTIFY_THREAD_ENV_CONNECTED,
+                params = buildJsonObject {
+                    put("threadId", "thr_1")
+                    put("environmentId", "env_prod")
+                },
+            ),
+        )
+        assertEquals(true, state.environmentConnected)
+        assertEquals("env_prod", state.environmentStatusDetail)
+
+        state = CodexStateReducer.onNotification(
+            state,
+            RpcMessage.Notification(
+                method = CodexMethods.NOTIFY_THREAD_ENV_DISCONNECTED,
+                params = buildJsonObject {
+                    put("threadId", "thr_1")
+                    put("reason", "idle timeout")
+                },
+            ),
+        )
+        assertEquals(false, state.environmentConnected)
+        assertEquals("idle timeout", state.environmentStatusDetail)
+
+        state = CodexStateReducer.onNotification(
+            state,
+            RpcMessage.Notification(
+                method = CodexMethods.NOTIFY_TURN_MODERATION_METADATA,
+                params = buildJsonObject {
+                    put("threadId", "thr_1")
+                    put("category", "policy_check")
+                },
+            ),
+        )
+        assertEquals("policy_check", state.moderationNotice)
+
+        state = CodexStateReducer.onNotification(
+            state,
+            RpcMessage.Notification(
+                method = CodexMethods.NOTIFY_RAW_RESPONSE_ITEM_COMPLETED,
+                params = buildJsonObject {
+                    put("threadId", "thr_1")
+                    put("type", "message")
+                },
+            ),
+        )
+        state = CodexStateReducer.onNotification(
+            state,
+            RpcMessage.Notification(
+                method = CodexMethods.NOTIFY_RAW_RESPONSE_COMPLETED,
+                params = buildJsonObject {
+                    put("threadId", "thr_1")
+                    put("type", "response.completed")
+                },
+            ),
+        )
+        assertEquals(2L, state.rawResponseCompletedCount)
+        assertEquals("response.completed", state.lastRawResponseSummary)
+
+        state = CodexStateReducer.onNotification(
+            state,
+            RpcMessage.Notification(
+                method = CodexMethods.NOTIFY_MCP_EVENT_STREAM,
+                params = buildJsonObject {
+                    put("serverName", "github")
+                    put("eventType", "tools/list_changed")
+                    put("message", "Refreshed 12 tools")
+                },
+                emittedAtMs = 1_700_000_000_000L,
+            ),
+        )
+        assertEquals(1, state.mcpEventLog.size)
+        assertEquals("github", state.mcpEventLog.first().serverName)
+
+        state = CodexStateReducer.onNotification(
+            state,
+            RpcMessage.Notification(
+                method = CodexMethods.NOTIFY_FUZZY_SEARCH_SESSION_UPDATED,
+                params = buildJsonObject {
+                    put("sessionId", "fs_1")
+                    put(
+                        "files",
+                        kotlinx.serialization.json.buildJsonArray {
+                            add(
+                                buildJsonObject {
+                                    put("root", "/repo")
+                                    put("path", "src/Main.kt")
+                                    put("file_name", "Main.kt")
+                                    put("score", 95)
+                                },
+                            )
+                        },
+                    )
+                },
+            ),
+        )
+        assertEquals("fs_1", state.fuzzySearchSessionId)
+        assertEquals(1, state.fuzzySearchMatches.size)
+        assertFalse(state.fuzzySearchCompleted)
+
+        state = CodexStateReducer.onNotification(
+            state,
+            RpcMessage.Notification(
+                method = CodexMethods.NOTIFY_FUZZY_SEARCH_SESSION_COMPLETED,
+                params = buildJsonObject { put("sessionId", "fs_1") },
+            ),
+        )
+        assertEquals(true, state.fuzzySearchCompleted)
+
+        state = CodexStateReducer.onNotification(
+            state,
+            RpcMessage.Notification(
+                method = CodexMethods.NOTIFY_COMMAND_EXEC_OUTPUT_DELTA,
+                params = buildJsonObject {
+                    put("processId", "p1")
+                    put("delta", "hello ")
+                },
+            ),
+        )
+        state = CodexStateReducer.onNotification(
+            state,
+            RpcMessage.Notification(
+                method = CodexMethods.NOTIFY_PROCESS_OUTPUT_DELTA,
+                params = buildJsonObject {
+                    put("processId", "p1")
+                    put("delta", "world")
+                },
+            ),
+        )
+        state = CodexStateReducer.onNotification(
+            state,
+            RpcMessage.Notification(
+                method = CodexMethods.NOTIFY_PROCESS_EXITED,
+                params = buildJsonObject {
+                    put("processId", "p1")
+                    put("exitCode", 0)
+                },
+            ),
+        )
+        assertEquals("hello world", state.processOutputById["p1"])
+        assertEquals(0, state.processExitCodeById["p1"])
+
+        state = CodexStateReducer.onNotification(
+            state,
+            RpcMessage.Notification(
+                method = CodexMethods.ACCOUNT_GATEWAY_OAUTH_CHANGED,
+                params = buildJsonObject { put("provider", "corp") },
+            ),
+        )
+        assertEquals(1L, state.gatewayOAuthEpoch)
+    }
 }

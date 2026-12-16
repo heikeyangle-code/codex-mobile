@@ -3,6 +3,9 @@ package app.codex.ui.chat
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -16,6 +19,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -37,16 +41,15 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,11 +59,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,21 +72,20 @@ import app.codex.core.render.LocalRowToggleAnchor
 import app.codex.core.render.rememberCodexTailFollow
 import app.codex.protocol.CodexSessionState
 import app.codex.protocol.PermissionGrantScope
-import app.codex.runtime.CodexAppServerHost
+import app.codex.protocol.ServerRequestKind
 import app.codex.protocol.ThreadItemType
+import app.codex.runtime.CodexAppServerHost
 import app.codex.ui.cards.ChangedFilesSummaryCard
 import app.codex.ui.cards.ChatFeedEntry
 import app.codex.ui.cards.CodexApprovalCalloutCard
 import app.codex.ui.cards.CodexTranscriptCard
 import app.codex.ui.cards.TurnActivityAccordionCard
 import app.codex.ui.cards.buildCodexChatFeed
-import app.codex.ui.effects.CodexFeedEdgeFade
 import app.codex.ui.effects.CodexLogoMark
 import app.codex.ui.effects.CodexMorphStatusOrb
 import app.codex.ui.effects.CodexOrbStatus
 import app.codex.ui.effects.CodexVisualCapabilities
 import app.codex.ui.effects.CodexWavyProgressBar
-import app.codex.ui.effects.codexGlassSurface
 import app.codex.ui.effects.codexSquircle
 import app.codex.ui.effects.codexTextShimmer
 import app.codex.ui.effects.rememberCodexHaptics
@@ -97,23 +96,23 @@ import app.codex.ui.models.ModelsCardPadding
 import app.codex.ui.models.PrimaryAction
 import app.codex.ui.models.SecondaryAction
 import app.codex.ui.runtime.CodexRuntimeController
+import app.codex.ui.theme.CodexExpressiveRow
+import app.codex.ui.theme.CodexExpressiveSheet
 import app.codex.ui.theme.CodexRadii
+import app.codex.ui.theme.CodexSectionTitle
 import app.codex.ui.theme.CodexTabularMonoStyle
+import app.codex.ui.theme.CodexTouchIconButton
 import app.codex.ui.theme.LocalCodexPalette
 import com.composables.icons.lucide.ArrowDown
-import com.composables.icons.lucide.Bot
 import com.composables.icons.lucide.ArrowLeft
-import com.composables.icons.lucide.ArrowUp
+import com.composables.icons.lucide.Bot
 import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.Copy
 import com.composables.icons.lucide.Cpu
 import com.composables.icons.lucide.History
 import com.composables.icons.lucide.Layers
 import com.composables.icons.lucide.Lucide
-import com.composables.icons.lucide.Paperclip
-import com.composables.icons.lucide.Trash2
 import com.composables.icons.lucide.Menu
-import com.composables.icons.lucide.MessageSquareDashed
 import com.composables.icons.lucide.MessageSquarePlus
 import com.composables.icons.lucide.Search
 import com.composables.icons.lucide.ShieldAlert
@@ -168,22 +167,43 @@ fun CodexDeck1Canvas(
     val listState = rememberLazyListState()
     val textFieldState = rememberTextFieldState()
 
-    var showExecutionSheet by remember { mutableStateOf(false) }
-    var showSideChatSheet by remember { mutableStateOf(false) }
-    var showAgentsCenterSheet by remember { mutableStateOf(false) }
-    var agentsCenterInitialTab by remember { mutableIntStateOf(0) }
-    var showRealtimeVoiceSheet by remember { mutableStateOf(false) }
-    var showTurnJumperSheet by remember { mutableStateOf(false) }
-    var pendingSidePrompt by remember { mutableStateOf<String?>(null) }
+    val activeModal by CodexModalCoordinator.shared.active.collectAsState()
     val sideChatHolder = remember(session.activeThreadId) { SideChatSessionHolder() }
     SideChatNotificationObserver(holder = sideChatHolder)
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            copyPickedImageToCodexAttachments(ctx, uri)?.let { path ->
+                controller.addAttachedImage(path)
+                haptics.sliderTick(1)
+            }
+        }
+    }
+
     LaunchedEffect(ui.sideChatRequestNonce) {
         if (ui.sideChatRequestNonce > 0) {
-            showExecutionSheet = false
-            showAgentsCenterSheet = false
-            showTurnJumperSheet = false
-            pendingSidePrompt = controller.consumePendingSideChatPrompt()
-            showSideChatSheet = true
+            val pending = controller.consumePendingSideChatPrompt()
+            CodexModalCoordinator.shared.open(CodexChatModal.SideChat(pending))
+        }
+    }
+    LaunchedEffect(ui.agentsSheetRequestNonce) {
+        if (ui.agentsSheetRequestNonce > 0) {
+            CodexModalCoordinator.shared.open(CodexChatModal.AgentsCenter(ui.agentsSheetInitialTab))
+        }
+    }
+    LaunchedEffect(ui.goalEditorRequestNonce) {
+        if (ui.goalEditorRequestNonce > 0) {
+            CodexModalCoordinator.shared.open(
+                CodexChatModal.GoalEditor(session.goal?.objective.orEmpty()),
+            )
+        }
+    }
+    LaunchedEffect(ui.showAttachmentsSheet) {
+        if (ui.showAttachmentsSheet) {
+            controller.dismissAttachmentsSheet()
+            CodexModalCoordinator.shared.open(CodexChatModal.AttachPicker(initialTab = 2))
         }
     }
     // Auto-sync thread when server pushes `thread/compacted` or `thread/reverted`
@@ -197,15 +217,6 @@ fun CodexDeck1Canvas(
     LaunchedEffect(session.threadAttachmentsEpoch, session.activeThreadId) {
         if (session.threadAttachmentsEpoch > 0L && !session.activeThreadId.isNullOrBlank()) {
             controller.loadThreadAttachments()
-        }
-    }
-    LaunchedEffect(ui.agentsSheetRequestNonce) {
-        if (ui.agentsSheetRequestNonce > 0) {
-            showExecutionSheet = false
-            showSideChatSheet = false
-            showTurnJumperSheet = false
-            agentsCenterInitialTab = ui.agentsSheetInitialTab
-            showAgentsCenterSheet = true
         }
     }
 
@@ -336,6 +347,7 @@ fun CodexDeck1Canvas(
 
     val bannerError = ui.errorMessage ?: session.lastErrorMessage
     val bannerInfo = ui.statusMessage
+        ?: session.moderationNotice
         ?: session.transientRetryMessage
         ?: session.authRecoveryMessage
         ?: session.safetyBuffering?.let { sb ->
@@ -386,7 +398,7 @@ fun CodexDeck1Canvas(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
+                    .height(54.dp)
                     .pointerInput(Unit) {
                         detectVerticalDragGestures(
                             onDragEnd = {
@@ -402,14 +414,16 @@ fun CodexDeck1Canvas(
                             },
                         )
                     }
-                    .padding(horizontal = 8.dp),
+                    .padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 if (showDrawerButton) {
-                    IconButton(onClick = onOpenDrawer, modifier = Modifier.size(36.dp)) {
-                        Icon(Lucide.Menu, tr("侧边栏", "Sidebar"), tint = p.ink, modifier = Modifier.size(19.dp))
-                    }
+                    CodexTouchIconButton(
+                        icon = Lucide.Menu,
+                        contentDescription = tr("侧边栏", "Sidebar"),
+                        onClick = onOpenDrawer,
+                    )
                 }
 
                 // Clean Codex Desktop Thread / Workspace Trigger (never shows raw UUID IDs)
@@ -423,9 +437,12 @@ fun CodexDeck1Canvas(
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(codexSquircle(10.dp))
-                        .clickable { showExecutionSheet = true }
-                        .padding(horizontal = 6.dp, vertical = 5.dp),
+                        .defaultMinSize(minHeight = 44.dp)
+                        .clip(codexSquircle(12.dp))
+                        .clickable {
+                            CodexModalCoordinator.shared.open(CodexChatModal.SessionControl(initialTab = 2))
+                        }
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     CodexMorphStatusOrb(
@@ -439,7 +456,7 @@ fun CodexDeck1Canvas(
                             text = humanTitle,
                             style = MaterialTheme.typography.titleSmall.copy(
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp,
+                                fontSize = 14.5.sp,
                             ),
                             color = p.ink,
                             maxLines = 1,
@@ -472,7 +489,7 @@ fun CodexDeck1Canvas(
                         }
                         Text(
                             text = hostSubtitle,
-                            style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp),
+                            style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
                             color = if (orbStatus == CodexOrbStatus.Error) p.danger else p.inkMuted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -480,64 +497,68 @@ fun CodexDeck1Canvas(
                     }
                 }
 
-                // Multi-turn quick-jump pill (only when thread has >= 2 user turns, cleanly docked in header)
+                // Multi-turn timeline jumper (only when thread has >= 2 user turns)
                 if (userTurnAnchors.size >= 2) {
                     Box(
                         modifier = Modifier
-                            .clip(codexSquircle(8.dp))
+                            .defaultMinSize(minWidth = 40.dp, minHeight = 36.dp)
+                            .clip(codexSquircle(10.dp))
                             .background(p.surfaceWell)
-                            .border(0.5.dp, p.borderLight, codexSquircle(8.dp))
-                            .clickable { showTurnJumperSheet = true }
-                            .padding(horizontal = 7.dp, vertical = 4.dp),
+                            .border(0.5.dp, p.borderLight, codexSquircle(10.dp))
+                            .clickable { CodexModalCoordinator.shared.open(CodexChatModal.TurnTimeline) }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = tr("${userTurnAnchors.size} 轮", "${userTurnAnchors.size}T"),
-                            style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Medium),
+                            style = CodexTabularMonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
                             color = p.inkSecondary,
                         )
                     }
                 }
 
-                // New Thread button
-                IconButton(
+                // New Thread button (>=44dp touch hitbox)
+                CodexTouchIconButton(
+                    icon = Lucide.MessageSquarePlus,
+                    contentDescription = tr("新建对话", "New Chat"),
+                    tint = p.inkSecondary,
                     onClick = {
                         haptics.sliderTick(1)
                         controller.startNewThread(ctx)
                     },
-                    modifier = Modifier.size(34.dp),
-                ) {
-                    Icon(
-                        Lucide.MessageSquarePlus,
-                        tr("新建对话", "New Chat"),
-                        tint = p.inkSecondary,
-                        modifier = Modifier.size(16.5.dp),
-                    )
-                }
+                )
 
-                // Command Palette (⌘K) button
-                IconButton(onClick = onOpenCommandPalette, modifier = Modifier.size(34.dp)) {
-                    Icon(Lucide.Search, tr("命令面板", "Command Palette"), tint = p.inkSecondary, modifier = Modifier.size(16.dp))
-                }
+                // Search / Quick Actions Palette (>=44dp touch hitbox)
+                CodexTouchIconButton(
+                    icon = Lucide.Search,
+                    contentDescription = tr("搜索与快捷操作", "Search & Actions"),
+                    tint = p.inkSecondary,
+                    onClick = onOpenCommandPalette,
+                )
 
                 // Unified Diff (+N -M) OR Deck 2 Workbench toggle
                 if (session.diffStats.hasChanges) {
                     Row(
                         modifier = Modifier
+                            .defaultMinSize(minHeight = 38.dp)
                             .clip(codexSquircle(CodexRadii.Pill))
                             .background(p.surfaceWell)
                             .border(0.6.dp, p.borderStrong, codexSquircle(CodexRadii.Pill))
                             .clickable(onClick = onOpenDiffWorkbench)
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("+${session.diffStats.added}", style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp), color = p.diffAddedFg)
+                        Text("+${session.diffStats.added}", style = CodexTabularMonoStyle.copy(fontSize = 11.sp), color = p.diffAddedFg)
                         Spacer(Modifier.width(3.dp))
-                        Text("-${session.diffStats.removed}", style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp), color = p.diffRemovedFg)
+                        Text("-${session.diffStats.removed}", style = CodexTabularMonoStyle.copy(fontSize = 11.sp), color = p.diffRemovedFg)
                     }
                 } else if (showWorkbenchButton) {
-                    IconButton(onClick = onOpenDiffWorkbench, modifier = Modifier.size(34.dp)) {
-                        Icon(Lucide.Layers, tr("工作台", "Workbench"), tint = p.accent, modifier = Modifier.size(17.dp))
-                    }
+                    CodexTouchIconButton(
+                        icon = Lucide.Layers,
+                        contentDescription = tr("工作台", "Workbench"),
+                        tint = p.accent,
+                        onClick = onOpenDiffWorkbench,
+                    )
                 }
             }
 
@@ -698,6 +719,7 @@ fun CodexDeck1Canvas(
                                             lastWarningMessage = null,
                                             transientRetryMessage = null,
                                             authRecoveryMessage = null,
+                                            moderationNotice = null,
                                         )
                                     }
                                 },
@@ -1056,6 +1078,12 @@ fun CodexDeck1Canvas(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             session.pendingRequests.firstOrNull()?.let { pending ->
+                if (pending.kind == ServerRequestKind.McpServerElicitation) {
+                    DisposableEffect(pending.id) {
+                        controller.syncElicitationCounter(increment = true)
+                        onDispose { controller.syncElicitationCounter(increment = false) }
+                    }
+                }
                 CodexApprovalCalloutCard(
                     request = pending,
                     items = session.items,
@@ -1079,6 +1107,9 @@ fun CodexDeck1Canvas(
                     onUserVerification = { server, challenge ->
                         controller.triggerUserVerification(pending.id, server, challenge)
                     },
+                    onRejectUnknown = {
+                        controller.rejectUnknownServerRequest(pending.id)
+                    },
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                 )
             }
@@ -1100,283 +1131,176 @@ fun CodexDeck1Canvas(
                 },
                 onInterrupt = { controller.interruptActiveTurn() },
                 onOpenModelsScreen = onOpenModelsScreen,
-                onOpenExecutionSheet = { showExecutionSheet = true },
-                onOpenRealtimeVoice = { showRealtimeVoiceSheet = true },
+                onOpenExecutionSheet = {
+                    CodexModalCoordinator.shared.open(CodexChatModal.SessionControl(initialTab = 2))
+                },
+                onOpenRealtimeVoice = {
+                    CodexModalCoordinator.shared.open(CodexChatModal.RealtimeVoice)
+                },
                 controller = controller,
             )
         }
     }
 
-    // --- 1:1 Codex Desktop Multi-Turn Quick-Jump Navigator Sheet ---
-    if (showTurnJumperSheet && userTurnAnchors.isNotEmpty()) {
-        CodexDesktopSheet(
-            title = tr("对话轮次导航", "Jump to Turn"),
-            subtitle = tr("共 ${userTurnAnchors.size} 轮对话 · 点按平滑跳转", "${userTurnAnchors.size} turns · Tap to jump"),
-            icon = Lucide.History,
-            onDismiss = { showTurnJumperSheet = false },
-        ) {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 140.dp, max = 440.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+    // --- Single Mutually Exclusive Modal Coordinator (Zero overlapping sheets / Z-order traps) ---
+    when (val modal = activeModal) {
+        CodexChatModal.None -> Unit
+
+        is CodexChatModal.SessionControl -> {
+            CodexSessionControlSheet(
+                initialTab = modal.initialTab,
+                session = session,
+                chatUi = ui,
+                hostStatus = hostStatus,
+                runtimeState = runtimeState,
+                haptics = haptics,
+                controller = controller,
+                onOpenModelsScreen = {
+                    CodexModalCoordinator.shared.dismiss()
+                    onOpenModelsScreen()
+                },
+                onOpenSettings = {
+                    CodexModalCoordinator.shared.dismiss()
+                    onOpenSettings()
+                },
+                onDismiss = { CodexModalCoordinator.shared.dismiss() },
+            )
+        }
+
+        is CodexChatModal.AttachPicker -> {
+            CodexAttachPickerSheet(
+                initialTab = modal.initialTab,
+                session = session,
+                chatUi = ui,
+                controller = controller,
+                onPickPhoto = {
+                    CodexModalCoordinator.shared.dismiss()
+                    photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                    )
+                },
+                onDismiss = { CodexModalCoordinator.shared.dismiss() },
+            )
+        }
+
+        is CodexChatModal.SideChat -> {
+            CodexSideChatSheet(
+                parentThreadId = session.activeThreadId,
+                activeCwd = session.activeCwd,
+                holder = sideChatHolder,
+                capabilities = capabilities,
+                initialPrompt = modal.initialPrompt,
+                onInjectIntoMainComposer = { question ->
+                    CodexModalCoordinator.shared.dismiss()
+                    controller.injectIntoDraft(question)
+                },
+                onDismiss = { CodexModalCoordinator.shared.dismiss() },
+            )
+        }
+
+        is CodexChatModal.AgentsCenter -> {
+            CodexAgentsCenterSheet(
+                session = session,
+                ui = ui,
+                initialTab = modal.initialTab,
+                capabilities = capabilities,
+                onSelectThread = { tid -> controller.openThread(tid) },
+                onInterruptSubAgent = { subId -> controller.interruptSubAgentThread(subId) },
+                onRefreshSubAgents = { rootId -> controller.refreshSubAgentsForThread(rootId) },
+                onUnsubscribeSubAgent = { subId -> controller.unsubscribeThread(subId) },
+                onDismiss = { CodexModalCoordinator.shared.dismiss() },
+            )
+        }
+
+        CodexChatModal.RealtimeVoice -> {
+            CodexRealtimeVoiceSheet(
+                session = session,
+                onDismiss = { CodexModalCoordinator.shared.dismiss() },
+            )
+        }
+
+        is CodexChatModal.GoalEditor -> {
+            ComposerGoalEditorDialog(
+                initialObjective = modal.initialObjective.ifBlank { session.goal?.objective.orEmpty() },
+                onSave = { objective ->
+                    controller.setGoal(objective, ctx)
+                    CodexModalCoordinator.shared.dismiss()
+                },
+                onDismiss = { CodexModalCoordinator.shared.dismiss() },
+            )
+        }
+
+        CodexChatModal.TurnTimeline -> {
+            var timelineEntries by remember(session.activeThreadId) {
+                mutableStateOf<List<ThreadTimelineEntry>>(emptyList())
+            }
+            LaunchedEffect(session.activeThreadId) {
+                controller.loadThreadTimeline { timelineEntries = it }
+            }
+            CodexExpressiveSheet(
+                title = tr("对话时间线与轮次导航", "Turn Timeline"),
+                subtitle = tr(
+                    "共 ${userTurnAnchors.size} 轮对话 · 点按平滑跳转",
+                    "${userTurnAnchors.size} turns · Tap to jump",
+                ),
+                onDismiss = { CodexModalCoordinator.shared.dismiss() },
             ) {
-                items(userTurnAnchors.size, key = { userTurnAnchors[it].first }) { idx ->
-                    val (feedIndex, previewText) = userTurnAnchors[idx]
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(codexSquircle(12.dp))
-                            .background(p.surface)
-                            .border(0.5.dp, p.borderLight, codexSquircle(12.dp))
-                            .clickable {
-                                showTurnJumperSheet = false
-                                scope.launch {
-                                    val targetIdx = feedIndex + (if (hasLoadEarlier) 1 else 0)
-                                    listState.animateScrollToItem(targetIdx.coerceAtLeast(0))
-                                }
-                            }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        CodexDesktopKbdBadge(text = "#${idx + 1}", accent = true)
-                        Text(
-                            text = previewText,
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
-                            color = p.ink,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Icon(Lucide.ChevronRight, null, tint = p.inkMuted, modifier = Modifier.size(14.dp))
-                    }
-                }
-            }
-        }
-    }
-    // --- Clean Thread, Git Branches & Worktrees, Background Terminals & Remote Host Sheet ---
-    if (showExecutionSheet) {
-        CodexExecutionSheet(
-            session = session,
-            hostStatus = hostStatus,
-            runtimeState = runtimeState,
-            onReconnectLocal = {
-                showExecutionSheet = false
-                CodexRuntimeController.shared.boot(ctx)
-            },
-            onConnectRemote = { wsUrl, token ->
-                showExecutionSheet = false
-                scope.launch { CodexAppServerHost.shared.connectRemote(ctx, wsUrl, token) }
-            },
-            onStartReview = {
-                showExecutionSheet = false
-                controller.startUncommittedCodeReview()
-            },
-            onCompact = {
-                showExecutionSheet = false
-                controller.compactActiveThread()
-            },
-            onRenameThread = { newName ->
-                controller.renameActiveThread(newName)
-            },
-            onForkThread = {
-                showExecutionSheet = false
-                controller.forkActiveThread(ctx)
-            },
-            onSwitchWorkspaceCwd = { newCwd ->
-                controller.updateActiveThreadCwd(newCwd)
-            },
-            onOpenNewThreadInCwd = { newCwd ->
-                showExecutionSheet = false
-                controller.startNewThread(ctx, cwdOverride = newCwd)
-            },
-            onOpenRuntimeSettings = {
-                showExecutionSheet = false
-                onOpenSettings()
-            },
-            onDismiss = { showExecutionSheet = false },
-        )
-    }
-
-    // --- Genuine Ephemeral-Fork Side Chat Half-Sheet (1:1 Codex Desktop) ---
-    if (showSideChatSheet) {
-        CodexSideChatSheet(
-            parentThreadId = session.activeThreadId,
-            activeCwd = session.activeCwd,
-            holder = sideChatHolder,
-            capabilities = capabilities,
-            initialPrompt = pendingSidePrompt,
-            onInjectIntoMainComposer = { question ->
-                showSideChatSheet = false
-                controller.injectIntoDraft(question)
-            },
-            onDismiss = {
-                pendingSidePrompt = null
-                showSideChatSheet = false
-            },
-        )
-    }
-
-    // --- GPT-Live Realtime Voice Session Sheet ---
-    if (showRealtimeVoiceSheet) {
-        CodexRealtimeVoiceSheet(
-            session = session,
-            onDismiss = { showRealtimeVoiceSheet = false },
-        )
-    }
-
-    // --- 1:1 Codex CLI/Desktop Subagents Switcher (/subagents) & Command Center (/agents) ---
-    if (ui.showAttachmentsSheet) {
-        var newAttTitle by remember { mutableStateOf("") }
-        var newAttNote by remember { mutableStateOf("") }
-        val imageItems = remember(session.items) {
-            session.items.filter { !it.imageData.isNullOrBlank() || !it.savedImagePath.isNullOrBlank() || it.attachments.any { a -> a.kind == "image" } }
-        }
-        CodexDesktopSheet(
-            title = tr("线程附件与护航审查", "Thread Attachments & Review"),
-            subtitle = tr("持久化上下文附件（thread/attachment/*）、历史图片与 Guardian 安全审查", "Persistent thread attachments, history images & Guardian review"),
-            icon = Lucide.Paperclip,
-            onDismiss = { controller.dismissAttachmentsSheet() },
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                // Add new persistent attachment
-                app.codex.ui.models.CodexInsetField(
-                    value = newAttTitle,
-                    onValueChange = { newAttTitle = it },
-                    placeholder = tr("附件标题（如 API 规范 / 约束备忘）", "Attachment title (e.g. API Spec / Constraint)"),
-                    monospace = false,
-                    clearable = true,
-                )
-                app.codex.ui.models.CodexInsetField(
-                    value = newAttNote,
-                    onValueChange = { newAttNote = it },
-                    placeholder = tr("附件内容（可选）", "Attachment content (optional)"),
-                    monospace = false,
-                    singleLine = false,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    app.codex.ui.models.PrimaryAction(
-                        text = tr("添加持久附件", "Add Attachment"),
-                        enabled = newAttTitle.isNotBlank() && session.activeThreadId != null,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            controller.addThreadAttachment(newAttTitle, newAttNote)
-                            newAttTitle = ""
-                            newAttNote = ""
-                        },
-                    )
-                    app.codex.ui.models.SecondaryAction(
-                        text = tr("Guardian 审查", "Guardian Review"),
-                        enabled = session.activeThreadId != null,
-                        onClick = { controller.runGuardianReview() },
-                    )
-                }
-                ui.guardianReviewSummary?.let { verdict ->
-                    Text(
-                        text = tr("Guardian 审查结果：$verdict", "Guardian Review: $verdict"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = p.accent,
-                    )
-                }
-                ui.inspectedImageSummary?.let { imgInfo ->
-                    Text(
-                        text = imgInfo,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = p.success,
-                    )
-                }
-                if (ui.threadAttachments.isEmpty()) {
-                    Text(
-                        text = tr("当前线程暂无持久附件", "No persistent attachments on this thread yet"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = p.inkMuted,
-                    )
-                } else {
-                    ui.threadAttachments.forEach { att ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(p.surfaceWell)
-                                .border(0.5.dp, p.border, RoundedCornerShape(10.dp))
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    text = att.identityKey.ifBlank { att.attachmentType },
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = p.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = att.payload.toString().take(90),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = p.inkMuted,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            IconButton(onClick = { controller.removeThreadAttachment(att) }) {
-                                Icon(Lucide.Trash2, tr("移除", "Remove"), tint = p.danger, modifier = Modifier.size(16.dp))
-                            }
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 160.dp, max = 460.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (userTurnAnchors.isNotEmpty()) {
+                        item {
+                            CodexSectionTitle(tr("消息锚点", "Turn Anchors"))
+                        }
+                        items(userTurnAnchors.size, key = { "anchor_${userTurnAnchors[it].first}" }) { idx ->
+                            val (feedIndex, previewText) = userTurnAnchors[idx]
+                            CodexExpressiveRow(
+                                title = previewText,
+                                subtitle = tr("第 ${idx + 1} 轮对话", "Turn #${idx + 1}"),
+                                icon = Lucide.History,
+                                trailing = {
+                                    Icon(Lucide.ChevronRight, null, tint = p.inkMuted, modifier = Modifier.size(15.dp))
+                                },
+                                onClick = {
+                                    CodexModalCoordinator.shared.dismiss()
+                                    scope.launch {
+                                        val targetIdx = feedIndex + (if (hasLoadEarlier) 1 else 0)
+                                        listState.animateScrollToItem(targetIdx.coerceAtLeast(0))
+                                    }
+                                },
+                            )
                         }
                     }
-                }
-                if (imageItems.isNotEmpty()) {
-                    Text(
-                        text = tr("线程历史图片（${imageItems.size}）— 点击校验读取", "Thread History Images (${imageItems.size}) — tap to verify"),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = p.inkSecondary,
-                    )
-                    imageItems.take(6).forEach { imgItem ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(p.surfaceWell)
-                                .clickable {
-                                    controller.inspectThreadImage(
-                                        turnId = imgItem.turnId.orEmpty(),
-                                        itemId = imgItem.id,
-                                        index = 0,
-                                    )
-                                }
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = imgItem.savedImagePath?.substringAfterLast('/') ?: imgItem.id.take(16),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = p.ink,
-                            )
-                            Text(
-                                text = tr("读取图片", "Read Image"),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = p.accent,
+                    if (timelineEntries.isNotEmpty()) {
+                        item {
+                            CodexSectionTitle(tr("服务端时间线 (thread/timeline/list)", "Server Timeline"))
+                        }
+                        items(timelineEntries, key = { "tl_${it.id}" }) { entry ->
+                            CodexExpressiveRow(
+                                title = entry.label,
+                                subtitle = listOfNotNull(entry.turnId?.take(12), entry.status).joinToString(" · ").ifBlank { null },
+                                onClick = {
+                                    entry.turnId?.let { tid ->
+                                        controller.loadThreadItemsPage(turnId = tid)
+                                    }
+                                },
                             )
                         }
                     }
                 }
             }
         }
-    }
 
-    if (showAgentsCenterSheet) {
-        CodexAgentsCenterSheet(
-            session = session,
-            ui = ui,
-            initialTab = agentsCenterInitialTab,
-            capabilities = capabilities,
-            onSelectThread = { tid -> controller.openThread(tid) },
-            onInterruptSubAgent = { subId -> controller.interruptSubAgentThread(subId) },
-            onRefreshSubAgents = { rootId -> controller.refreshSubAgentsForThread(rootId) },
-            onDismiss = { showAgentsCenterSheet = false },
-        )
+        CodexChatModal.CommandPalette -> {
+            LaunchedEffect(Unit) {
+                CodexModalCoordinator.shared.dismiss()
+                onOpenCommandPalette()
+            }
+        }
     }
 }
 

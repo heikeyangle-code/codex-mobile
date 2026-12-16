@@ -479,8 +479,13 @@ fun CodexChatController.clearGoal() {
 
 fun CodexChatController.respondCommandApproval(id: RequestId, decision: CommandExecutionApprovalDecision) {
     val client = CodexAppServerHost.shared.client ?: return
+    val isLegacy = session.value.pendingRequests.firstOrNull { it.id == id }?.kind ==
+        app.codex.protocol.ServerRequestKind.LegacyExecCommandApproval
     controllerScope.launch {
-        runCatching { client.respondCommandApproval(id, decision) }
+        runCatching {
+            if (isLegacy) client.respondLegacyCommandApproval(id, decision)
+            else client.respondCommandApproval(id, decision)
+        }
             .onSuccess { CodexAppServerHost.shared.updateSession { CodexStateReducer.onServerRequestAnswered(it, id) } }
             .onFailure { setError(it.message) }
     }
@@ -488,8 +493,24 @@ fun CodexChatController.respondCommandApproval(id: RequestId, decision: CommandE
 
 fun CodexChatController.respondFileChangeApproval(id: RequestId, decision: FileChangeApprovalDecision) {
     val client = CodexAppServerHost.shared.client ?: return
+    val isLegacy = session.value.pendingRequests.firstOrNull { it.id == id }?.kind ==
+        app.codex.protocol.ServerRequestKind.LegacyApplyPatchApproval
     controllerScope.launch {
-        runCatching { client.respondFileChangeApproval(id, decision) }
+        runCatching {
+            if (isLegacy) client.respondLegacyFileChangeApproval(id, decision)
+            else client.respondFileChangeApproval(id, decision)
+        }
+            .onSuccess { CodexAppServerHost.shared.updateSession { CodexStateReducer.onServerRequestAnswered(it, id) } }
+            .onFailure { setError(it.message) }
+    }
+}
+
+fun CodexChatController.rejectUnknownServerRequest(id: RequestId, reason: String = "Unsupported request on mobile client") {
+    val client = CodexAppServerHost.shared.client ?: return
+    controllerScope.launch {
+        runCatching {
+            client.rpc.rejectServerRequest(id, app.codex.protocol.RpcErrorCodes.METHOD_NOT_FOUND, reason)
+        }
             .onSuccess { CodexAppServerHost.shared.updateSession { CodexStateReducer.onServerRequestAnswered(it, id) } }
             .onFailure { setError(it.message) }
     }

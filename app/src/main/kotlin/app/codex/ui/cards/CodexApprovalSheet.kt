@@ -114,8 +114,9 @@ fun CodexApprovalCalloutCard(
     onToolUserInput: (Map<String, List<String>>) -> Unit,
     onMcpElicitation: (McpElicitationAction, JsonElement?) -> Unit,
     onPermissionsDecision: (JsonObject, PermissionGrantScope?) -> Unit,
-    onDynamicToolResponse: ((success: Boolean, outputText: String) -> Unit)? = null,
+    onDynamicToolResponse: (success: Boolean, outputText: String) -> Unit = { _, _ -> },
     onUserVerification: ((serverName: String, challenge: JsonObject?) -> Unit)? = null,
+    onRejectUnknown: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val p = LocalCodexPalette.current
@@ -135,12 +136,11 @@ fun CodexApprovalCalloutCard(
     val safeToolUserInput: (Map<String, List<String>>) -> Unit = { ans -> guardSubmit { onToolUserInput(ans) } }
     val safeMcpElicitation: (McpElicitationAction, JsonElement?) -> Unit = { act, el -> guardSubmit { onMcpElicitation(act, el) } }
     val safePermissionsDecision: (JsonObject, PermissionGrantScope?) -> Unit = { perm, sc -> guardSubmit { onPermissionsDecision(perm, sc) } }
-    val safeDynamicToolResponse: ((Boolean, String) -> Unit)? = onDynamicToolResponse?.let { cb ->
-        { ok, out -> guardSubmit { cb(ok, out) } }
-    }
+    val safeDynamicToolResponse: (Boolean, String) -> Unit = { ok, out -> guardSubmit { onDynamicToolResponse(ok, out) } }
     val safeUserVerification: ((String, JsonObject?) -> Unit)? = onUserVerification?.let { cb ->
         { srv, ch -> guardSubmit { cb(srv, ch) } }
     }
+    val safeRejectUnknown: () -> Unit = { guardSubmit { onRejectUnknown?.invoke() } }
 
     Column(
         modifier = modifier
@@ -642,14 +642,18 @@ fun CodexApprovalCalloutCard(
                     }
                 }
                 Spacer(Modifier.height(10.dp))
+                val canSubmitInput = parsed.questions.isEmpty() || parsed.questions.all { q ->
+                    !answers[q.id].isNullOrBlank()
+                }
                 Button(
                     onClick = {
                         haptics.approveConfirm()
                         val mapped = parsed.questions.associate { q ->
-                            q.id to listOf(answers[q.id].orEmpty())
+                            q.id to listOf(answers[q.id].orEmpty().trim())
                         }
                         safeToolUserInput(mapped)
                     },
+                    enabled = canSubmitInput,
                     colors = ButtonDefaults.buttonColors(containerColor = p.ctaBg, contentColor = p.ctaInk),
                     shape = codexSquircle(CodexRadii.Button),
                     modifier = Modifier.fillMaxWidth(),
@@ -701,7 +705,7 @@ fun CodexApprovalCalloutCard(
                     Button(
                         onClick = {
                             haptics.approveConfirm()
-                            safeDynamicToolResponse?.invoke(true, outputDraft.ifBlank { "{}" })
+                            safeDynamicToolResponse(true, outputDraft.ifBlank { "{}" })
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = p.ctaBg, contentColor = p.ctaInk),
                         shape = codexSquircle(CodexRadii.Button),
@@ -712,7 +716,7 @@ fun CodexApprovalCalloutCard(
                     OutlinedButton(
                         onClick = {
                             haptics.declineReject()
-                            safeDynamicToolResponse?.invoke(false, tr("用户拒绝了动态工具调用", "Dynamic tool declined by user"))
+                            safeDynamicToolResponse(false, tr("用户拒绝了动态工具调用", "Dynamic tool declined by user"))
                         },
                         shape = codexSquircle(CodexRadii.Button),
                     ) {
@@ -934,10 +938,18 @@ fun CodexApprovalCalloutCard(
                     ) {
                         Text(tr("拒绝", "Decline"), color = p.danger)
                     }
+                    TextButton(
+                        onClick = {
+                            haptics.declineReject()
+                            safeMcpElicitation(McpElicitationAction.Cancel, null)
+                        },
+                    ) {
+                        Text(tr("取消", "Cancel"), color = p.inkMuted)
+                    }
                 }
             }
 
-            else -> {
+            ServerRequestKind.PermissionsApproval -> {
                 val perms = paramsObj["permissions"] as? JsonObject ?: JsonObject(emptyMap())
                 val reason = paramsObj["reason"]?.jsonPrimitive?.contentOrNull ?: request.method
                 val permSummary = remember(perms) { summarizePermissions(perms) }
@@ -1000,6 +1012,34 @@ fun CodexApprovalCalloutCard(
                     ) {
                         Text(tr("拒绝", "Decline"), color = p.danger)
                     }
+                }
+            }
+
+            ServerRequestKind.ChatgptAuthTokensRefresh,
+            ServerRequestKind.AttestationGenerate,
+            ServerRequestKind.Unknown -> {
+                ApprovalHeader(
+                    icon = Lucide.ShieldAlert,
+                    title = tr("服务端协议请求", "Server Protocol Request"),
+                    pendingCount = pendingCount,
+                    tint = p.warning,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = request.method,
+                    style = CodexTabularMonoStyle.copy(fontSize = 11.5.sp),
+                    color = p.inkSecondary,
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = {
+                        haptics.declineReject()
+                        safeRejectUnknown()
+                    },
+                    shape = codexSquircle(CodexRadii.Button),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(tr("安全拒绝此请求", "Reject Request Safely"), color = p.danger)
                 }
             }
         }
