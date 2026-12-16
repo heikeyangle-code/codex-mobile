@@ -2,18 +2,24 @@ package app.codex.models
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.os.SystemClock
 import android.util.Log
+import app.codex.core.runtime.ChrootCommand
 import app.codex.core.runtime.CodexConfigBootstrapper
 import app.codex.core.runtime.GuestCommandLine
 import app.codex.core.runtime.GuestEngine
+import app.codex.core.runtime.GuestIsolation
 import app.codex.core.runtime.GuestTreeReaper
 import app.codex.core.runtime.PersistentProcessSpawner
+import app.codex.core.runtime.ProrootLaunchHandle
 import app.codex.core.runtime.RuntimePaths
 import app.codex.core.runtime.RuntimePreferences
+import app.codex.core.runtime.RuntimeProcessLease
 import app.codex.core.runtime.termux.GuestSystem
 import app.codex.core.runtime.termux.TermuxEnvironment
 import app.codex.protocol.ConfigEdit
 import app.codex.protocol.MergeStrategy
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,6 +32,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -111,11 +118,27 @@ object ChannelBRepository {
 
     private var gatewayProcess: Process? = null
     private var gatewayPid: Int = -1
+    private var gatewayStartTime: Long? = null
+    private var gatewayProrootHandle: ProrootLaunchHandle? = null
+    private var gatewayLeaseDir: File? = null
+    private var activeGatewaySystem: GuestSystem? = null
+    private var activeGatewayEngine: GuestEngine? = null
     private var lastGatewayPort: Int? = null
     private var lastGatewayToken: String? = null
     private var activeGatewayProxySignature: String? = null
     private var gatewayDrainJob: Job? = null
     private val gatewayLogs = CopyOnWriteArrayList<String>()
+
+    private data class ProxyProbeCache(
+        val key: String,
+        val reachable: Boolean,
+        val checkedAtMs: Long,
+    )
+
+    @Volatile
+    private var proxyProbeCache: ProxyProbeCache? = null
+    private const val PROXY_CACHE_TTL_MS = 15_000L
+    private const val ASSETS_STAMP_FILE = ".gateway-assets.stamp"
 
     fun channelBDir(context: Context): File =
         File(runtimePaths(context).layout().hostCodexHome, DIR_NAME)
@@ -562,8 +585,10 @@ object ChannelBRepository {
         )
     }
 
-    suspend fun stopGateway() = mutex.withLock {
-        stopGatewayLocked()
+    suspend fun stopGateway(clearState: Boolean = false) = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            stopGatewayLocked(clearState = clearState)
+        }
     }
 
     fun codexProviderIdFor(providerId: String): String {
@@ -578,40 +603,46 @@ object ChannelBRepository {
         engineOverride: GuestEngine? = null,
     ): GatewayState {
         val app = context.applicationContext
-        val proxyEnv = withContext(Dispatchers.IO) { resolveSystemProxyEnv(app) }
-        val proxySig = proxyEnv["HTTP_PROXY"].orEmpty()
-
-        val current = _gatewayState.value
-        val currentPort = current.port
-        if (current.running && currentPort != null && gatewayProcess?.isAlive == true && activeGatewayProxySignature == proxySig) {
-            val healthy = withContext(Dispatchers.IO) { isGatewayHealthy(currentPort) }
-            if (healthy) return current
-            Log.w(TAG, "Channel B gateway on 127.0.0.1:$currentPort failed /healthz; restarting")
-        }
-        if (gatewayProcess?.isAlive == true && activeGatewayProxySignature != proxySig) {
-            Log.i(TAG, "System proxy changed ($activeGatewayProxySignature -> $proxySig); restarting Channel B gateway")
-        }
-        val prevPort = current.port ?: lastGatewayPort
-        val prevToken = current.token ?: lastGatewayToken
-        stopGatewayLocked()
         val prefs = RuntimePreferences.get(app)
         val system = systemOverride ?: prefs.selectedSystem
         val preferredEngine = engineOverride ?: prefs.selectedEngine
         val paths = pathsOverride ?: runtimePaths(app, system)
         val layout = paths.layoutFor(system)
+        val proxyEnv = withContext(Dispatchers.IO) { resolveSystemProxyEnv(app) }
+        val proxySig = proxyEnv["HTTP_PROXY"].orEmpty()
+
+        val current = _gatewayState.value
+        val currentPort = current.port
+        val sameTarget = activeGatewaySystem == system &&
+            (system == GuestSystem.Termux || activeGatewayEngine == preferredEngine)
+        if (current.running && currentPort != null && gatewayProcess?.isAlive == true &&
+            activeGatewayProxySignature == proxySig && sameTarget
+        ) {
+            val healthy = withContext(Dispatchers.IO) { isGatewayHealthy(currentPort) }
+            if (healthy) return current
+            Log.w(TAG, "Channel B gateway on 127.0.0.1:$currentPort failed /healthz; restarting")
+        }
+        val systemChanged = activeGatewaySystem != null && activeGatewaySystem != system
+        if (gatewayProcess?.isAlive == true && (!sameTarget || activeGatewayProxySignature != proxySig)) {
+            Log.i(
+                TAG,
+                "Restarting Channel B gateway (system=${activeGatewaySystem}->$system, " +
+                    "engine=${activeGatewayEngine}->$preferredEngine, proxy=$activeGatewayProxySignature->$proxySig)",
+            )
+        }
+        val prevPort = if (systemChanged) null else (current.port ?: lastGatewayPort)
+        val prevToken = if (systemChanged) null else (current.token ?: lastGatewayToken)
+        withContext(Dispatchers.IO) {
+            stopGatewayLocked(clearState = systemChanged)
+            GuestTreeReaper.reapOrphanLease(layout.hostLeaseDir, RuntimeProcessLease.ROLE_CHANNEL_B_GATEWAY)
+        }
 
         val hostGatewayDir = when (system) {
             GuestSystem.Ubuntu -> File(paths.rootfs, "opt/codex/gateway")
             GuestSystem.Termux -> paths.termux.gatewayDir
         }
         withContext(Dispatchers.IO) {
-            hostGatewayDir.mkdirs()
-            File(layout.hostCodexHome, DIR_NAME).mkdirs()
-            for (name in GATEWAY_ASSETS) {
-                app.assets.open("gateway/$name").use { inp ->
-                    File(hostGatewayDir, name).outputStream().use { out -> inp.copyTo(out) }
-                }
-            }
+            syncGatewayAssetsIfNeeded(app, hostGatewayDir, layout.hostCodexHome)
         }
 
         val enginesToTry: List<GuestEngine> = when (system) {
@@ -631,6 +662,11 @@ object ChannelBRepository {
             val guestDataDir = "${layout.guestCodexHome}/$DIR_NAME"
             val guestConfigPath = "$guestDataDir/$MODELS_FILE"
             val guestServerJs = "${layout.guestGatewayDir}/server.mjs"
+            val launchToken = if (system == GuestSystem.Ubuntu && candidateEngine == GuestEngine.Proroot) {
+                java.util.UUID.randomUUID().toString()
+            } else {
+                null
+            }
             val extraEnv = buildMap {
                 put("CODEX_GATEWAY_PORT", port.toString())
                 put("CODEX_GATEWAY_TOKEN", token)
@@ -640,9 +676,15 @@ object ChannelBRepository {
                 put("NO_PROXY", "127.0.0.1,localhost,::1")
                 put("no_proxy", "127.0.0.1,localhost,::1")
                 put("NODE_USE_ENV_PROXY", if (proxyEnv.isNotEmpty()) "1" else "0")
+                if (launchToken != null) put(ProrootLaunchHandle.TOKEN_ENV, launchToken)
                 putAll(proxyEnv)
             }
             val guestArgv = listOf(layout.guestNode, guestServerJs)
+            val prorootHandle = if (system == GuestSystem.Ubuntu && candidateEngine == GuestEngine.Proroot) {
+                runCatching { ProrootLaunchHandle.arm(paths.prorootTmpDir(), launchToken) }.getOrNull()
+            } else {
+                null
+            }
             val builder = when (system) {
                 GuestSystem.Termux -> TermuxEnvironment.configureProcessBuilder(
                     ProcessBuilder(guestArgv),
@@ -660,24 +702,45 @@ object ChannelBRepository {
                         storage = null,
                         extraEnv = extraEnv,
                     )
-                    val env = GuestCommandLine.environment(paths, candidateEngine, extraEnv)
-                    ProcessBuilder(argv).apply {
-                        directory(GuestCommandLine.hostCwd(paths, candidateEngine).apply { mkdirs() })
-                        environment().putAll(env)
-                    }
+                    GuestIsolation.configureUbuntuProcessBuilder(
+                        builder = ProcessBuilder(argv),
+                        paths = paths,
+                        engine = candidateEngine,
+                        extraEnv = extraEnv,
+                    )
                 }
             }
             builder.redirectErrorStream(true)
 
             val proc = PersistentProcessSpawner.start(builder)
+            val resolvedPid = prorootHandle?.resolveLauncherPid(timeoutMs = 350L, process = proc)
+                ?: GuestIsolation.extractProcessPid(proc)
+                ?: -1
+            val startTime = prorootHandle?.launcherStartTime
+                ?: if (resolvedPid > 0) GuestIsolation.readProcStartTime(resolvedPid) else null
+
             gatewayProcess = proc
-            gatewayPid = runCatching {
-                val f = proc.javaClass.getDeclaredField("pid")
-                f.isAccessible = true
-                f.getInt(proc)
-            }.getOrDefault(-1)
+            gatewayPid = resolvedPid
+            gatewayStartTime = startTime
+            gatewayProrootHandle = prorootHandle
+            gatewayLeaseDir = layout.hostLeaseDir
+
+            if (resolvedPid > 0) {
+                RuntimeProcessLease.write(
+                    leaseDir = layout.hostLeaseDir,
+                    role = RuntimeProcessLease.ROLE_CHANNEL_B_GATEWAY,
+                    record = RuntimeProcessLease.Record(
+                        pid = resolvedPid,
+                        startTime = startTime,
+                        port = port,
+                        system = system.name.lowercase(),
+                        engine = candidateEngine.name.lowercase(),
+                    ),
+                )
+            }
 
             gatewayLogs.clear()
+            val readyHint = CompletableDeferred<Unit>()
             gatewayDrainJob = scope.launch {
                 runCatching {
                     BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8)).use { reader ->
@@ -686,24 +749,39 @@ object ChannelBRepository {
                             if (gatewayLogs.size >= 40) gatewayLogs.removeAt(0)
                             gatewayLogs.add(line)
                             Log.d(TAG, "[gw] $line")
+                            if (!readyHint.isCompleted &&
+                                (line.contains("127.0.0.1:$port") || line.contains("listening", ignoreCase = true))
+                            ) {
+                                readyHint.complete(Unit)
+                            }
                         }
                     }
                 }
             }
 
-            val deadline = System.currentTimeMillis() + 14_000L
+            val deadline = SystemClock.elapsedRealtime() + 14_000L
             var ready = false
-            while (System.currentTimeMillis() < deadline) {
+            var attempt = 0
+            while (SystemClock.elapsedRealtime() < deadline) {
                 if (!proc.isAlive) break
-                ready = withContext(Dispatchers.IO) { isGatewayHealthy(port) }
+                ready = withContext(Dispatchers.IO) { isGatewayHealthy(port, timeoutMs = 220) }
                 if (ready) break
-                delay(120)
+                val stepMs = when {
+                    attempt < 4 -> 20L
+                    attempt < 10 -> 35L
+                    attempt < 20 -> 60L
+                    else -> 100L
+                }
+                attempt++
+                withTimeoutOrNull(stepMs) { readyHint.await() }
             }
 
             if (ready) {
                 val endpointChanged = prevPort != port || prevToken != token
                 lastGatewayPort = port
                 lastGatewayToken = token
+                activeGatewaySystem = system
+                activeGatewayEngine = candidateEngine
                 activeGatewayProxySignature = proxySig
                 if (endpointChanged) {
                     withContext(Dispatchers.IO) {
@@ -718,11 +796,35 @@ object ChannelBRepository {
             val tail = gatewayLogs.takeLast(8).joinToString(" | ")
             lastErr = "Gateway failed ($candidateEngine, 127.0.0.1:$port)${if (tail.isNotBlank()) ": $tail" else ""}"
             Log.w(TAG, lastErr)
-            stopGatewayLocked()
+            withContext(Dispatchers.IO) { stopGatewayLocked(clearState = false) }
         }
 
         _gatewayState.value = GatewayState(running = false, error = lastErr)
         error(lastErr)
+    }
+
+    private fun syncGatewayAssetsIfNeeded(app: Context, hostGatewayDir: File, hostCodexHome: File) {
+        hostGatewayDir.mkdirs()
+        File(hostCodexHome, DIR_NAME).mkdirs()
+        val expectedStamp = buildGatewayAssetStamp(app)
+        val stampFile = File(hostGatewayDir, ASSETS_STAMP_FILE)
+        val currentStamp = runCatching { stampFile.readText().trim() }.getOrNull()
+        val allPresent = currentStamp == expectedStamp &&
+            GATEWAY_ASSETS.all { File(hostGatewayDir, it).let { f -> f.isFile && f.length() > 0L } }
+        if (allPresent) return
+        for (name in GATEWAY_ASSETS) {
+            app.assets.open("gateway/$name").use { inp ->
+                File(hostGatewayDir, name).outputStream().use { out -> inp.copyTo(out) }
+            }
+        }
+        runCatching { stampFile.writeText("$expectedStamp\n") }
+    }
+
+    private fun buildGatewayAssetStamp(app: Context): String {
+        val pkg = runCatching { app.packageManager.getPackageInfo(app.packageName, 0) }.getOrNull()
+        val lastUpdate = pkg?.lastUpdateTime ?: 0L
+        val versionName = pkg?.versionName ?: "0"
+        return "$versionName:$lastUpdate:${GATEWAY_ASSETS.size}"
     }
 
     private fun allocateLoopbackPort(preferredPort: Int?): Int {
@@ -785,15 +887,40 @@ object ChannelBRepository {
         }
     }
 
-    private fun stopGatewayLocked() {
+    private fun stopGatewayLocked(clearState: Boolean = false) {
         gatewayDrainJob?.cancel()
         gatewayDrainJob = null
+        val proc = gatewayProcess
         val pid = gatewayPid
-        gatewayPid = -1
-        activeGatewayProxySignature = null
-        runCatching { gatewayProcess?.destroy() }
-        if (pid > 0) runCatching { GuestTreeReaper.reap(pid) }
+        val startTime = gatewayStartTime
+        val prorootHandle = gatewayProrootHandle
+        val leaseDir = gatewayLeaseDir
         gatewayProcess = null
+        gatewayPid = -1
+        gatewayStartTime = null
+        gatewayProrootHandle = null
+        gatewayLeaseDir = null
+        activeGatewayProxySignature = null
+        activeGatewaySystem = null
+        activeGatewayEngine = null
+        GuestTreeReaper.reapProcessSafely(
+            process = proc,
+            pid = pid,
+            expectedStartTime = startTime,
+            termTimeoutMs = 1_200L,
+            killTimeoutMs = 800L,
+        )
+        runCatching { prorootHandle?.deleteConfig() }
+        if (leaseDir != null) {
+            RuntimeProcessLease.clear(leaseDir, RuntimeProcessLease.ROLE_CHANNEL_B_GATEWAY)
+        }
+        if (clearState) {
+            lastGatewayPort = null
+            lastGatewayToken = null
+            _catalog.value = null
+            _providers.value = emptyList()
+            _prefs.value = ChannelBGatewayClient.PiPrefsSnapshot()
+        }
         _gatewayState.value = GatewayState(running = false)
     }
 
@@ -902,17 +1029,17 @@ object ChannelBRepository {
         GuestEngine.Tawcroot -> paths.missingTawcrootComponents().isEmpty()
         GuestEngine.Proroot -> paths.missingProrootComponents().isEmpty()
         GuestEngine.Proot -> paths.prootBinary().isFile && paths.prootLoader().isFile
-        GuestEngine.Chroot -> false
+        GuestEngine.Chroot -> ChrootCommand.isRootAvailable()
     }
 
-    internal fun resolveSystemProxyEnv(context: Context): Map<String, String> {
+    internal fun resolveSystemProxyEnv(context: Context, forceProbe: Boolean = false): Map<String, String> {
         val cm = runCatching { context.getSystemService(ConnectivityManager::class.java) }.getOrNull()
             ?: return emptyMap()
         val info = runCatching { cm.defaultProxy }.getOrNull() ?: return emptyMap()
         val host = info.host?.takeIf { it.isNotBlank() } ?: return emptyMap()
         val port = info.port
         if (port <= 0) return emptyMap()
-        if (!isProxyReachable(host, port)) {
+        if (!isProxyReachableCached(host, port, forceProbe = forceProbe)) {
             Log.w(TAG, "System proxy $host:$port is unreachable; bypassing proxy for direct connection")
             return emptyMap()
         }
@@ -928,18 +1055,40 @@ object ChannelBRepository {
         )
     }
 
-    private fun isProxyReachable(host: String, port: Int, timeoutMs: Int = 350): Boolean {
-        repeat(2) { attempt ->
-            val ok = runCatching {
+    internal fun invalidateProxyProbeCache() {
+        proxyProbeCache = null
+    }
+
+    private fun isProxyReachableCached(host: String, port: Int, forceProbe: Boolean = false): Boolean {
+        val key = "$host:$port"
+        val now = SystemClock.elapsedRealtime()
+        val cached = proxyProbeCache
+        if (!forceProbe && cached != null && cached.key == key && (now - cached.checkedAtMs) < PROXY_CACHE_TTL_MS) {
+            return cached.reachable
+        }
+        val reachable = isProxyReachable(host, port)
+        proxyProbeCache = ProxyProbeCache(key = key, reachable = reachable, checkedAtMs = SystemClock.elapsedRealtime())
+        return reachable
+    }
+
+    private fun isProxyReachable(host: String, port: Int, timeoutMs: Int = 180): Boolean {
+        return try {
+            Socket().use { s ->
+                s.connect(InetSocketAddress(host, port), timeoutMs)
+            }
+            true
+        } catch (_: java.net.ConnectException) {
+            // Fast fail on immediate ECONNREFUSED without sleeping.
+            false
+        } catch (_: Throwable) {
+            // Retry once on transient timeout/reset.
+            runCatching {
                 Socket().use { s ->
                     s.connect(InetSocketAddress(host, port), timeoutMs)
                 }
                 true
             }.getOrDefault(false)
-            if (ok) return true
-            if (attempt == 0) runCatching { Thread.sleep(80) }
         }
-        return false
     }
 
     private fun runtimePaths(context: Context, systemOverride: GuestSystem? = null): RuntimePaths {

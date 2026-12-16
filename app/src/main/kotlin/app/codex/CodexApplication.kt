@@ -8,11 +8,8 @@ import app.codex.core.runtime.CrashStore
 import app.codex.core.runtime.RuntimePreferences
 import app.codex.core.terminal.CodexEngineController
 import app.codex.core.terminal.CodexEngineService
-import app.codex.runtime.CodexAppServerHost
+import app.codex.ui.runtime.CodexRuntimeController
 import app.codex.ui.theme.CodexThemeStore
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 
 /**
  * Application entry point for Codex for Android.
@@ -37,7 +34,7 @@ class CodexApplication : Application() {
         CodexEngineController.launchActivityClass = MainActivity::class.java
         CodexEngineController.smallIconResId = R.drawable.ic_stat_codex
         CodexEngineController.onStopRequested = {
-            CoroutineScope(Dispatchers.IO).launch { CodexAppServerHost.shared.stop() }
+            CodexRuntimeController.shared.stopEngineByUser()
         }
         CodexEngineService.ensureChannel(this)
     }

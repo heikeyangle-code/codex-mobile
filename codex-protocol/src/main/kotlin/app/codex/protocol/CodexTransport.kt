@@ -133,7 +133,7 @@ class WebSocketCodexTransport(
     private val wsUrl: String,
     private val bearerToken: String? = null,
     private val proxy: java.net.Proxy? = null,
-    private val client: OkHttpClient = defaultOkHttpClient(proxy),
+    private val client: OkHttpClient = defaultOkHttpClient(proxy, isLoopbackUrl(wsUrl)),
 ) : CodexTransport {
 
     private val _state = MutableStateFlow(CodexTransport.ConnectionState.Disconnected)
@@ -212,18 +212,46 @@ class WebSocketCodexTransport(
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         _state.value = CodexTransport.ConnectionState.Closed
-        socket?.close(1000, "client shutdown")
+        val active = socket
         socket = null
+        if (active != null) {
+            val graceful = runCatching { active.close(1000, "client shutdown") }.getOrDefault(false)
+            if (!graceful) {
+                runCatching { active.cancel() }
+            }
+        }
         channel.close()
     }
 
     companion object {
-        fun defaultOkHttpClient(proxy: java.net.Proxy? = null): OkHttpClient = OkHttpClient.Builder()
-            .pingInterval(20, TimeUnit.SECONDS)
-            .readTimeout(0, TimeUnit.MILLISECONDS)
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .apply { if (proxy != null) proxy(proxy) }
-            .build()
+        private val sharedBaseClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .pingInterval(20, TimeUnit.SECONDS)
+                .readTimeout(0, TimeUnit.MILLISECONDS)
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .build()
+        }
+
+        private val sharedLoopbackClient: OkHttpClient by lazy {
+            sharedBaseClient.newBuilder()
+                .proxy(java.net.Proxy.NO_PROXY)
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .build()
+        }
+
+        private fun isLoopbackUrl(url: String): Boolean =
+            url.startsWith("ws://127.0.0.1") ||
+                url.startsWith("ws://localhost") ||
+                url.startsWith("ws://[::1]")
+
+        fun defaultOkHttpClient(
+            proxy: java.net.Proxy? = null,
+            loopback: Boolean = false,
+        ): OkHttpClient = when {
+            loopback && proxy == null -> sharedLoopbackClient
+            proxy == null -> sharedBaseClient
+            else -> sharedBaseClient.newBuilder().proxy(proxy).build()
+        }
     }
 }
 

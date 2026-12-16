@@ -90,10 +90,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Automatically reconnect & authoritatively reconcile active thread after backgrounding/Doze.
+        // Automatically reconnect or respawn the local app-server & reconcile active thread
+        // after backgrounding, Doze, or LMK kill — unless the user explicitly stopped it.
         lifecycleScope.launch {
-            if (CodexAppServerHost.shared.status.value is CodexAppServerHost.HostStatus.Connected) {
-                CodexAppServerHost.shared.ensureConnected()
+            val bootPhase = CodexRuntimeController.shared.state.value.phase
+            if (bootPhase == CodexRuntimeController.BootPhase.Ready && !CodexAppServerHost.shared.isStoppedByUser) {
+                CodexAppServerHost.shared.ensureConnected(context = applicationContext)
             }
         }
     }

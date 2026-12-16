@@ -207,6 +207,66 @@ object GuestTreeReaper {
     }
 
     /**
+     * Enforces the mandatory **capture-FIRST → stop-direct-child-SECOND → reap(snapshot)-THIRD**
+     * teardown order so child processes (`codex`, `node`, `bash`) are never orphaned to PID 1
+     * before their PIDs are recorded.
+     */
+    fun reapProcessSafely(
+        process: Process?,
+        pid: Int,
+        expectedStartTime: Long? = null,
+        termTimeoutMs: Long = TERM_TIMEOUT_MS,
+        killTimeoutMs: Long = KILL_TIMEOUT_MS,
+        stopDirectChild: (() -> Unit)? = null,
+    ): Report? {
+        val resolvedPid = if (pid > 0) pid else (process?.let { GuestIsolation.extractProcessPid(it) } ?: -1)
+        val captured = if (resolvedPid > 0) runCatching { capture(resolvedPid, expectedStartTime) }.getOrNull() else null
+        if (stopDirectChild != null) {
+            runCatching { stopDirectChild() }
+        } else {
+            runCatching { process?.destroy() }
+        }
+        val report = if (captured != null) {
+            runCatching { reap(captured, termTimeoutMs, killTimeoutMs) }.getOrNull()
+        } else {
+            null
+        }
+        if (process != null && runCatching { process.isAlive }.getOrDefault(false)) {
+            runCatching { process.destroyForcibly() }
+        }
+        return report
+    }
+
+    /**
+     * Reap an orphaned daemon recorded in a previous process's [RuntimeProcessLease], strictly
+     * verifying `(pid, startTime)` identity before signalling so a recycled PID is never harmed.
+     */
+    fun reapOrphanLease(
+        leaseDir: File,
+        role: String,
+        termTimeoutMs: Long = 1_200L,
+        killTimeoutMs: Long = 800L,
+    ): Report? {
+        val record = RuntimeProcessLease.read(leaseDir, role) ?: return null
+        val report = if (record.pid > 0 && record.startTime != null) {
+            val snap = runCatching { capture(record.pid, record.startTime) }.getOrNull()
+            if (snap != null) {
+                Log.i(TAG, "Reaping orphaned $role daemon pid=${record.pid} (system=${record.system}, engine=${record.engine})")
+                runCatching { reap(snap, termTimeoutMs, killTimeoutMs) }.getOrNull()
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+        record.tokenFile?.let { tokenPath ->
+            runCatching { File(tokenPath).delete() }
+        }
+        RuntimeProcessLease.clear(leaseDir, role)
+        return report
+    }
+
+    /**
      * [reap] on a daemon thread, for callers that are **on the main thread**.
      *
      * Two of the stop paths are UI teardown: the terminal's `close()` runs in a Compose

@@ -2,18 +2,22 @@ package app.codex.runtime
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.os.SystemClock
 import android.util.Log
 import app.codex.BuildConfig
 import app.codex.core.i18n.tr
+import app.codex.core.runtime.ChrootCommand
 import app.codex.core.runtime.CodexConfigBootstrapper
 import app.codex.core.runtime.CrashStore
 import app.codex.core.runtime.GuestCommandLine
 import app.codex.core.runtime.GuestEngine
+import app.codex.core.runtime.GuestIsolation
 import app.codex.core.runtime.GuestTreeReaper
 import app.codex.core.runtime.PersistentProcessSpawner
 import app.codex.core.runtime.ProrootLaunchHandle
 import app.codex.core.runtime.RuntimePaths
 import app.codex.core.runtime.RuntimePreferences
+import app.codex.core.runtime.RuntimeProcessLease
 import app.codex.core.runtime.termux.GuestSystem
 import app.codex.core.runtime.termux.TermuxEnvironment
 import app.codex.core.terminal.CodexEngineController
@@ -32,10 +36,13 @@ import app.codex.protocol.ServerRequestKind
 import app.codex.protocol.StdioCodexTransport
 import app.codex.protocol.ThreadResumeParams
 import app.codex.protocol.WebSocketCodexTransport
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -46,6 +53,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import java.io.BufferedReader
@@ -56,7 +64,10 @@ import java.net.Proxy
 import java.net.ServerSocket
 import java.net.Socket
 import java.security.SecureRandom
+import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Process-wide host owning the live local `codex app-server` daemon across both
@@ -92,6 +103,15 @@ class CodexAppServerHost {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lifecycleMutex = Mutex()
+    private val ensureConnectLock = Any()
+    private val lifecycleGeneration = AtomicLong(0L)
+    private val stoppedByUser = AtomicBoolean(false)
+
+    val isStoppedByUser: Boolean
+        get() = stoppedByUser.get()
+
+    @Volatile
+    private var inFlightConnect: CompletableDeferred<Result<CodexClient>>? = null
 
     private val _status = MutableStateFlow<HostStatus>(HostStatus.Stopped)
     val status: StateFlow<HostStatus> = _status.asStateFlow()
@@ -108,6 +128,8 @@ class CodexAppServerHost {
 
     private var serverProcess: Process? = null
     private var serverPid: Int = -1
+    private var serverStartTime: Long? = null
+    private var serverLeaseDir: File? = null
     private var prorootHandle: ProrootLaunchHandle? = null
     private var tokenFile: File? = null
     private var stderrJob: Job? = null
@@ -135,6 +157,8 @@ class CodexAppServerHost {
         system: GuestSystem,
         engine: GuestEngine,
     ): Result<CodexClient> = lifecycleMutex.withLock {
+        val gen = lifecycleGeneration.incrementAndGet()
+        stoppedByUser.set(false)
         stopLocked()
         val app = context.applicationContext
         lastContext = app
@@ -152,11 +176,6 @@ class CodexAppServerHost {
             return Result.failure(IllegalStateException(err))
         }
 
-        withContext(Dispatchers.IO) {
-            CodexConfigBootstrapper.ensureReady(layout.hostCodexHome)
-            File(layout.hostProjectsRoot, "default").mkdirs()
-        }
-
         // Ordered engine candidates: on Ubuntu, automatically fall back to PRoot / Proroot
         // if the user-selected engine (e.g. Tawcroot) fails on this device's kernel or binary.
         val engineCandidates: List<GuestEngine> = when (system) {
@@ -165,6 +184,22 @@ class CodexAppServerHost {
                 .distinct()
                 .filter { isUbuntuEngineAvailable(paths, it) }
                 .ifEmpty { listOf(GuestEngine.Proot) }
+        }
+
+        // Parallel zero-side-effect preflight: config bootstrap, stale orphan/token sweep,
+        // and cached proxy resolution run concurrently before spawning the daemon.
+        val proxyEnv: Map<String, String> = withContext(Dispatchers.IO) {
+            coroutineScope {
+                val prepJob = async {
+                    CodexConfigBootstrapper.ensureReady(layout.hostCodexHome)
+                    File(layout.hostProjectsRoot, "default").mkdirs()
+                    GuestTreeReaper.reapOrphanLease(layout.hostLeaseDir, RuntimeProcessLease.ROLE_APP_SERVER)
+                    cleanupStaleTokenFiles(layout.hostCodexHome)
+                }
+                val proxyJob = async { ChannelBRepository.resolveSystemProxyEnv(app) }
+                prepJob.await()
+                proxyJob.await()
+            }
         }
 
         // Pre-warm Channel B gateway ONLY if config.toml already points at an active `cb_*` provider.
@@ -182,14 +217,18 @@ class CodexAppServerHost {
                 },
             )
 
-            val wsAttempt = runCatching { startWebSocketDaemonLocked(app, paths, system, candidateEngine) }
+            val wsAttempt = runCatching {
+                startWebSocketDaemonLocked(app, paths, system, candidateEngine, proxyEnv, gen)
+            }
             if (wsAttempt.isSuccess) {
                 return Result.success(wsAttempt.getOrThrow())
             }
             Log.w(TAG, "WebSocket app-server start failed on $engineTag; trying stdio://", wsAttempt.exceptionOrNull())
             stopLocked()
 
-            val stdioAttempt = runCatching { startStdioLocked(app, paths, system, candidateEngine) }
+            val stdioAttempt = runCatching {
+                startStdioLocked(app, paths, system, candidateEngine, proxyEnv, gen)
+            }
             if (stdioAttempt.isSuccess) {
                 return Result.success(stdioAttempt.getOrThrow())
             }
@@ -222,7 +261,7 @@ class CodexAppServerHost {
         val prefs = RuntimePreferences.get(app)
         val system = prefs.selectedSystem
         val engine = prefs.selectedEngine
-        val paths = lastPaths ?: RuntimePaths(
+        val paths = RuntimePaths(
             filesDir = app.filesDir,
             nativeLibDir = File(app.applicationInfo.nativeLibraryDir),
             systemOverride = system,
@@ -239,6 +278,8 @@ class CodexAppServerHost {
         wsUrl: String,
         bearerToken: String? = null,
     ): Result<CodexClient> = lifecycleMutex.withLock {
+        val gen = lifecycleGeneration.incrementAndGet()
+        stoppedByUser.set(false)
         stopLocked()
         lastContext = context.applicationContext
         val cleanUrl = wsUrl.trim()
@@ -261,6 +302,7 @@ class CodexAppServerHost {
                 transport = transport,
                 mode = TransportMode.RemoteWebSocket,
                 wsUrl = cleanUrl,
+                generation = gen,
             )
         }
         attempt.onFailure { err ->
@@ -288,17 +330,65 @@ class CodexAppServerHost {
             return Result.success(current)
         }
 
+        // Single-flight coalescing: concurrent callers (onResume + transportWatch + send)
+        // share one reconnect attempt instead of stampeding into duplicate daemon launches.
+        val existing: CompletableDeferred<Result<CodexClient>>?
+        val mine: CompletableDeferred<Result<CodexClient>>?
+        synchronized(ensureConnectLock) {
+            val currentFlight = inFlightConnect
+            if (currentFlight != null && !currentFlight.isCompleted) {
+                existing = currentFlight
+                mine = null
+            } else {
+                val created = CompletableDeferred<Result<CodexClient>>()
+                inFlightConnect = created
+                existing = null
+                mine = created
+            }
+        }
+        if (existing != null) {
+            return existing.await()
+        }
+        val deferred = mine!!
+        val result = try {
+            ensureConnectedInternal(activeThreadId = activeThreadId, context = context)
+        } finally {
+            synchronized(ensureConnectLock) {
+                if (inFlightConnect === deferred) {
+                    inFlightConnect = null
+                }
+            }
+        }
+        deferred.complete(result)
+        return result
+    }
+
+    private suspend fun ensureConnectedInternal(
+        activeThreadId: String?,
+        context: Context?,
+    ): Result<CodexClient> {
+        val current = client
+        val processAlive = isRemoteConnection || serverProcess?.isAlive == true
+        if (current != null &&
+            current.rpc.connectionState.value == CodexTransport.ConnectionState.Connected &&
+            processAlive
+        ) {
+            return Result.success(current)
+        }
+
         // Fast-path: remote daemon or still-running local loopback daemon — reconnect WS cleanly.
         val wsUrl = activeWsUrl
         val token = activeBearerToken
         if (processAlive && wsUrl != null) {
             val reconnected = lifecycleMutex.withLock {
                 runCatching {
+                    val gen = lifecycleGeneration.get()
                     val sysProxy = (context ?: lastContext)?.let { resolveAndroidSystemProxy(it, wsUrl) }
                     attachRpcClientLocked(
                         transport = WebSocketCodexTransport(wsUrl = wsUrl, bearerToken = token, proxy = sysProxy),
                         mode = if (isRemoteConnection) TransportMode.RemoteWebSocket else TransportMode.WebSocket,
                         wsUrl = wsUrl,
+                        generation = gen,
                     )
                 }
             }
@@ -334,7 +424,7 @@ class CodexAppServerHost {
         val prefs = RuntimePreferences.get(ctx)
         val system = prefs.selectedSystem
         val engine = prefs.selectedEngine
-        val paths = lastPaths ?: RuntimePaths(
+        val paths = RuntimePaths(
             filesDir = ctx.filesDir,
             nativeLibDir = File(ctx.applicationInfo.nativeLibraryDir),
             systemOverride = system,
@@ -356,10 +446,14 @@ class CodexAppServerHost {
     private suspend fun reconcileActiveThread(c: CodexClient, threadId: String) {
         runCatching {
             val resumed = c.threads.resume(ThreadResumeParams(threadId = threadId))
-            val authoritativeResp = runCatching { c.threads.read(threadId, includeTurns = true) }.getOrNull()
+            // Run authoritative read, queue list, and goal fetch concurrently.
+            val (authoritativeResp, queued, goal) = coroutineScope {
+                val readDef = async { runCatching { c.threads.read(threadId, includeTurns = true) }.getOrNull() }
+                val queueDef = async { runCatching { c.workflow.queueList(threadId).data }.getOrDefault(emptyList()) }
+                val goalDef = async { runCatching { c.workflow.goalGet(threadId) }.getOrNull() }
+                Triple(readDef.await(), queueDef.await(), goalDef.await())
+            }
             val authoritative = authoritativeResp?.thread ?: resumed.thread
-            val queued = runCatching { c.workflow.queueList(threadId).data }.getOrDefault(emptyList())
-            val goal = runCatching { c.workflow.goalGet(threadId) }.getOrNull()
             _session.update { cur ->
                 val nextReadMap = if (authoritativeResp?.readState != null) {
                     cur.readStateByThread + (threadId to authoritativeResp.readState!!)
@@ -382,8 +476,24 @@ class CodexAppServerHost {
         }
     }
 
-    suspend fun stop() = lifecycleMutex.withLock {
-        stopLocked()
+    suspend fun stop(byUser: Boolean = false) = lifecycleMutex.withLock {
+        lifecycleGeneration.incrementAndGet()
+        if (byUser) stoppedByUser.set(true)
+        withContext(Dispatchers.IO) { stopLocked() }
+        _status.value = HostStatus.Stopped
+    }
+
+    /**
+     * Atomically stop the daemon and wipe all in-memory session state when switching
+     * between Ubuntu 24.04 and Native Termux so zero threads/accounts/pending approvals
+     * leak across OS boundaries.
+     */
+    suspend fun resetForSystemSwitch() = lifecycleMutex.withLock {
+        lifecycleGeneration.incrementAndGet()
+        stoppedByUser.set(false)
+        withContext(Dispatchers.IO) { stopLocked() }
+        lastPaths = null
+        _session.value = CodexSessionState()
         _status.value = HostStatus.Stopped
     }
 
@@ -458,7 +568,7 @@ class CodexAppServerHost {
         GuestEngine.Tawcroot -> paths.missingTawcrootComponents().isEmpty()
         GuestEngine.Proroot -> paths.missingProrootComponents().isEmpty()
         GuestEngine.Proot -> paths.prootBinary().isFile && paths.prootLoader().isFile
-        GuestEngine.Chroot -> false
+        GuestEngine.Chroot -> ChrootCommand.isRootAvailable()
     }
 
     private suspend fun startWebSocketDaemonLocked(
@@ -466,11 +576,14 @@ class CodexAppServerHost {
         paths: RuntimePaths,
         system: GuestSystem,
         engine: GuestEngine,
+        proxyEnv: Map<String, String>,
+        generation: Long,
     ): CodexClient {
         val layout = paths.layoutFor(system)
         val port = allocateEphemeralLoopbackPort()
         val token = generateCapabilityToken()
-        val hostTokenFile = File(layout.hostCodexHome, ".app-server-ws-token").apply {
+        val tokenFileName = "$TOKEN_FILE_PREFIX-$generation"
+        val hostTokenFile = File(layout.hostCodexHome, tokenFileName).apply {
             parentFile?.mkdirs()
             writeText(token)
             setReadable(false, false)
@@ -479,7 +592,7 @@ class CodexAppServerHost {
             setWritable(true, true)
         }
         tokenFile = hostTokenFile
-        val guestTokenPath = "${layout.guestCodexHome}/.app-server-ws-token"
+        val guestTokenPath = "${layout.guestCodexHome}/$tokenFileName"
         val listenUrl = "ws://127.0.0.1:$port"
 
         val guestArgv = listOf(
@@ -492,17 +605,26 @@ class CodexAppServerHost {
             "--ws-token-file",
             guestTokenPath,
         )
-        val proxyEnv = withContext(Dispatchers.IO) { ChannelBRepository.resolveSystemProxyEnv(context) }
-        spawnGuestProcessLocked(context, paths, system, engine, guestArgv, proxyEnv)
+        val readyHint = CompletableDeferred<Unit>()
+        spawnGuestProcessLocked(
+            context = context,
+            paths = paths,
+            system = system,
+            engine = engine,
+            guestArgv = guestArgv,
+            proxyEnv = proxyEnv,
+            portForLease = port,
+            readyHint = readyHint,
+        )
 
-        if (!awaitLoopbackPortReady(port, timeoutMs = 15_000L)) {
+        if (!awaitLoopbackPortReady(port, timeoutMs = 15_000L, readyHint = readyHint)) {
             error("Timed out waiting for codex app-server WebSocket on 127.0.0.1:$port (${engine.name})")
         }
 
         activeWsUrl = listenUrl
         activeBearerToken = token
         val transport = WebSocketCodexTransport(wsUrl = listenUrl, bearerToken = token)
-        return attachRpcClientLocked(transport, TransportMode.WebSocket, wsUrl = listenUrl)
+        return attachRpcClientLocked(transport, TransportMode.WebSocket, wsUrl = listenUrl, generation = generation)
     }
 
     private suspend fun startStdioLocked(
@@ -510,6 +632,8 @@ class CodexAppServerHost {
         paths: RuntimePaths,
         system: GuestSystem,
         engine: GuestEngine,
+        proxyEnv: Map<String, String>,
+        generation: Long,
     ): CodexClient {
         val layout = paths.layoutFor(system)
         val guestArgv = listOf(
@@ -518,14 +642,22 @@ class CodexAppServerHost {
             "--listen",
             "stdio://",
         )
-        val proxyEnv = withContext(Dispatchers.IO) { ChannelBRepository.resolveSystemProxyEnv(context) }
-        val proc = spawnGuestProcessLocked(context, paths, system, engine, guestArgv, proxyEnv)
+        val proc = spawnGuestProcessLocked(
+            context = context,
+            paths = paths,
+            system = system,
+            engine = engine,
+            guestArgv = guestArgv,
+            proxyEnv = proxyEnv,
+            portForLease = null,
+            readyHint = null,
+        )
         val transport = StdioCodexTransport(
             input = proc.inputStream,
             output = proc.outputStream,
             scope = scope,
         )
-        return attachRpcClientLocked(transport, TransportMode.Stdio, wsUrl = null)
+        return attachRpcClientLocked(transport, TransportMode.Stdio, wsUrl = null, generation = generation)
     }
 
     private fun spawnGuestProcessLocked(
@@ -535,14 +667,23 @@ class CodexAppServerHost {
         engine: GuestEngine,
         guestArgv: List<String>,
         proxyEnv: Map<String, String> = emptyMap(),
+        portForLease: Int? = null,
+        readyHint: CompletableDeferred<Unit>? = null,
     ): Process {
         val layout = paths.layoutFor(system)
+        val launchToken = if (system == GuestSystem.Ubuntu && (engine == GuestEngine.Proroot || engine == GuestEngine.Tawcroot)) {
+            UUID.randomUUID().toString()
+        } else {
+            null
+        }
         val extraEnv = buildMap {
             put("CODEX_HOME", layout.guestCodexHome)
+            put("CODEX_SQLITE_HOME", layout.guestCodexHome)
             put("HOME", layout.guestHome)
             put("TERM", "xterm-256color")
             put("NO_PROXY", "127.0.0.1,localhost,::1")
             put("no_proxy", "127.0.0.1,localhost,::1")
+            if (launchToken != null) put(ProrootLaunchHandle.TOKEN_ENV, launchToken)
             putAll(proxyEnv)
         }
         val builder = when (system) {
@@ -565,25 +706,51 @@ class CodexAppServerHost {
                     storage = null,
                     extraEnv = extraEnv,
                 )
-                val env = GuestCommandLine.environment(paths, engine, extraEnv)
-                ProcessBuilder(argv).apply {
-                    directory(GuestCommandLine.hostCwd(paths, engine).apply { mkdirs() })
-                    environment().putAll(env)
-                }
+                GuestIsolation.configureUbuntuProcessBuilder(
+                    builder = ProcessBuilder(argv),
+                    paths = paths,
+                    engine = engine,
+                    extraEnv = extraEnv,
+                )
             }
         }
         builder.redirectErrorStream(false)
 
         if (system == GuestSystem.Ubuntu && engine == GuestEngine.Proroot) {
-            prorootHandle = runCatching { ProrootLaunchHandle.arm(paths.prorootTmp) }.getOrNull()
+            prorootHandle = runCatching { ProrootLaunchHandle.arm(paths.prorootTmpDir(), launchToken) }.getOrNull()
         }
 
         // CRITICAL: Always spawn via immortal PersistentProcessSpawner so tawcroot PR_SET_PDEATHSIG
         // never receives SIGKILL (exit code 137) after Dispatchers.IO thread expiration.
         val proc = PersistentProcessSpawner.start(builder)
+        val resolvedPid = prorootHandle?.resolveLauncherPid(timeoutMs = 350L, process = proc)
+            ?: GuestIsolation.extractProcessPid(proc)
+            ?: -1
+        val startTime = prorootHandle?.launcherStartTime
+            ?: if (resolvedPid > 0) GuestIsolation.readProcStartTime(resolvedPid) else null
+
         serverProcess = proc
-        serverPid = extractPid(proc)
+        serverPid = resolvedPid
+        serverStartTime = startTime
+        serverLeaseDir = layout.hostLeaseDir
+
+        if (resolvedPid > 0) {
+            RuntimeProcessLease.write(
+                leaseDir = layout.hostLeaseDir,
+                role = RuntimeProcessLease.ROLE_APP_SERVER,
+                record = RuntimeProcessLease.Record(
+                    pid = resolvedPid,
+                    startTime = startTime,
+                    port = portForLease,
+                    system = system.name.lowercase(),
+                    engine = engine.name.lowercase(),
+                    tokenFile = tokenFile?.absolutePath,
+                ),
+            )
+        }
+
         stderrTail.clear()
+        val portStr = portForLease?.toString()
         stderrJob = scope.launch {
             runCatching {
                 BufferedReader(InputStreamReader(proc.errorStream, Charsets.UTF_8)).use { reader ->
@@ -591,6 +758,15 @@ class CodexAppServerHost {
                         val line = reader.readLine() ?: break
                         if (stderrTail.size >= 80) stderrTail.removeAt(0)
                         stderrTail.add(line)
+                        if (readyHint != null && !readyHint.isCompleted &&
+                            (
+                                (portStr != null && line.contains(":$portStr")) ||
+                                    line.contains("listening", ignoreCase = true) ||
+                                    line.contains("ws://127.0.0.1")
+                                )
+                        ) {
+                            readyHint.complete(Unit)
+                        }
                     }
                 }
             }
@@ -602,6 +778,7 @@ class CodexAppServerHost {
         transport: CodexTransport,
         mode: TransportMode,
         wsUrl: String?,
+        generation: Long,
     ): CodexClient {
         val rpc = CodexRpcClient(transport)
         rpc.start()
@@ -726,12 +903,15 @@ class CodexAppServerHost {
             transport.state.collect { connState ->
                 if (connState != CodexTransport.ConnectionState.Disconnected) return@collect
                 if (client !== codexClient) return@collect
+                if (stoppedByUser.get() || lifecycleGeneration.get() != generation) return@collect
                 Log.w(TAG, "WebSocket disconnected mid-session; attempting automatic reconnect")
-                val delays = longArrayOf(350L, 1_000L, 2_500L)
+                val delays = longArrayOf(250L, 800L, 2_000L)
                 var recovered = false
                 for (waitMs in delays) {
                     delay(waitMs)
-                    if (client !== codexClient) return@collect
+                    if (client !== codexClient || stoppedByUser.get() || lifecycleGeneration.get() != generation) {
+                        return@collect
+                    }
                     val tid = _session.value.activeThreadId
                     val res = ensureConnected(activeThreadId = tid, context = lastContext)
                     if (res.isSuccess) {
@@ -740,7 +920,7 @@ class CodexAppServerHost {
                         break
                     }
                 }
-                if (!recovered && client === codexClient) {
+                if (!recovered && client === codexClient && !stoppedByUser.get() && lifecycleGeneration.get() == generation) {
                     _session.update { cur ->
                         cur.copy(
                             turnInFlight = false,
@@ -764,11 +944,16 @@ class CodexAppServerHost {
         codexClient: CodexClient,
         forceConfigModel: Boolean = false,
     ) {
-        val acctResp = runCatching { codexClient.account.read(refreshToken = false) }.getOrNull()
-        val limitsResp = runCatching { codexClient.account.rateLimitsRead() }.getOrNull()
-        val cfgResp = runCatching { codexClient.config.read() }.getOrNull()
-        val loadedIds = runCatching { codexClient.threads.loadedList() }.getOrDefault(emptyList())
-        val rcStatus = runCatching { codexClient.ecosystem.remoteControlStatus() }.getOrNull()
+        // Fan out all 5 independent RPC hydration reads concurrently (~4x faster post-connect readiness).
+        val (acctResp, limitsResp, cfgResp, loadedIds, rcStatus) = coroutineScope {
+            val acctDef = async { runCatching { codexClient.account.read(refreshToken = false) }.getOrNull() }
+            val limitsDef = async { runCatching { codexClient.account.rateLimitsRead() }.getOrNull() }
+            val cfgDef = async { runCatching { codexClient.config.read() }.getOrNull() }
+            val loadedDef = async { runCatching { codexClient.threads.loadedList() }.getOrDefault(emptyList()) }
+            val rcDef = async { runCatching { codexClient.ecosystem.remoteControlStatus() }.getOrNull() }
+            HydrationBundle(acctDef.await(), limitsDef.await(), cfgDef.await(), loadedDef.await(), rcDef.await())
+        }
+        if (client !== codexClient) return
         val cfgModel = (cfgResp?.config?.get("model") as? JsonPrimitive)?.content
         val cfgProvider = (cfgResp?.config?.get("model_provider") as? JsonPrimitive)?.content
         _session.update { cur ->
@@ -786,6 +971,14 @@ class CodexAppServerHost {
             )
         }
     }
+
+    private data class HydrationBundle(
+        val acct: app.codex.protocol.GetAccountResponse?,
+        val limits: app.codex.protocol.GetAccountRateLimitsResponse?,
+        val cfg: app.codex.protocol.ConfigReadResponse?,
+        val loadedIds: List<String>,
+        val rcStatus: app.codex.protocol.RemoteControlStatus?,
+    )
 
     private fun syncEngineNotification(state: CodexSessionState) {
         val phase = when {
@@ -843,13 +1036,23 @@ class CodexAppServerHost {
         activeBearerToken = null
         isRemoteConnection = false
 
+        val proc = serverProcess
         val pid = serverPid
-        serverPid = -1
-        runCatching { serverProcess?.destroy() }
-        if (pid > 0) {
-            runCatching { GuestTreeReaper.reap(pid) }
-        }
+        val startTime = serverStartTime
+        val leaseDir = serverLeaseDir
         serverProcess = null
+        serverPid = -1
+        serverStartTime = null
+        serverLeaseDir = null
+
+        // CRITICAL: capture descendants BEFORE destroying launcher so codex/child shells never orphan.
+        GuestTreeReaper.reapProcessSafely(
+            process = proc,
+            pid = pid,
+            expectedStartTime = startTime,
+            termTimeoutMs = 1_200L,
+            killTimeoutMs = 800L,
+        )
 
         prorootHandle?.let { runCatching { it.deleteConfig() } }
         prorootHandle = null
@@ -857,8 +1060,21 @@ class CodexAppServerHost {
         tokenFile?.let { runCatching { it.delete() } }
         tokenFile = null
 
+        if (leaseDir != null) {
+            RuntimeProcessLease.clear(leaseDir, RuntimeProcessLease.ROLE_APP_SERVER)
+        }
+
         CodexEngineController.updateStatus {
             it.copy(engineAttached = false, phase = CodexEngineController.Phase.Idle)
+        }
+    }
+
+    private fun cleanupStaleTokenFiles(codexHome: File) {
+        val files = runCatching { codexHome.listFiles() }.getOrNull() ?: return
+        for (f in files) {
+            if (f.isFile && (f.name == TOKEN_FILE_PREFIX || f.name.startsWith("$TOKEN_FILE_PREFIX-"))) {
+                runCatching { f.delete() }
+            }
         }
     }
 
@@ -871,30 +1087,41 @@ class CodexAppServerHost {
         return bytes.joinToString("") { "%02x".format(it) }
     }
 
-    private suspend fun awaitLoopbackPortReady(port: Int, timeoutMs: Long): Boolean {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
+    private suspend fun awaitLoopbackPortReady(
+        port: Int,
+        timeoutMs: Long,
+        readyHint: CompletableDeferred<Unit>? = null,
+    ): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        var attempt = 0
+        while (SystemClock.elapsedRealtime() < deadline) {
             if (serverProcess?.isAlive == false) return false
             val ok = runCatching {
                 Socket().use { s ->
-                    s.connect(InetSocketAddress("127.0.0.1", port), 250)
+                    s.connect(InetSocketAddress("127.0.0.1", port), 120)
                 }
                 true
             }.getOrDefault(false)
             if (ok) return true
-            delay(120)
+            val stepMs = when {
+                attempt < 5 -> 15L
+                attempt < 12 -> 25L
+                attempt < 24 -> 45L
+                else -> 80L
+            }
+            attempt++
+            if (readyHint != null && !readyHint.isCompleted) {
+                withTimeoutOrNull(stepMs) { readyHint.await() }
+            } else {
+                delay(stepMs)
+            }
         }
         return false
     }
 
-    private fun extractPid(proc: Process): Int = runCatching {
-        val field = proc.javaClass.getDeclaredField("pid")
-        field.isAccessible = true
-        field.getInt(proc)
-    }.getOrDefault(-1)
-
     companion object {
         private const val TAG = "CodexAppServerHost"
+        private const val TOKEN_FILE_PREFIX = ".app-server-ws-token"
         val shared: CodexAppServerHost = CodexAppServerHost()
     }
 }

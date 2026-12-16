@@ -56,6 +56,7 @@ import app.codex.ui.chat.renameThread
 import app.codex.ui.chat.startUncommittedCodeReview
 import app.codex.ui.effects.rememberCodexHaptics
 import app.codex.ui.effects.rememberCodexVisualCapabilities
+import app.codex.runtime.CodexAppServerHost
 import app.codex.ui.models.CodexModelsScreen
 import app.codex.ui.runtime.CodexRuntimeController
 import app.codex.ui.runtime.CodexRuntimeSetupOverlay
@@ -122,6 +123,7 @@ fun CodexAppRoot(
     val chatUi by chatController.ui.collectAsState()
     val sidebarUi by CodexSidebarController.shared.state.collectAsState()
     val runtimeUi by runtimeController.state.collectAsState()
+    val hostStatus by CodexAppServerHost.shared.status.collectAsState()
 
     fun navigateTo(route: CodexRoute) {
         if (backStack.lastOrNull() == route) return
@@ -387,11 +389,14 @@ fun CodexAppRoot(
 
         CodexRuntimeSetupOverlay(
             state = runtimeUi,
+            hostStatus = hostStatus,
             hazeState = rootHazeState,
             capabilities = capabilities,
             onSelectInitialSystem = { target -> runtimeController.selectInitialSystem(ctx, target) },
             onRetry = { runtimeController.retryCurrentSystem(ctx) },
+            onRepair = { runtimeController.boot(ctx, repair = true, presentOverlay = true) },
             onFallbackToSystem = { target -> runtimeController.fallbackToSystem(ctx, target) },
+            onReconnectEngine = { runtimeController.restartAppServer(ctx) },
             onMinimize = { runtimeController.minimizeSetupOverlay() },
             onExpand = { runtimeController.expandSetupOverlay() },
             onDismiss = { runtimeController.dismissSetupOverlay() },

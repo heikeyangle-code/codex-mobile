@@ -17,6 +17,7 @@ sealed interface ActiveSystemLayout {
 
     val hostHome: File
     val hostCodexHome: File
+    val hostLeaseDir: File get() = File(hostCodexHome, ".runtime-leases")
     val hostAgentDir: File get() = hostCodexHome
     val hostProjectsRoot: File
     val hostCodexBinary: File
@@ -99,10 +100,28 @@ internal class UbuntuSystemLayout(
         val clean = guestPath.trim()
         if (clean.isEmpty()) return null
         if (clean == "~") return hostHome
-        if (clean.startsWith("~/")) return File(hostHome, clean.removePrefix("~/"))
-        if (clean.startsWith("/storage/emulated/0/") || clean == "/storage/emulated/0") return File(clean)
-        if (clean == "/sdcard" || clean.startsWith("/sdcard/")) return File(clean)
-        if (clean.startsWith("/")) return File(paths.rootfs, clean.removePrefix("/"))
+        if (clean.startsWith("~/")) {
+            val target = File(hostHome, clean.removePrefix("~/"))
+            return target.takeIf {
+                GuestIsolation.isPathContained(paths.rootfs, it) &&
+                    !GuestIsolation.isCrossSystemPath(GuestSystem.Ubuntu, paths, it)
+            }
+        }
+        if (clean.startsWith("/storage/emulated/0/") || clean == "/storage/emulated/0") {
+            val target = File(clean)
+            return target.takeIf { GuestIsolation.isPathContained(File("/storage/emulated/0"), it) }
+        }
+        if (clean == "/sdcard" || clean.startsWith("/sdcard/")) {
+            val target = File(clean)
+            return target.takeIf { GuestIsolation.isPathContained(File("/sdcard"), it) }
+        }
+        if (clean.startsWith("/")) {
+            val target = File(paths.rootfs, clean.removePrefix("/"))
+            return target.takeIf {
+                GuestIsolation.isPathContained(paths.rootfs, it) &&
+                    !GuestIsolation.isCrossSystemPath(GuestSystem.Ubuntu, paths, it)
+            }
+        }
         return null
     }
 
@@ -174,8 +193,17 @@ internal class TermuxSystemLayout(
         val clean = guestPath.trim()
         if (clean.isEmpty()) return null
         if (clean == "~") return hostHome
-        if (clean.startsWith("~/")) return File(hostHome, clean.removePrefix("~/"))
-        if (clean.startsWith("/")) return File(clean)
+        if (clean.startsWith("~/")) {
+            val target = File(hostHome, clean.removePrefix("~/"))
+            return target.takeIf {
+                GuestIsolation.isPathContained(termux.root, it) &&
+                    !GuestIsolation.isCrossSystemPath(GuestSystem.Termux, paths, it)
+            }
+        }
+        if (clean.startsWith("/")) {
+            val target = File(clean)
+            return target.takeIf { !GuestIsolation.isCrossSystemPath(GuestSystem.Termux, paths, it) }
+        }
         return null
     }
 

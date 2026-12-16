@@ -4,10 +4,12 @@ import android.content.Context
 import android.os.Build
 import android.util.Log
 import app.codex.core.i18n.tr
+import app.codex.core.runtime.CodexConfigBootstrapper
 import app.codex.core.runtime.RuntimeProvisioner
 import app.codex.core.runtime.RuntimeSpaceBudget
 import app.codex.core.runtime.ShellQuote
 import app.codex.core.runtime.TarExtractor
+import app.codex.core.runtime.writeStampAtomically as atomicWriteStamp
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -95,6 +97,7 @@ class TermuxProvisioner(
                 if (hasBundledCodeModeHostAsset() && !isCodeModeHostInstalled(paths)) {
                     installCodeModeHostAssetIfPresent()
                 }
+                CodexConfigBootstrapper.ensureReady(paths.codexHomeDir)
                 File(paths.projectsRoot, "default").mkdirs()
                 return
             }
@@ -239,13 +242,7 @@ class TermuxProvisioner(
             ProvisionStage.Workspace.phaseKey,
         )
         paths.codexHomeDir.mkdirs()
-        val configFile = File(paths.codexHomeDir, "config.toml")
-        if (!configFile.isFile) {
-            configFile.writeText(
-                "# Managed by Codex for Android — compatible with upstream openai/codex\n" +
-                    "cli_auth_credentials_store = \"file\"\n",
-            )
-        }
+        CodexConfigBootstrapper.ensureReady(paths.codexHomeDir)
         File(paths.projectsRoot, "default").mkdirs()
 
         // Stage 5: Real end-to-end execution verification.
@@ -916,18 +913,8 @@ class TermuxProvisioner(
         }
     }
 
-    private fun writeStampAtomically(target: File, content: String): Boolean {
-        return runCatching {
-            target.parentFile?.mkdirs()
-            val tmp = File(target.parentFile, "${target.name}.tmp")
-            tmp.writeText(content + "\n")
-            if (!tmp.renameTo(target)) {
-                target.writeText(content + "\n")
-                tmp.delete()
-            }
-            true
-        }.getOrDefault(false)
-    }
+    private fun writeStampAtomically(target: File, content: String): Boolean =
+        atomicWriteStamp(target, content + "\n")
 
     private fun runTermuxShell(command: String, timeoutMs: Long): CommandResult {
         val argv = TermuxEnvironment.buildShellCommand(paths, "umask 0022\n$command")

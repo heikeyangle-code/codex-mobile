@@ -267,16 +267,40 @@ object CodexTerminalManager {
         copy.forEach { terminateTab(it) }
     }
 
+    /**
+     * Atomically closes every open PTY terminal tab and awaits full process-tree teardown
+     * before returning (used during dual-OS switches and container engine switches).
+     */
+    suspend fun closeAllAndWait() {
+        val copy = withContext(Dispatchers.Main.immediate) {
+            val snapshot = tabs.toList()
+            tabs.clear()
+            activeTabId = null
+            snapshot
+        }
+        if (copy.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            copy.forEach { tab -> terminateTabBlocking(tab) }
+        }
+    }
+
     private fun terminateTab(tab: Tab) {
-        val pid = runCatching { tab.session.pid }.getOrDefault(-1)
         scope.launch(Dispatchers.IO) {
-            runCatching { tab.session.finishIfRunning() }
-            if (pid > 0) {
-                runCatching { GuestTreeReaper.reap(pid) }
-            }
-            tab.prorootHandle?.let { handle ->
-                runCatching { handle.deleteConfig() }
-            }
+            terminateTabBlocking(tab)
+        }
+    }
+
+    private fun terminateTabBlocking(tab: Tab) {
+        val pid = runCatching { tab.session.pid }.getOrDefault(-1)
+        // CRITICAL: capture descendants BEFORE killing the PTY launcher so child shells
+        // are not reparented to init and leaked as orphans.
+        val snapshot = if (pid > 0) runCatching { GuestTreeReaper.capture(pid) }.getOrNull() else null
+        runCatching { tab.session.finishIfRunning() }
+        if (snapshot != null) {
+            runCatching { GuestTreeReaper.reap(snapshot, termTimeoutMs = 1_200L, killTimeoutMs = 800L) }
+        }
+        tab.prorootHandle?.let { handle ->
+            runCatching { handle.deleteConfig() }
         }
     }
 

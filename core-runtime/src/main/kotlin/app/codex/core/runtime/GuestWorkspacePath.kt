@@ -127,12 +127,15 @@ object GuestWorkspacePath {
         val clean = guestPath.trim().trimEnd('/').ifEmpty { "/" }
         if (clean == "/root") return "~"
         if (clean.startsWith("/root/")) return "~" + clean.removePrefix("/root")
-        val tmxHomeMarker = "/files/tmx/home"
-        val idx = clean.indexOf(tmxHomeMarker)
-        if (idx > 0 && (clean.startsWith("/data/data/") || clean.startsWith("/data/user/"))) {
-            val rest = clean.substring(idx + tmxHomeMarker.length)
-            if (rest.isEmpty()) return "~"
-            if (rest.startsWith("/")) return "~$rest"
+        if (clean.startsWith("/data/data/") || clean.startsWith("/data/user/")) {
+            for (marker in listOf("/files/tx/home", "/files/tmx/home")) {
+                val idx = clean.indexOf(marker)
+                if (idx > 0) {
+                    val rest = clean.substring(idx + marker.length)
+                    if (rest.isEmpty()) return "~"
+                    if (rest.startsWith("/")) return "~$rest"
+                }
+            }
         }
         return clean
     }

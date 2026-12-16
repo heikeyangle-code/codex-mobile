@@ -342,6 +342,7 @@ object GuestRecipe {
         // Termux and host-side Android processes are deliberately **not** callers
         // of this function so glibc/container variables never leak outside Ubuntu.
         put("NARB_DISABLE_NATIVE_CACHE", "1")
+        put("CODEX_GUEST_SYSTEM", "ubuntu")
         put("HOME", "/root")
         put("TMPDIR", "/tmp")
         put("TERM", "xterm-256color")

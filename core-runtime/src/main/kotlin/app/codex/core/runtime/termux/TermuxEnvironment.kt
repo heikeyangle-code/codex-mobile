@@ -21,11 +21,15 @@ object TermuxEnvironment {
         "PROOT_LOADER",
         "PROOT_L2S_DIR",
         "PROOT_NO_SECCOMP",
+        "PROOT_ROOTFS",
         "PROROOT_TMP_DIR",
         "PROROOT_LIB_PATH",
         "PROROOT_LINKER_PATH",
         "PROROOT_STUB_LOADER",
         "PROROOT_VERBOSE",
+        "TAWCROOT_VERBOSE",
+        "TAWCROOT_TMP_DIR",
+        "NARB_DISABLE_NATIVE_CACHE",
         "TZDIR",
         "NODE_OPTIONS",
         "LD_PRELOAD",
@@ -65,10 +69,11 @@ object TermuxEnvironment {
             put("APT_CONFIG", "$prefix/etc/apt/apt.conf")
             put("TZ", TimeZone.getDefault().id)
             for ((k, v) in extra) {
-                if (k !in FORBIDDEN_UBUNTU_KEYS) {
+                if (k !in FORBIDDEN_UBUNTU_KEYS && k != "CODEX_GUEST_SYSTEM") {
                     put(k, v)
                 }
             }
+            put("CODEX_GUEST_SYSTEM", "termux")
         }
     }
 

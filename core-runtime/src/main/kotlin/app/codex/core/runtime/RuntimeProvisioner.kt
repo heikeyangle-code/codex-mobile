@@ -760,7 +760,9 @@ class RuntimeProvisioner(
         val warnings = listOfNotNull(recoveryWarning, configWarning, stampWarning)
             .joinToString("\n")
             .takeIf { it.isNotEmpty() }
-        listOfNotNull(warnings).firstOrNull()?.let { onStep(Step(it, 0, 1)) }
+        listOfNotNull(warnings).firstOrNull()?.let {
+            onStep(Step(it, 0, 1, mode = InstallMode.Update, phaseKey = "finalize"))
+        }
         return ProvisionOutcome(reextracted = emptyList(), migrated = migration, rebuilt = false)
     }
 

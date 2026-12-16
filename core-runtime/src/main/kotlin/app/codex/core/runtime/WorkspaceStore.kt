@@ -571,10 +571,25 @@ object WorkspaceStore {
 
     private fun store(context: Context): JsonFileStore {
         val paths = pathsOf(context)
-        val rootKey = "${paths.activeSystem.name}:${paths.agentDir.absolutePath}"
+        val system = paths.activeSystem
+        val rootKey = "${system.name}:${paths.agentDir.absolutePath}"
         val cached = scope
         if (cached != null && cached.rootKey == rootKey) return cached.store
-        val created = JsonFileStore(File(paths.persist, "workspaces-${paths.activeSystem.name.lowercase()}.json"))
+        val targetFile = when (system) {
+            GuestSystem.Ubuntu -> File(paths.persist, "workspaces-ubuntu.json")
+            GuestSystem.Termux -> {
+                val isolated = File(paths.termux.codexHomeDir, ".codex-workspaces.json")
+                val legacy = File(paths.persist, "workspaces-termux.json")
+                if (!isolated.isFile && legacy.isFile) {
+                    runCatching {
+                        isolated.parentFile?.mkdirs()
+                        legacy.copyTo(isolated, overwrite = false)
+                    }
+                }
+                isolated
+            }
+        }
+        val created = JsonFileStore(targetFile)
         scope = Scope(rootKey, created)
         return created
     }
