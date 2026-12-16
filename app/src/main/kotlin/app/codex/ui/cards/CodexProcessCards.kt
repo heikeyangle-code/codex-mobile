@@ -54,11 +54,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.codex.core.i18n.tr
 import app.codex.core.render.Ansi
+import app.codex.core.render.CodexAnsiBlock
+import app.codex.core.render.CodexDiffBlock
 import app.codex.core.render.CodexMarkdownText
 import app.codex.core.render.DiffLineKind
 import app.codex.core.render.DiffParser
 import app.codex.core.render.LocalCodexLinkHandler
 import app.codex.core.render.LocalRowToggleAnchor
+import app.codex.core.render.RowHeightCache
 import app.codex.protocol.AutoApprovalReviewInfo
 import app.codex.protocol.CommandActionInfo
 import app.codex.protocol.TranscriptItem
@@ -171,6 +174,7 @@ internal fun ReasoningTimelineRow(
                 .clip(codexSquircle(CodexRadii.Button))
                 .clickable(enabled = detailMarkdown.isNotEmpty()) {
                     toggleAnchor?.invoke()
+                    RowHeightCache.shared.evict(item.id)
                     userToggled = true
                     expanded = !expanded
                 }
@@ -208,11 +212,7 @@ internal fun ReasoningTimelineRow(
             }
         }
 
-        AnimatedVisibility(
-            visible = expanded && detailMarkdown.isNotEmpty(),
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically(),
-        ) {
+        if (expanded && detailMarkdown.isNotEmpty()) {
             val railColor = p.borderStrong
             Box(
                 modifier = Modifier
@@ -228,16 +228,11 @@ internal fun ReasoningTimelineRow(
                     }
                     .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
             ) {
-                SelectionContainer {
-                    Text(
-                        text = detailMarkdown,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 12.5.sp,
-                            lineHeight = 18.5.sp,
-                        ),
-                        color = p.reasoning,
-                    )
-                }
+                CodexMarkdownText(
+                    markdown = detailMarkdown,
+                    streaming = streaming,
+                    selectable = true,
+                )
             }
         }
     }
@@ -318,6 +313,7 @@ internal fun CommandExecutionRow(
                 .fillMaxWidth()
                 .clickable {
                     toggleAnchor?.invoke()
+                    RowHeightCache.shared.evict(item.id)
                     userToggled = true
                     expanded = !expanded
                 }
@@ -441,7 +437,7 @@ internal fun CommandExecutionRow(
             }
         }
 
-        AnimatedVisibility(visible = expanded) {
+        if (expanded) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -482,22 +478,12 @@ internal fun CommandExecutionRow(
                         }
                     }
                 }
-                if (cleanOutput.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 260.dp)
-                            .verticalScroll(rememberScrollState())
-                            .horizontalScroll(rememberScrollState()),
-                    ) {
-                        SelectionContainer {
-                            Text(
-                                text = cleanOutput.takeLast(8000),
-                                style = CodexTabularMonoStyle.copy(fontSize = 11.sp, lineHeight = 16.sp),
-                                color = p.inkSecondary,
-                            )
-                        }
-                    }
+                if (item.text.isNotBlank()) {
+                    CodexAnsiBlock(
+                        text = item.text.takeLast(12_000),
+                        showChrome = false,
+                        maxPreviewLines = 22,
+                    )
                 }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -544,7 +530,7 @@ internal fun FileChangeRow(
 ) {
     val p = LocalCodexPalette.current
     val toggleAnchor = LocalRowToggleAnchor.current
-    var expanded by remember(item.id) { mutableStateOf(false) }
+    var expanded by rememberSaveable(item.id) { mutableStateOf(false) }
 
     val rawDiff = remember(item.text, item.fileChanges, item.rawPayload) {
         when {
@@ -592,6 +578,7 @@ internal fun FileChangeRow(
                 .fillMaxWidth()
                 .clickable {
                     toggleAnchor?.invoke()
+                    RowHeightCache.shared.evict(item.id)
                     expanded = !expanded
                 }
                 .padding(horizontal = 11.dp, vertical = 9.dp),
@@ -689,13 +676,13 @@ internal fun FileChangeRow(
             }
         }
 
-        AnimatedVisibility(visible = expanded) {
+        if (expanded) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(p.codeBg)
                     .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (entries.size > 1) {
                     entries.forEach { (path, kind) ->
@@ -721,50 +708,13 @@ internal fun FileChangeRow(
                             )
                         }
                     }
-                    Spacer(Modifier.height(4.dp))
                 }
-                if (hunks.isNotEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 260.dp)
-                            .verticalScroll(rememberScrollState())
-                            .horizontalScroll(rememberScrollState()),
-                    ) {
-                        hunks.take(5).forEach { hunk ->
-                            Text(
-                                text = hunk.header,
-                                style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp),
-                                color = p.accentIcon,
-                                modifier = Modifier.padding(vertical = 2.dp),
-                            )
-                            hunk.lines.take(40).forEach { line ->
-                                val bg = when (line.kind) {
-                                    DiffLineKind.Added -> p.diffAddedBg
-                                    DiffLineKind.Removed -> p.diffRemovedBg
-                                    else -> Color.Transparent
-                                }
-                                val fg = when (line.kind) {
-                                    DiffLineKind.Added -> p.diffAddedFg
-                                    DiffLineKind.Removed -> p.diffRemovedFg
-                                    else -> p.inkSecondary
-                                }
-                                val prefix = when (line.kind) {
-                                    DiffLineKind.Added -> "+"
-                                    DiffLineKind.Removed -> "-"
-                                    else -> " "
-                                }
-                                Text(
-                                    text = "$prefix${line.text}",
-                                    style = CodexTabularMonoStyle.copy(fontSize = 11.sp, lineHeight = 16.sp),
-                                    color = fg,
-                                    modifier = Modifier
-                                        .background(bg)
-                                        .padding(horizontal = 4.dp, vertical = 0.5.dp),
-                                )
-                            }
-                        }
-                    }
+                if (rawDiff.isNotBlank()) {
+                    CodexDiffBlock(
+                        diffText = rawDiff,
+                        filePath = entries.singleOrNull()?.first,
+                        maxPreviewLines = 36,
+                    )
                 }
             }
         }
@@ -1004,6 +954,7 @@ internal fun McpToolCallRow(
                 .fillMaxWidth()
                 .clickable(enabled = detailText.isNotEmpty()) {
                     toggleAnchor?.invoke()
+                    RowHeightCache.shared.evict(item.id)
                     expanded = !expanded
                 }
                 .padding(horizontal = 11.dp, vertical = 8.dp),
@@ -1060,7 +1011,7 @@ internal fun McpToolCallRow(
                 )
             }
         }
-        AnimatedVisibility(visible = expanded && detailText.isNotEmpty()) {
+        if (expanded && detailText.isNotEmpty()) {
             SelectionContainer {
                 Text(
                     text = detailText.take(6000),
@@ -1090,7 +1041,7 @@ internal fun WebSearchRow(
     val p = LocalCodexPalette.current
     val linkHandler = LocalCodexLinkHandler.current
     val toggleAnchor = LocalRowToggleAnchor.current
-    var expanded by remember(item.id) { mutableStateOf(false) }
+    var expanded by rememberSaveable(item.id) { mutableStateOf(false) }
     val running = !item.completed && turnInFlight
     val action = item.webSearchAction
 
@@ -1128,6 +1079,7 @@ internal fun WebSearchRow(
                 .clip(codexSquircle(CodexRadii.Button))
                 .clickable(enabled = item.text.isNotBlank() || item.webSearchResults.isNotEmpty()) {
                     toggleAnchor?.invoke()
+                    RowHeightCache.shared.evict(item.id)
                     expanded = !expanded
                 }
                 .padding(horizontal = 4.dp, vertical = 5.dp),

@@ -3,12 +3,16 @@ package app.codex.core.render
 /**
  * Transcript "follow the newest row" state machine.
  *
- * Rules (matching Pi's ScrollView `follow: "end"` semantics):
- *  1. A rebuilt transcript (fewer rows than before) re-arms follow.
- *  2. A user drag/flick backwards pauses follow immediately; dragging back to the bottom re-arms it.
- *  3. Reaching the bottom (`atBottom`) re-arms unless paused explicitly by programmatic navigation (`pausedByNavigation`).
- *  4. Content growth, async markdown height settle, keyboard resize, or extension dock resize NEVER pause follow —
- *     they always issue a fresh pin to the true bottom.
+ * Rules:
+ *  1. A rebuilt transcript (fewer rows than before, e.g. thread switch/clear) re-arms follow.
+ *  2. A user drag/flick backwards pauses follow immediately; background streaming NEVER yanks
+ *     the user back down until they explicitly drag back to the bottom or tap Jump-to-Bottom.
+ *  3. Reaching the bottom (`atBottom`) re-arms ONLY if already following (without nav pause)
+ *     or the user actively scrolled down to the bottom.
+ *  4. Expanding or collapsing a card in place ([holdOnLocalLayoutToggle]) holds the viewport
+ *     steady even while tokens stream in the background, preventing post-toggle jump-back.
+ *  5. Content growth, async markdown height settle, or keyboard resize while actively following
+ *     and unheld always issue a fresh pixel-exact pin to the true bottom.
  */
 class TailFollow(initiallyFollowing: Boolean = true) {
 
@@ -19,11 +23,8 @@ class TailFollow(initiallyFollowing: Boolean = true) {
         private set
 
     private var pausedByNavigation = false
-    private var holdPositionUntilGrowth = false
-    private var heldAtRows: Int = -1
-    private var heldAtRevision: Long = -1L
+    private var holdPositionAfterToggle = false
     private var previousRows: Int = -1
-    private var previousRevision: Long = -1L
     private var previousViewportEndPx: Int = -1
     private var previousAtBottom: Boolean = false
     private var previousAnchor: TailAnchor? = null
@@ -32,8 +33,8 @@ class TailFollow(initiallyFollowing: Boolean = true) {
     /**
      * Tracks the last pin together with the geometry it was issued against.
      * Comparing the pin + geometry signature prevents infinite per-frame remeasure loops
-     * while GUARANTEEING that a growing tall tail item or shrinking viewport (IME / dock)
-     * always re-pins to the new bottom instead of being swallowed as a "repeated" PIN_TO_END_PX.
+     * while guaranteeing that a growing tall tail item or shrinking viewport (IME / dock)
+     * always re-pins to the new bottom instead of being swallowed as a duplicate pin.
      */
     private var lastPinKey: PinGuardKey? = null
 
@@ -41,7 +42,7 @@ class TailFollow(initiallyFollowing: Boolean = true) {
         following = true
         unseenRows = 0
         pausedByNavigation = false
-        holdPositionUntilGrowth = false
+        holdPositionAfterToggle = false
         lastPinKey = null
     }
 
@@ -49,20 +50,18 @@ class TailFollow(initiallyFollowing: Boolean = true) {
         following = false
         unseenRows = 0
         pausedByNavigation = true
-        holdPositionUntilGrowth = false
+        holdPositionAfterToggle = false
         lastPinKey = null
     }
 
     /**
-     * Called right before a user expands or collapses a card (thinking/tool/diff) in place.
-     * Preserves `following = true` so tail-follow never breaks when new output arrives,
-     * while holding the viewport steady so local expand/collapse height changes (and async
-     * Markdown re-measures inside the newly expanded card) never yank or jitter the list.
+     * Called immediately before a user expands or collapses a card (reasoning/tool/diff/code/accordion).
+     * Holds the viewport completely steady — even across subsequent streaming deltas or async
+     * rich-block measurements — until the user explicitly scrolls back to the bottom or taps
+     * Jump-to-Bottom ([reArm]).
      */
     fun holdOnLocalLayoutToggle() {
-        holdPositionUntilGrowth = true
-        heldAtRows = previousRows
-        heldAtRevision = previousRevision
+        holdPositionAfterToggle = true
         lastPinKey = null
     }
 
@@ -80,44 +79,54 @@ class TailFollow(initiallyFollowing: Boolean = true) {
         val gesture = viewport.isScrollInProgress && anchor != previous
         val releasedBackwards = previousScrolling && !viewport.isScrollInProgress && movedBackwards
 
-        if (holdPositionUntilGrowth) {
-            val rowsGrew = heldAtRows >= 0 && rows > heldAtRows
-            val revisionGrew = heldAtRevision >= 0L && snapshot.contentRevision > heldAtRevision
+        if (holdPositionAfterToggle) {
             val imeShrankAtBottom = previousAtBottom &&
+                viewport.atBottom &&
                 previousViewportEndPx > 0 &&
                 viewport.viewportEndOffsetPx < previousViewportEndPx
-            if (rowsGrew || revisionGrew || gesture || releasedBackwards || imeShrankAtBottom) {
-                holdPositionUntilGrowth = false
+            val userScrolledBackToBottom = viewport.atBottom && (gesture || previousScrolling)
+            if (userScrolledBackToBottom || imeShrankAtBottom) {
+                holdPositionAfterToggle = false
+            } else if (gesture || releasedBackwards) {
+                // User started scrolling manually after toggling; hand control back to normal drag logic.
+                holdPositionAfterToggle = false
+                if (movedBackwards) {
+                    following = false
+                    pausedByNavigation = false
+                }
             }
         }
 
         if (viewport.atBottom) {
             val userScrolledToBottom = gesture || previousScrolling
-            if ((following && !pausedByNavigation) || userScrolledToBottom) {
+            if ((following && !pausedByNavigation && !holdPositionAfterToggle) || userScrolledToBottom) {
                 following = true
                 pausedByNavigation = false
+                if (userScrolledToBottom) {
+                    holdPositionAfterToggle = false
+                }
             }
         } else if (releasedBackwards) {
             following = false
             pausedByNavigation = false
-            holdPositionUntilGrowth = false
+            holdPositionAfterToggle = false
         } else if (gesture) {
             pausedByNavigation = false
             if (movedBackwards) {
                 following = false
-                holdPositionUntilGrowth = false
+                holdPositionAfterToggle = false
             }
         }
 
         unseenRows = when {
-            following -> 0
+            following && !holdPositionAfterToggle -> 0
             previousRows < 0 -> unseenRows
             else -> unseenRows + (rows - previousRows).coerceAtLeast(0)
         }
 
         val pin = when {
             !following -> null
-            holdPositionUntilGrowth -> null
+            holdPositionAfterToggle -> null
             viewport.isScrollInProgress -> null
             viewport.totalItems <= 0 -> null
             viewport.atBottom -> null
@@ -140,12 +149,15 @@ class TailFollow(initiallyFollowing: Boolean = true) {
         lastPinKey = pinKey
 
         previousRows = rows
-        previousRevision = snapshot.contentRevision
         previousViewportEndPx = viewport.viewportEndOffsetPx
         previousAtBottom = viewport.atBottom
         previousAnchor = anchor
         previousScrolling = viewport.isScrollInProgress
-        return TailDecision(following = following, unseenRows = unseenRows, pin = issued)
+        return TailDecision(
+            following = following && !holdPositionAfterToggle,
+            unseenRows = unseenRows,
+            pin = issued,
+        )
     }
 
     fun savedState(): List<Int> = listOf(if (following) 1 else 0, unseenRows, previousRows)
@@ -238,11 +250,6 @@ internal fun freshRowKeysAfter(
 
 /**
  * Counts how many visible display rows were appended strictly AFTER [lastSeenTailKey].
- *
- * Prepending older history pages at the top of [rowKeys] leaves [lastSeenTailKey] at the tail,
- * returning `0` — structurally eliminating false unread badge counts when scrolling up or
- * auto-loading older history, and counting collapsed Focus Mode groups as 1 row rather than
- * inflating by hidden internal tool/diff/model-change items.
  */
 internal fun countRowsAfterTailKey(rowKeys: List<String>, lastSeenTailKey: String?): Int {
     if (rowKeys.isEmpty() || lastSeenTailKey.isNullOrEmpty()) return 0
@@ -253,8 +260,7 @@ internal fun countRowsAfterTailKey(rowKeys: List<String>, lastSeenTailKey: Strin
 
 /**
  * Distance-aware hysteresis rule for the floating "Scroll to top" button, independent of how
- * tall or short individual chat rows are (works equally well for a 4-screen-tall code block
- * and 1-line bubbles, and never flickers when streaming changes visible item count).
+ * tall or short individual chat rows are.
  */
 fun shouldShowScrollToTop(
     currentlyShown: Boolean,
@@ -275,4 +281,3 @@ fun shouldShowScrollToTop(
             (firstVisibleIndex == 0 && firstVisibleOffsetPx > (vh * 1.1f).toInt())
     }
 }
-

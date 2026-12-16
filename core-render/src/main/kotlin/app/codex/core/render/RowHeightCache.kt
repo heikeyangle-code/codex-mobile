@@ -40,7 +40,7 @@ package app.codex.core.render
  * registration line is in the change's report — nothing here needs an emulator either
  * way).
  */
-internal class RowHeightCache(private val capacity: Int = DEFAULT_CAPACITY) {
+class RowHeightCache(private val capacity: Int = DEFAULT_CAPACITY) {
 
     init {
         require(capacity > 0) { "capacity must be positive, was $capacity" }

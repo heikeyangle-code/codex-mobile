@@ -814,16 +814,41 @@ class CodexAppServerHost {
 
         eventPumpJob?.cancel()
         eventPumpJob = scope.launch {
-            rpc.notifications.collect { notif ->
-                var latest = _session.value
-                _session.update { cur ->
-                    val reduced = CodexStateReducer.onNotification(cur, notif)
-                    latest = reduced
-                    reduced
-                }
-                syncEngineNotification(latest)
-                when (notif.method) {
-                    CodexMethods.NOTIFY_THREAD_QUEUE_CHANGED -> {
+            val mailbox = kotlinx.coroutines.channels.Channel<app.codex.protocol.RpcMessage.Notification>(
+                capacity = kotlinx.coroutines.channels.Channel.UNLIMITED,
+            )
+            val feeder = launch {
+                rpc.notifications.collect { mailbox.trySend(it) }
+            }
+            val batch = ArrayList<app.codex.protocol.RpcMessage.Notification>(16)
+            try {
+                for (first in mailbox) {
+                    batch.clear()
+                    batch.add(first)
+                    // Zero-latency drain of already-buffered frames (NO delay / NO time throttle).
+                    while (batch.size < 64) {
+                        val next = mailbox.tryReceive().getOrNull() ?: break
+                        batch.add(next)
+                    }
+                    var latest = _session.value
+                    _session.update { cur ->
+                        val reduced = CodexStateReducer.onNotificationsBatch(cur, batch)
+                        latest = reduced
+                        reduced
+                    }
+                    syncEngineNotification(latest)
+                    var triggerQueueRefresh = false
+                    var triggerAccountHydrate = false
+                    var triggerPrediction = false
+                    for (notif in batch) {
+                        when (notif.method) {
+                            CodexMethods.NOTIFY_THREAD_QUEUE_CHANGED -> triggerQueueRefresh = true
+                            CodexMethods.ACCOUNT_LOGIN_COMPLETED,
+                            CodexMethods.ACCOUNT_UPDATED -> triggerAccountHydrate = true
+                            CodexMethods.NOTIFY_TURN_COMPLETED -> triggerPrediction = true
+                        }
+                    }
+                    if (triggerQueueRefresh) {
                         val tid = latest.activeThreadId
                         if (!tid.isNullOrBlank()) {
                             scope.launch {
@@ -833,13 +858,10 @@ class CodexAppServerHost {
                             }
                         }
                     }
-
-                    CodexMethods.ACCOUNT_LOGIN_COMPLETED,
-                    CodexMethods.ACCOUNT_UPDATED -> {
+                    if (triggerAccountHydrate) {
                         scope.launch { hydrateAccountAndConfig(codexClient) }
                     }
-
-                    CodexMethods.NOTIFY_TURN_COMPLETED -> {
+                    if (triggerPrediction) {
                         val tid = latest.activeThreadId
                         val turnId = latest.activeTurnId
                         val providerId = latest.activeModelProvider.orEmpty()
@@ -851,6 +873,9 @@ class CodexAppServerHost {
                         }
                     }
                 }
+            } finally {
+                feeder.cancel()
+                mailbox.close()
             }
         }
 

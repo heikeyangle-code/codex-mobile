@@ -26,7 +26,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.codex.core.i18n.ProvideCodexLocale
+import app.codex.core.render.LocalRenderConfig
 import app.codex.core.render.LocalRenderStyle
+import app.codex.core.render.RenderConfig
 import app.codex.core.render.RenderStyle
 import app.codex.core.render.RenderSyntaxPalette
 import app.codex.core.terminal.LocalTerminalStyle
@@ -292,72 +294,91 @@ data class CodexPalette(
     val codeBg: Color,
     val scrim: Color,
 ) {
-    fun toRenderStyle(): RenderStyle = if (isDark) {
-        RenderStyle(
-            isDark = true,
-            textPrimary = ink,
-            textSecondary = inkSecondary,
-            textMuted = inkMuted,
-            accent = accent,
-            link = accent,
-            surface = surface,
-            surfaceElevated = surfaceRaised,
-            surfaceCode = codeBg,
-            border = border,
-            blockquoteBar = borderStrong,
-            diffAddedBg = diffAddedBg,
-            diffAddedFg = diffAddedFg,
-            diffRemovedBg = diffRemovedBg,
-            diffRemovedFg = diffRemovedFg,
-            diffHunkBg = accent.copy(alpha = 0.14f),
-            diffHunkFg = accentIcon,
-            syntax = RenderSyntaxPalette(
-                plain = ink,
-                keyword = Color(0xFFFF7B72),
-                string = Color(0xFFA5D6FF),
-                comment = Color(0xFF8B949E),
-                number = Color(0xFF79C0FF),
-                type = Color(0xFFFFA657),
-                function = Color(0xFFD2A8FF),
-                operator = Color(0xFFFF7B72),
-                punctuation = inkSecondary,
-                property = Color(0xFF79C0FF),
-                constant = Color(0xFF79C0FF),
-            ),
-        )
-    } else {
-        RenderStyle(
-            isDark = false,
-            textPrimary = ink,
-            textSecondary = inkSecondary,
-            textMuted = inkMuted,
-            accent = accent,
-            link = accent,
-            surface = surface,
-            surfaceElevated = surfaceRaised,
-            surfaceCode = codeBg,
-            border = border,
-            blockquoteBar = borderStrong,
-            diffAddedBg = diffAddedBg,
-            diffAddedFg = diffAddedFg,
-            diffRemovedBg = diffRemovedBg,
-            diffRemovedFg = diffRemovedFg,
-            diffHunkBg = accent.copy(alpha = 0.12f),
-            diffHunkFg = accent,
-            syntax = RenderSyntaxPalette(
-                plain = ink,
-                keyword = Color(0xFFCF222E),
-                string = Color(0xFF0A3069),
-                comment = Color(0xFF6E7781),
-                number = Color(0xFF0550AE),
-                type = Color(0xFF953800),
-                function = Color(0xFF8250DF),
-                operator = Color(0xFFCF222E),
-                punctuation = inkSecondary,
-                property = Color(0xFF0550AE),
-                constant = Color(0xFF0550AE),
-            ),
-        )
+    fun toRenderStyle(renderConfig: app.codex.core.render.RenderConfig = app.codex.core.render.RenderConfig()): RenderStyle {
+        val base = if (isDark) {
+            RenderStyle(
+                isDark = true,
+                textPrimary = ink,
+                textSecondary = inkSecondary,
+                textMuted = inkMuted,
+                accent = accent,
+                link = accent,
+                surface = surface,
+                surfaceElevated = surfaceRaised,
+                surfaceCode = codeBg,
+                border = border,
+                blockquoteBar = borderStrong,
+                diffAddedBg = diffAddedBg,
+                diffAddedFg = diffAddedFg,
+                diffRemovedBg = diffRemovedBg,
+                diffRemovedFg = diffRemovedFg,
+                diffHunkBg = accent.copy(alpha = 0.14f),
+                diffHunkFg = accentIcon,
+                infoColor = info,
+                successColor = success,
+                warningColor = warning,
+                dangerColor = danger,
+                notePurple = reasoning,
+                monoFontFamily = CodexMonoFontFamily,
+                syntax = RenderSyntaxPalette(
+                    plain = ink,
+                    keyword = Color(0xFFFF7B72),
+                    string = Color(0xFFA5D6FF),
+                    comment = Color(0xFF8B949E),
+                    number = Color(0xFF79C0FF),
+                    type = Color(0xFFFFA657),
+                    function = Color(0xFFD2A8FF),
+                    operator = Color(0xFFFF7B72),
+                    punctuation = inkSecondary,
+                    property = Color(0xFF79C0FF),
+                    constant = Color(0xFF79C0FF),
+                    diffAdded = diffAddedFg,
+                    diffRemoved = diffRemovedFg,
+                ),
+            )
+        } else {
+            RenderStyle(
+                isDark = false,
+                textPrimary = ink,
+                textSecondary = inkSecondary,
+                textMuted = inkMuted,
+                accent = accent,
+                link = accent,
+                surface = surface,
+                surfaceElevated = surfaceRaised,
+                surfaceCode = codeBg,
+                border = border,
+                blockquoteBar = borderStrong,
+                diffAddedBg = diffAddedBg,
+                diffAddedFg = diffAddedFg,
+                diffRemovedBg = diffRemovedBg,
+                diffRemovedFg = diffRemovedFg,
+                diffHunkBg = accent.copy(alpha = 0.12f),
+                diffHunkFg = accent,
+                infoColor = info,
+                successColor = success,
+                warningColor = warning,
+                dangerColor = danger,
+                notePurple = reasoning,
+                monoFontFamily = CodexMonoFontFamily,
+                syntax = RenderSyntaxPalette(
+                    plain = ink,
+                    keyword = Color(0xFFCF222E),
+                    string = Color(0xFF0A3069),
+                    comment = Color(0xFF6E7781),
+                    number = Color(0xFF0550AE),
+                    type = Color(0xFF953800),
+                    function = Color(0xFF8250DF),
+                    operator = Color(0xFFCF222E),
+                    punctuation = inkSecondary,
+                    property = Color(0xFF0550AE),
+                    constant = Color(0xFF0550AE),
+                    diffAdded = diffAddedFg,
+                    diffRemoved = diffRemovedFg,
+                ),
+            )
+        }
+        return base.withTypography(renderConfig)
     }
 
     fun toTerminalStyle(): TerminalStyle = if (isDark) {
@@ -563,6 +584,17 @@ object CodexThemeStore {
     private const val KEY_REDUCE_BLUR = "reduce_blur"
     private const val KEY_REDUCE_MOTION = "reduce_motion"
     private const val KEY_SHIMMER_ENABLED = "shimmer_enabled"
+    private const val KEY_TYPO_FONT_SCALE = "typo_font_scale"
+    private const val KEY_TYPO_CODE_SCALE = "typo_code_scale"
+    private const val KEY_TYPO_LINE_SPACING = "typo_line_spacing"
+    private const val KEY_TYPO_PARA_SPACING = "typo_para_spacing"
+    private const val KEY_TYPO_LINE_NUMBERS = "typo_line_numbers"
+    private const val KEY_TYPO_WRAP_CODE = "typo_wrap_code"
+    private const val KEY_TYPO_AUTO_COLLAPSE = "typo_auto_collapse"
+    private const val KEY_TYPO_MATH = "typo_math"
+    private const val KEY_TYPO_DIAGRAMS = "typo_diagrams"
+    private const val KEY_TYPO_TREES = "typo_trees"
+    private const val KEY_TYPO_ANSI = "typo_ansi"
 
     @Volatile
     private var prefs: SharedPreferences? = null
@@ -592,6 +624,10 @@ object CodexThemeStore {
     var shimmerEnabledState: Boolean by mutableStateOf(true)
         private set
 
+    /** Reactive typography & rich-rendering preferences wired straight to [LocalRenderConfig]. */
+    var renderConfigState: RenderConfig by mutableStateOf(RenderConfig())
+        private set
+
     fun init(context: Context) {
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs = sp
@@ -605,6 +641,20 @@ object CodexThemeStore {
         reduceBlurState = sp.getBoolean(KEY_REDUCE_BLUR, false)
         reduceMotionState = sp.getBoolean(KEY_REDUCE_MOTION, false)
         shimmerEnabledState = sp.getBoolean(KEY_SHIMMER_ENABLED, true)
+        renderConfigState = RenderConfig(
+            enableRichWebView = true,
+            showLineNumbers = sp.getBoolean(KEY_TYPO_LINE_NUMBERS, false),
+            wrapCodeLines = sp.getBoolean(KEY_TYPO_WRAP_CODE, false),
+            autoCollapseLongCode = sp.getBoolean(KEY_TYPO_AUTO_COLLAPSE, true),
+            enableMathRendering = sp.getBoolean(KEY_TYPO_MATH, true),
+            enableDiagramRendering = sp.getBoolean(KEY_TYPO_DIAGRAMS, true),
+            enableStructuredTrees = sp.getBoolean(KEY_TYPO_TREES, true),
+            enableAnsiColors = sp.getBoolean(KEY_TYPO_ANSI, true),
+            fontScale = sp.getFloat(KEY_TYPO_FONT_SCALE, 1.0f).coerceIn(0.85f, 1.30f),
+            codeFontScale = sp.getFloat(KEY_TYPO_CODE_SCALE, 1.0f).coerceIn(0.85f, 1.25f),
+            lineSpacingMultiplier = sp.getFloat(KEY_TYPO_LINE_SPACING, 1.0f).coerceIn(0.90f, 1.20f),
+            paragraphSpacingDp = sp.getFloat(KEY_TYPO_PARA_SPACING, 8f).coerceIn(5f, 14f),
+        )
     }
 
     fun setColorMode(mode: CodexColorMode) {
@@ -637,6 +687,28 @@ object CodexThemeStore {
     fun setShimmerEnabled(enabled: Boolean) {
         shimmerEnabledState = enabled
         prefs?.edit()?.putBoolean(KEY_SHIMMER_ENABLED, enabled)?.apply()
+    }
+
+    fun updateRenderConfig(transform: (RenderConfig) -> RenderConfig) {
+        val next = transform(renderConfigState)
+        renderConfigState = next
+        prefs?.edit()
+            ?.putFloat(KEY_TYPO_FONT_SCALE, next.fontScale)
+            ?.putFloat(KEY_TYPO_CODE_SCALE, next.codeFontScale)
+            ?.putFloat(KEY_TYPO_LINE_SPACING, next.lineSpacingMultiplier)
+            ?.putFloat(KEY_TYPO_PARA_SPACING, next.paragraphSpacingDp)
+            ?.putBoolean(KEY_TYPO_LINE_NUMBERS, next.showLineNumbers)
+            ?.putBoolean(KEY_TYPO_WRAP_CODE, next.wrapCodeLines)
+            ?.putBoolean(KEY_TYPO_AUTO_COLLAPSE, next.autoCollapseLongCode)
+            ?.putBoolean(KEY_TYPO_MATH, next.enableMathRendering)
+            ?.putBoolean(KEY_TYPO_DIAGRAMS, next.enableDiagramRendering)
+            ?.putBoolean(KEY_TYPO_TREES, next.enableStructuredTrees)
+            ?.putBoolean(KEY_TYPO_ANSI, next.enableAnsiColors)
+            ?.apply()
+    }
+
+    fun resetTypographyDefaults() {
+        updateRenderConfig { RenderConfig() }
     }
 }
 
@@ -721,7 +793,8 @@ fun CodexTheme(
     val palette = remember(preset, isDark, amoledPureBlack) {
         CodexPalette.resolve(preset, isDark, amoledPureBlack)
     }
-    val renderStyle = remember(palette) { palette.toRenderStyle() }
+    val renderConfig = CodexThemeStore.renderConfigState
+    val renderStyle = remember(palette, renderConfig) { palette.toRenderStyle(renderConfig) }
     val terminalStyle = remember(palette) { palette.toTerminalStyle() }
     val materialScheme = remember(palette) { palette.toMaterialColorScheme() }
 
@@ -729,6 +802,7 @@ fun CodexTheme(
         CompositionLocalProvider(
             LocalCodexPalette provides palette,
             LocalRenderStyle provides renderStyle,
+            LocalRenderConfig provides renderConfig,
             LocalTerminalStyle provides terminalStyle,
         ) {
             MaterialTheme(

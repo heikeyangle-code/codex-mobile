@@ -48,6 +48,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -69,7 +70,10 @@ import androidx.compose.ui.unit.sp
 import app.codex.core.i18n.tr
 import app.codex.core.render.LocalCodexLinkHandler
 import app.codex.core.render.LocalRowToggleAnchor
+import app.codex.core.render.LocalViewportTopCompensator
 import app.codex.core.render.rememberCodexTailFollow
+import app.codex.core.render.rememberedRowHeight
+import app.codex.core.render.trackViewportTop
 import app.codex.protocol.CodexSessionState
 import app.codex.protocol.PermissionGrantScope
 import app.codex.protocol.ServerRequestKind
@@ -105,6 +109,7 @@ import app.codex.ui.theme.CodexTouchIconButton
 import app.codex.ui.theme.LocalCodexPalette
 import com.composables.icons.lucide.ArrowDown
 import com.composables.icons.lucide.ArrowLeft
+import com.composables.icons.lucide.ArrowUp
 import com.composables.icons.lucide.Bot
 import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.Copy
@@ -256,21 +261,9 @@ fun CodexDeck1Canvas(
         }
     }
 
-    // Content revision ticks on every streaming delta / item change so TailFollow pins smoothly to bottom pixel
-    val contentRevision = remember(
-        session.items.size,
-        session.items.lastOrNull()?.text?.length,
-        session.items.lastOrNull()?.summary?.length,
-        session.items.lastOrNull()?.completed,
-        session.turnInFlight,
-        session.activeHooks.size,
-    ) {
-        val last = session.items.lastOrNull()
-        (session.items.size.toLong() shl 24) xor
-            ((last?.text?.length ?: 0).toLong() shl 8) xor
-            (last?.summary?.length ?: 0).toLong() xor
-            (if (session.turnInFlight) 1L else 0L)
-    }
+    // Monotonic content revision ticks on EVERY streaming delta / concurrent tool / hook mutation
+    // so TailFollow catches updates to both tail items and parallel sub-agent/tool items.
+    val contentRevision = session.streamRevision
 
     val feedEntries = remember(session.items, session.turnInFlight) {
         buildCodexChatFeed(session.items, session.turnInFlight)
@@ -784,6 +777,9 @@ fun CodexDeck1Canvas(
                 CompositionLocalProvider(
                     LocalRowToggleAnchor provides { tailFollow.holdOnLocalToggle() },
                     LocalCodexLinkHandler provides handleLink,
+                    LocalViewportTopCompensator provides { bottomY, deltaPx ->
+                        tailFollow.compensateAboveViewport(bottomY, deltaPx)
+                    },
                 ) {
                     LazyColumn(
                         state = listState,
@@ -794,10 +790,12 @@ fun CodexDeck1Canvas(
                             bottom = 16.dp,
                         ),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .trackViewportTop(tailFollow),
                     ) {
                         if (hasLoadEarlier) {
-                            item(key = "load_earlier_turns") {
+                            item(key = "load_earlier_turns", contentType = "load_earlier_turns") {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -842,7 +840,22 @@ fun CodexDeck1Canvas(
                         items(
                             items = feedEntries,
                             key = { it.stableKey },
+                            contentType = { it.contentType },
                         ) { entry ->
+                            val hasMarkdownContent = entry is ChatFeedEntry.SingleItem && (
+                                entry.item.type == ThreadItemType.AgentMessage ||
+                                    entry.item.type == ThreadItemType.Plan ||
+                                    entry.item.type == ThreadItemType.Reasoning
+                                )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .rememberedRowHeight(
+                                        rowKey = entry.stableKey,
+                                        contentReady = true,
+                                        hasMarkdown = hasMarkdownContent,
+                                    ),
+                            ) {
                             when (entry) {
                                 is ChatFeedEntry.SingleItem -> {
                                     CodexTranscriptCard(
@@ -938,10 +951,11 @@ fun CodexDeck1Canvas(
                                     )
                                 }
                             }
+                            }
                         }
 
                         if (session.turnInFlight || session.activeHooks.isNotEmpty()) {
-                            item(key = "live_turn_footer") {
+                            item(key = "live_turn_footer", contentType = "live_turn_footer") {
                                 val activeHook = session.activeHooks.values.firstOrNull()
                                 val liveText = when {
                                     !session.transientRetryMessage.isNullOrBlank() -> session.transientRetryMessage!!
@@ -985,68 +999,60 @@ fun CodexDeck1Canvas(
                 }
             }
 
-            // Right-Edge Codex Desktop History Progress Tick Rail (quick-jump to any turn)
+            // Isolated Right-Edge Turn Tick Rail (uses derivedStateOf so scroll never recomposes outer canvas)
             if (userTurnAnchors.size >= 2) {
-                val activeAnchorIdx = remember(listState.firstVisibleItemIndex, userTurnAnchors, hasLoadEarlier) {
-                    val offset = if (hasLoadEarlier) 1 else 0
-                    val visibleFeedIdx = (listState.firstVisibleItemIndex - offset).coerceAtLeast(0)
-                    userTurnAnchors.indexOfLast { it.first <= visibleFeedIdx }.coerceAtLeast(0)
-                }
-                val visibleTicks = remember(userTurnAnchors) {
-                    if (userTurnAnchors.size <= 16) userTurnAnchors.mapIndexed { i, pair -> i to pair }
-                    else {
-                        val step = (userTurnAnchors.size - 1).toFloat() / 15f
-                        (0..15).map { slot ->
-                            val idx = (slot * step).toInt().coerceIn(0, userTurnAnchors.lastIndex)
-                            idx to userTurnAnchors[idx]
-                        }.distinctBy { it.first }
-                    }
-                }
-                Column(
+                TurnHistoryTickRail(
+                    listState = listState,
+                    userTurnAnchors = userTurnAnchors,
+                    hasLoadEarlier = hasLoadEarlier,
+                    onJumpToFeedIndex = { anchorPos, target ->
+                        haptics.sliderTick(anchorPos)
+                        tailFollow.holdOnLocalToggle()
+                        scope.launch { listState.animateScrollToItem(target) }
+                    },
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .padding(end = 3.dp),
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    visibleTicks.forEach { (anchorPos, pair) ->
-                        val (feedIdx, _) = pair
-                        val isCurrent = anchorPos == activeAnchorIdx
-                        Box(
-                            modifier = Modifier
-                                .width(18.dp)
-                                .height(10.dp)
-                                .clickable {
-                                    haptics.sliderTick(anchorPos)
-                                    val target = feedIdx + if (hasLoadEarlier) 1 else 0
-                                    scope.launch { listState.animateScrollToItem(target) }
-                                },
-                            contentAlignment = Alignment.CenterEnd,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(if (isCurrent) 12.dp else 6.dp)
-                                    .height(2.dp)
-                                    .clip(RoundedCornerShape(1.dp))
-                                    .background(
-                                        if (isCurrent) p.ink.copy(alpha = 0.85f)
-                                        else p.inkMuted.copy(alpha = 0.42f),
-                                    ),
-                            )
-                        }
-                    }
-                }
+                )
             }
 
-            // Single unobtrusive Jump-to-Bottom button (only appears when user scrolled up!)
-            androidx.compose.animation.AnimatedVisibility(
-                visible = session.items.isNotEmpty() && tailFollow.showJumpToBottom,
-                enter = fadeIn(),
-                exit = fadeOut(),
+            // Floating scroll controls: Jump-to-Top (when deep in long history) + Jump-to-Bottom
+            Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 14.dp, bottom = 10.dp),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = session.items.isNotEmpty() && tailFollow.showJumpToTop && !tailFollow.following,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .shadow(3.dp, CircleShape)
+                            .clip(CircleShape)
+                            .background(p.surfaceElevated.copy(alpha = 0.94f))
+                            .border(0.5.dp, p.borderStrong, CircleShape)
+                            .clickable { tailFollow.jumpToTop() }
+                            .padding(8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Lucide.ArrowUp,
+                            contentDescription = tr("回到顶部", "Jump to top"),
+                            tint = p.inkSecondary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = session.items.isNotEmpty() && tailFollow.showJumpToBottom,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                ) {
                 Row(
                     modifier = Modifier
                         .shadow(4.dp, CircleShape)
@@ -1059,12 +1065,13 @@ fun CodexDeck1Canvas(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Icon(Lucide.ArrowDown, tr("回到底部", "Bottom"), tint = p.ink, modifier = Modifier.size(15.dp))
-                    if (tailFollow.unseenRows > 0) {
-                        Text(
-                            text = "+${tailFollow.unseenRows}",
-                            style = CodexTabularMonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-                            color = p.accent,
-                        )
+                        if (tailFollow.unseenRows > 0) {
+                            Text(
+                                text = "+${tailFollow.unseenRows}",
+                                style = CodexTabularMonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                                color = p.accent,
+                            )
+                        }
                     }
                 }
             }
@@ -1566,6 +1573,65 @@ private fun CodexEmptyThreadStage(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TurnHistoryTickRail(
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    userTurnAnchors: List<Pair<Int, String>>,
+    hasLoadEarlier: Boolean,
+    onJumpToFeedIndex: (anchorPos: Int, targetFeedIndex: Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalCodexPalette.current
+    val activeAnchorIdx by remember(listState, userTurnAnchors, hasLoadEarlier) {
+        derivedStateOf {
+            val offset = if (hasLoadEarlier) 1 else 0
+            val visibleFeedIdx = (listState.firstVisibleItemIndex - offset).coerceAtLeast(0)
+            userTurnAnchors.indexOfLast { it.first <= visibleFeedIdx }.coerceAtLeast(0)
+        }
+    }
+    val visibleTicks = remember(userTurnAnchors) {
+        if (userTurnAnchors.size <= 16) userTurnAnchors.mapIndexed { i, pair -> i to pair }
+        else {
+            val step = (userTurnAnchors.size - 1).toFloat() / 15f
+            (0..15).map { slot ->
+                val idx = (slot * step).toInt().coerceIn(0, userTurnAnchors.lastIndex)
+                idx to userTurnAnchors[idx]
+            }.distinctBy { it.first }
+        }
+    }
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        visibleTicks.forEach { (anchorPos, pair) ->
+            val (feedIdx, _) = pair
+            val isCurrent = anchorPos == activeAnchorIdx
+            Box(
+                modifier = Modifier
+                    .width(18.dp)
+                    .height(10.dp)
+                    .clickable {
+                        val target = feedIdx + if (hasLoadEarlier) 1 else 0
+                        onJumpToFeedIndex(anchorPos, target)
+                    },
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(if (isCurrent) 12.dp else 6.dp)
+                        .height(2.dp)
+                        .clip(RoundedCornerShape(1.dp))
+                        .background(
+                            if (isCurrent) p.ink.copy(alpha = 0.85f)
+                            else p.inkMuted.copy(alpha = 0.42f),
+                        ),
+                )
             }
         }
     }

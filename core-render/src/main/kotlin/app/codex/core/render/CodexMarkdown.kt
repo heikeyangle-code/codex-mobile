@@ -1,5 +1,8 @@
 package app.codex.core.render
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,14 +10,19 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -22,39 +30,44 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.codex.core.i18n.tr
 import com.composables.icons.lucide.Check
 import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.ChevronUp
+import com.composables.icons.lucide.Copy
+import com.composables.icons.lucide.Hash
+import com.composables.icons.lucide.Image
 import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.WrapText
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import org.intellij.markdown.IElementType
 import org.intellij.markdown.MarkdownElementTypes
 import org.intellij.markdown.MarkdownTokenTypes
 import org.intellij.markdown.ast.ASTNode
@@ -63,37 +76,49 @@ import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
 import org.intellij.markdown.flavours.gfm.GFMTokenTypes
 import org.intellij.markdown.parser.MarkdownParser
 
+private val CodexLineHeightStyle = LineHeightStyle(
+    alignment = LineHeightStyle.Alignment.Center,
+    trim = LineHeightStyle.Trim.None,
+)
+
 /**
- * 128-entry settled AST LRU cache for zero-flicker scroll-back across long Codex threads.
+ * Bounded LRU cache of parsed GFM Markdown ASTs + extracted inline math tables.
+ * Keyed by `(source, extractMath)` so each settled block parses at most once per session.
  */
 object MarkdownDocCache {
-    private const val MAX_ENTRIES = 128
+    private const val MAX_ENTRIES = 160
     private val flavour = GFMFlavourDescriptor()
     private val lock = Any()
-    private val cache = object : LinkedHashMap<String, ParsedMarkdownDoc>(64, 0.75f, true) {
+    private val cache = object : LinkedHashMap<String, ParsedMarkdownDoc>(96, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ParsedMarkdownDoc>?): Boolean =
             size > MAX_ENTRIES
     }
 
-    internal fun get(source: String): ParsedMarkdownDoc? = synchronized(lock) { cache[source] }
-
-    @Suppress("DEPRECATION")
-    internal fun parse(source: String, settled: Boolean = false): ParsedMarkdownDoc {
-        val mathExtracted = if (settled) InlineMath.extract(source) else null
-        val parseInput = mathExtracted?.markdown ?: source
-        val tree = MarkdownParser(flavour).buildMarkdownTreeFromString(parseInput)
-        return ParsedMarkdownDoc(
-            source = parseInput,
-            root = tree,
-            inlineMath = mathExtracted,
-        )
+    internal fun peek(markdown: String, extractMath: Boolean): ParsedMarkdownDoc? {
+        val key = "$extractMath|${markdown.hashCode()}|${markdown.length}"
+        return synchronized(lock) {
+            cache[key]?.takeIf { it.rawInput == markdown }
+        }
     }
 
-    internal fun getOrParseSettled(source: String): ParsedMarkdownDoc {
-        synchronized(lock) { cache[source]?.let { return it } }
-        val parsed = parse(source, settled = true)
-        synchronized(lock) { cache[source] = parsed }
-        return parsed
+    internal fun parse(markdown: String, extractMath: Boolean): ParsedMarkdownDoc {
+        val key = "$extractMath|${markdown.hashCode()}|${markdown.length}"
+        synchronized(lock) {
+            cache[key]?.takeIf { it.rawInput == markdown }?.let { return it }
+        }
+        val mathResult = if (extractMath) InlineMath.extract(markdown) else null
+        val parseInput = mathResult?.markdown ?: markdown
+        val tree = MarkdownParser(flavour).buildMarkdownTreeFromString(parseInput)
+        val doc = ParsedMarkdownDoc(
+            rawInput = markdown,
+            parseInput = parseInput,
+            root = tree,
+            mathExtracted = mathResult,
+        )
+        synchronized(lock) {
+            cache[key] = doc
+        }
+        return doc
     }
 
     fun clear() {
@@ -102,26 +127,23 @@ object MarkdownDocCache {
 }
 
 internal data class ParsedMarkdownDoc(
-    val source: String,
+    val rawInput: String,
+    val parseInput: String,
     val root: ASTNode,
-    val inlineMath: InlineMath.Extracted? = null,
+    val mathExtracted: InlineMath.Extracted?,
 )
 
-private const val SYNC_SETTLED_CHAR_LIMIT = 2048
-private const val SYNC_STREAMING_CHAR_LIMIT = 900
-private val DISPLAY_MATH_REGEX = Regex("^\\$\\$\\s*\\n([\\s\\S]+?)\\n\\s*\\$\\$$")
-private val INLINE_DISPLAY_MATH_REGEX = Regex("^\\$\\$(.+?)\\$\\$$")
-private val GFM_ALERT_REGEX = Regex("^\\s*\\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\\]\\s*", RegexOption.IGNORE_CASE)
-
 /**
- * Dual-path zero-flash GFM Markdown composable driven exclusively by [LocalRenderStyle].
+ * Zero-flicker, incremental GFM Markdown renderer for Codex transcripts.
  *
- * - Settled short/cached messages parse synchronously on frame 0 (no 0-height collapse).
- * - Long or streaming replies parse off-main via a stable conflated channel while keeping
- *   `retainedDoc` visible across sync->async transitions (zero raw-markdown flash).
- * - Renders GFM tables, task lists, full-height blockquotes + GFM alerts, clickable links,
- *   inline & display LaTeX math, Mermaid 12 diagrams, CSV tables, JSON trees, and collapsible code blocks.
- * - Never throttles streaming deltas; never uses `BoxWithConstraints` or `SubcomposeLayout`.
+ * Key architectural guarantees:
+ * 1. **Incremental Streaming Split**: Uses [StreamingMarkdownSplitter] to freeze settled prefix
+ *    blocks behind `key(slice.stableKey)` so tokens streaming into the live tail do ZERO reparsing
+ *    and ZERO recomposition of earlier paragraphs, code blocks, tables, math, or Mermaid diagrams.
+ * 2. **Stable SelectionContainer Tree**: Never conditionally wraps/unwraps `SelectionContainer` on
+ *    `streaming` flip, completely eliminating the end-of-stream subtree teardown flash.
+ * 3. **Zero LazyColumn Layout Traps**: Zero `BoxWithConstraints` or `SubcomposeLayout` anywhere.
+ * 4. **Theme-Agnostic & User-Configurable**: Reads [LocalRenderStyle] and [LocalRenderConfig].
  */
 @Composable
 fun CodexMarkdownText(
@@ -129,102 +151,145 @@ fun CodexMarkdownText(
     modifier: Modifier = Modifier,
     streaming: Boolean = false,
     selectable: Boolean = true,
-    style: RenderStyle = LocalRenderStyle.current,
+    onOpenLink: ((String) -> Unit)? = null,
 ) {
-    val effectiveSource = remember(markdown, streaming) {
-        if (streaming) withStreamingCursor(markdown) else markdown
-    }
-    val cached = remember(effectiveSource, streaming) {
-        if (!streaming) MarkdownDocCache.get(effectiveSource) else null
-    }
-    val canSyncParse = cached != null ||
-        (!streaming && effectiveSource.length <= SYNC_SETTLED_CHAR_LIMIT) ||
-        (streaming && effectiveSource.length <= SYNC_STREAMING_CHAR_LIMIT)
+    val style = LocalRenderStyle.current
+    val config = LocalRenderConfig.current
+    val effectiveOpenLink = onOpenLink ?: LocalCodexLinkHandler.current
 
-    // Keep one stable channel across sync->async transitions so growing streaming messages
-    // never lose their async worker when crossing SYNC_STREAMING_CHAR_LIMIT.
-    val parseChannel = remember { Channel<Pair<String, Boolean>>(Channel.CONFLATED) }
-    var retainedDoc by remember {
-        mutableStateOf(
-            cached ?: if (canSyncParse) {
-                if (streaming) MarkdownDocCache.parse(effectiveSource, settled = false)
-                else MarkdownDocCache.getOrParseSettled(effectiveSource)
-            } else {
-                null
-            },
-        )
+    if (markdown.isEmpty()) return
+
+    val split = remember(markdown, streaming) {
+        StreamingMarkdownSplitter.split(markdown, streaming)
     }
 
-    LaunchedEffect(parseChannel) {
-        for ((src, isStreaming) in parseChannel) {
-            val parsed = withContext(Dispatchers.Default) {
-                if (isStreaming) MarkdownDocCache.parse(src, settled = false)
-                else MarkdownDocCache.getOrParseSettled(src)
-            }
-            retainedDoc = parsed
-        }
-    }
+    val blockSpacing = config.paragraphSpacingDp.coerceIn(4f, 16f).dp
 
-    if (canSyncParse) {
-        val immediate = cached ?: remember(effectiveSource, streaming) {
-            if (streaming) MarkdownDocCache.parse(effectiveSource, settled = false)
-            else MarkdownDocCache.getOrParseSettled(effectiveSource)
-        }
-        retainedDoc = immediate
-    } else {
-        parseChannel.trySend(effectiveSource to streaming)
-    }
-
-    val linkHandler = LocalCodexLinkHandler.current
-    val doc = retainedDoc
-    val content: @Composable () -> Unit = {
-        if (doc == null) {
-            Text(
-                text = effectiveSource,
-                color = style.textPrimary,
-                style = TextStyle(
-                    fontFamily = style.bodyFontFamily,
-                    fontSize = style.bodyFontSize,
-                    lineHeight = style.bodyLineHeight,
-                ),
-                modifier = modifier,
-            )
-        } else {
-            Column(
-                modifier = modifier,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val children = doc.root.children.filterNot { it.type == MarkdownTokenTypes.EOL }
-                children.forEach { child ->
-                    RenderBlockNode(
-                        node = child,
-                        source = doc.source,
-                        inlineMath = doc.inlineMath,
+    val renderContent: @Composable () -> Unit = {
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(blockSpacing),
+        ) {
+            for (slice in split.settledBlocks) {
+                key(slice.stableKey) {
+                    RenderMarkdownSlice(
+                        raw = slice.raw,
+                        streaming = false,
                         style = style,
-                        streaming = streaming,
-                        linkHandler = linkHandler,
+                        config = config,
+                        onOpenLink = effectiveOpenLink,
                     )
                 }
             }
+            if (split.activeTail.isNotBlank()) {
+                val stabilized = remember(split.activeTail) {
+                    StreamingMarkdownSplitter.stabilizeStreamingTail(split.activeTail)
+                }
+                val displayTail = remember(stabilized) {
+                    withStreamingCursor(stabilized)
+                }
+                RenderMarkdownSlice(
+                    raw = displayTail,
+                    streaming = true,
+                    style = style,
+                    config = config,
+                    onOpenLink = effectiveOpenLink,
+                )
+            }
         }
     }
 
-    if (selectable && !streaming) {
-        SelectionContainer { content() }
+    // Keep SelectionContainer identity 100% stable across streaming=true -> false transitions!
+    if (selectable) {
+        SelectionContainer { renderContent() }
     } else {
-        content()
+        renderContent()
     }
 }
 
 @Composable
+private fun RenderMarkdownSlice(
+    raw: String,
+    streaming: Boolean,
+    style: RenderStyle,
+    config: RenderConfig,
+    onOpenLink: ((String) -> Unit)?,
+) {
+    val extractMath = !streaming && config.enableMathRendering
+    val cached = MarkdownDocCache.peek(raw, extractMath = extractMath)
+    // Individual blocks are small (typically <4 KiB); parse synchronously up to 16 KiB so
+    // scroll-back NEVER flashes raw unparsed markdown on Frame 0.
+    val syncParse = streaming || cached != null || raw.length <= 16_384
+
+    val doc: ParsedMarkdownDoc? = if (syncParse) {
+        remember(raw, extractMath) {
+            cached ?: MarkdownDocCache.parse(raw, extractMath = extractMath)
+        }
+    } else {
+        produceState<ParsedMarkdownDoc?>(initialValue = null, raw, extractMath) {
+            value = withContext(Dispatchers.Default) {
+                MarkdownDocCache.parse(raw, extractMath = extractMath)
+            }
+        }.value
+    }
+
+    if (doc == null) {
+        Text(
+            text = raw,
+            style = bodyTextStyle(style),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        return
+    }
+
+    val blockSpacing = config.paragraphSpacingDp.coerceIn(4f, 16f).dp
+    val children = doc.root.children.filter { it.type != MarkdownTokenTypes.EOL }
+    if (children.size == 1) {
+        RenderBlockNode(
+            node = children[0],
+            doc = doc,
+            style = style,
+            config = config,
+            streaming = streaming,
+            onOpenLink = onOpenLink,
+        )
+    } else {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(blockSpacing),
+        ) {
+            for (child in children) {
+                RenderBlockNode(
+                    node = child,
+                    doc = doc,
+                    style = style,
+                    config = config,
+                    streaming = streaming,
+                    onOpenLink = onOpenLink,
+                )
+            }
+        }
+    }
+}
+
+private fun bodyTextStyle(style: RenderStyle): TextStyle = TextStyle(
+    color = style.textPrimary,
+    fontFamily = style.bodyFontFamily,
+    fontSize = style.bodyFontSize,
+    lineHeight = style.bodyLineHeight,
+    lineHeightStyle = CodexLineHeightStyle,
+)
+
+@Composable
 private fun RenderBlockNode(
     node: ASTNode,
-    source: String,
-    inlineMath: InlineMath.Extracted?,
+    doc: ParsedMarkdownDoc,
     style: RenderStyle,
+    config: RenderConfig,
     streaming: Boolean,
-    linkHandler: ((String) -> Unit)?,
+    onOpenLink: ((String) -> Unit)?,
 ) {
+    val src = doc.parseInput
     when (node.type) {
         MarkdownElementTypes.ATX_1,
         MarkdownElementTypes.ATX_2,
@@ -232,224 +297,367 @@ private fun RenderBlockNode(
         MarkdownElementTypes.ATX_4,
         MarkdownElementTypes.ATX_5,
         MarkdownElementTypes.ATX_6,
+        MarkdownElementTypes.SETEXT_1,
+        MarkdownElementTypes.SETEXT_2,
         -> {
             val level = when (node.type) {
-                MarkdownElementTypes.ATX_1 -> 1
-                MarkdownElementTypes.ATX_2 -> 2
+                MarkdownElementTypes.ATX_1, MarkdownElementTypes.SETEXT_1 -> 1
+                MarkdownElementTypes.ATX_2, MarkdownElementTypes.SETEXT_2 -> 2
                 MarkdownElementTypes.ATX_3 -> 3
                 MarkdownElementTypes.ATX_4 -> 4
                 MarkdownElementTypes.ATX_5 -> 5
                 else -> 6
             }
-            val size = when (level) {
-                1 -> 20.sp
-                2 -> 17.5.sp
-                3 -> 15.5.sp
-                else -> 14.5.sp
+            val contentNode = node.children.firstOrNull {
+                it.type == MarkdownTokenTypes.ATX_CONTENT || it.type == MarkdownTokenTypes.SETEXT_CONTENT
+            } ?: node
+            val baseSp = style.bodyFontSize.value
+            val (scale, topPad) = when (level) {
+                1 -> 1.38f to 8.dp
+                2 -> 1.24f to 7.dp
+                3 -> 1.12f to 5.dp
+                4 -> 1.04f to 4.dp
+                else -> 0.98f to 3.dp
             }
-            val contentNode = node.children.firstOrNull { it.type == MarkdownTokenTypes.ATX_CONTENT } ?: node
-            val text = buildInlineAnnotated(contentNode, source, inlineMath, style, linkHandler)
-            Text(
-                text = text,
-                color = style.textPrimary,
-                style = TextStyle(
-                    fontFamily = style.bodyFontFamily,
-                    fontSize = size,
-                    fontWeight = FontWeight.SemiBold,
-                    lineHeight = (size.value + 7f).sp,
-                ),
-                modifier = Modifier.padding(top = if (level <= 2) 4.dp else 2.dp),
-            )
+            val fontSize = (baseSp * scale).sp
+            val lineHeight = (baseSp * scale * 1.36f).sp
+            val annotated = remember(contentNode.startOffset, contentNode.endOffset, src, style) {
+                buildInlineAnnotated(contentNode, doc, style, onOpenLink).trimLeadingSpace()
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = topPad, bottom = if (level <= 2) 2.dp else 0.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(
+                    text = annotated,
+                    style = TextStyle(
+                        color = if (level <= 4) style.textPrimary else style.textSecondary,
+                        fontFamily = style.bodyFontFamily,
+                        fontSize = fontSize,
+                        lineHeight = lineHeight,
+                        lineHeightStyle = CodexLineHeightStyle,
+                        fontWeight = if (level <= 2) FontWeight.Bold else FontWeight.SemiBold,
+                        letterSpacing = if (level <= 2) (-0.25).sp else (-0.1).sp,
+                    ),
+                )
+                if (level == 1 || level == 2) {
+                    HorizontalDivider(
+                        color = style.border.copy(alpha = if (level == 1) 0.72f else 0.45f),
+                        thickness = 0.5.dp,
+                    )
+                }
+            }
         }
 
         MarkdownElementTypes.PARAGRAPH -> {
-            val rawPara = source.substring(node.startOffset, node.endOffset).trim()
-            if (!streaming) {
-                val blockTex = DISPLAY_MATH_REGEX.matchEntire(rawPara)?.groupValues?.getOrNull(1)?.trim()
-                    ?: INLINE_DISPLAY_MATH_REGEX.matchEntire(rawPara)?.groupValues?.getOrNull(1)?.trim()
-                if (!blockTex.isNullOrBlank()) {
-                    CodexDisplayMathBlock(tex = blockTex, style = style)
+            val rawPara = src.substring(node.startOffset, node.endOffset).trim()
+            if (rawPara.isEmpty()) return
+
+            // Display math `$$ ... $$` (including `\[ ... \]` normalized by InlineMath.extract)
+            if (!streaming && config.enableMathRendering && rawPara.startsWith("$$") && rawPara.endsWith("$$") && rawPara.length > 4) {
+                val inner = rawPara.removePrefix("$$").removeSuffix("$$").trim()
+                if (inner.isNotBlank()) {
+                    CodexDisplayMathBlock(tex = inner, style = style)
                     return
                 }
             }
-            val text = buildInlineAnnotated(node, source, inlineMath, style, linkHandler)
-            Text(
-                text = text,
-                color = style.textPrimary,
-                style = TextStyle(
-                    fontFamily = style.bodyFontFamily,
-                    fontSize = style.bodyFontSize,
-                    lineHeight = style.bodyLineHeight,
-                ),
-            )
+
+            // Standalone Markdown image paragraph `![alt](url)`
+            val singleImg = extractStandaloneImage(node, src)
+            if (singleImg != null) {
+                RenderMarkdownImageChip(
+                    alt = singleImg.first,
+                    url = singleImg.second,
+                    style = style,
+                    onOpenLink = onOpenLink,
+                )
+                return
+            }
+
+            val annotated = remember(node.startOffset, node.endOffset, src, style, config.enableMathRendering) {
+                buildInlineAnnotated(node, doc, style, onOpenLink)
+            }
+            if (annotated.text.isNotEmpty()) {
+                Text(
+                    text = annotated,
+                    style = bodyTextStyle(style),
+                )
+            }
         }
 
         MarkdownElementTypes.CODE_FENCE -> {
             val lang = node.children
                 .firstOrNull { it.type == MarkdownTokenTypes.FENCE_LANG }
-                ?.let { source.substring(it.startOffset, it.endOffset).trim() }
+                ?.let { src.substring(it.startOffset, it.endOffset).trim() }
                 .orEmpty()
-            val hasClosingFence = node.children.any { it.type == MarkdownTokenTypes.CODE_FENCE_END }
-            val code = extractCodeFenceBody(node, source)
+            val code = extractFenceBody(node, src)
             CodexRichFenceBlock(
+                language = lang,
                 code = code,
-                rawInfo = lang,
-                settled = !streaming || hasClosingFence,
                 style = style,
+                streaming = streaming,
             )
         }
 
         MarkdownElementTypes.CODE_BLOCK -> {
-            val code = source.substring(node.startOffset, node.endOffset).trimEnd()
+            val code = src.substring(node.startOffset, node.endOffset).trimEnd('\n')
             CodexCodeBlock(code = code, language = "", style = style, streaming = streaming)
         }
 
-        MarkdownElementTypes.BLOCK_QUOTE -> {
-            val rawQuote = source.substring(node.startOffset, node.endOffset)
-            val alertKind = GFM_ALERT_REGEX.find(rawQuote.removePrefix(">").trimStart())
-                ?.groupValues?.getOrNull(1)?.uppercase()
-            val barColor = when (alertKind) {
-                "NOTE" -> style.accent
-                "TIP" -> style.diffAddedFg
-                "IMPORTANT" -> Color(0xFFA78BFA)
-                "WARNING" -> Color(0xFFF59E0B)
-                "CAUTION" -> style.diffRemovedFg
-                else -> style.blockquoteBar
+        MarkdownElementTypes.HTML_BLOCK -> {
+            val html = src.substring(node.startOffset, node.endOffset).trim()
+            if (html.isNotBlank()) {
+                CodexHtmlBlock(html = html, style = style, settled = !streaming)
             }
-            Column(
+        }
+
+        MarkdownElementTypes.BLOCK_QUOTE -> {
+            val rawQuote = src.substring(node.startOffset, node.endOffset)
+            val alertKind = detectGfmAlert(rawQuote)
+            val accentColor = alertKind?.color(style) ?: style.blockquoteBar
+            val containerBg = if (alertKind != null) {
+                accentColor.copy(alpha = if (style.isDark) 0.11f else 0.08f)
+            } else {
+                style.surfaceElevated.copy(alpha = if (style.isDark) 0.42f else 0.65f)
+            }
+            val quoteShape = RoundedCornerShape(
+                topStart = 3.dp,
+                bottomStart = 3.dp,
+                topEnd = 10.dp,
+                bottomEnd = 10.dp,
+            )
+
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .drawBehind {
-                        val barWidthPx = 2.5.dp.toPx()
-                        drawRoundRect(
-                            color = barColor,
-                            topLeft = Offset(0f, 2.dp.toPx()),
-                            size = Size(barWidthPx, (size.height - 4.dp.toPx()).coerceAtLeast(8f)),
-                            cornerRadius = CornerRadius(barWidthPx, barWidthPx),
+                    .height(IntrinsicSize.Min)
+                    .clip(quoteShape)
+                    .background(containerBg)
+                    .then(
+                        if (alertKind != null) {
+                            Modifier.border(0.5.dp, accentColor.copy(alpha = 0.28f), quoteShape)
+                        } else {
+                            Modifier
+                        },
+                    ),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(3.dp)
+                        .fillMaxHeight()
+                        .background(accentColor),
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    if (alertKind != null) {
+                        Text(
+                            text = alertKind.label(),
+                            style = TextStyle(
+                                color = accentColor,
+                                fontFamily = style.bodyFontFamily,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.4.sp,
+                            ),
                         )
                     }
-                    .padding(start = 12.dp, top = 2.dp, bottom = 2.dp),
+                    val innerChildren = node.children.filter {
+                        it.type != MarkdownTokenTypes.BLOCK_QUOTE && it.type != MarkdownTokenTypes.EOL
+                    }
+                    var strippedAlertMarker = false
+                    for (child in innerChildren) {
+                        if (alertKind != null && !strippedAlertMarker && child.type == MarkdownElementTypes.PARAGRAPH) {
+                            strippedAlertMarker = true
+                            val cleanedText = stripLeadingGfmAlertMarker(
+                                src.substring(child.startOffset, child.endOffset),
+                            )
+                            if (cleanedText.isNotBlank()) {
+                                val cleanedDoc = remember(cleanedText, !streaming && config.enableMathRendering) {
+                                    MarkdownDocCache.parse(cleanedText, extractMath = !streaming && config.enableMathRendering)
+                                }
+                                val paraNode = cleanedDoc.root.children.firstOrNull {
+                                    it.type == MarkdownElementTypes.PARAGRAPH
+                                } ?: cleanedDoc.root
+                                val annotated = remember(cleanedDoc, style) {
+                                    buildInlineAnnotated(paraNode, cleanedDoc, style, onOpenLink)
+                                }
+                                Text(
+                                    text = annotated,
+                                    style = bodyTextStyle(style).copy(
+                                        color = if (alertKind != null) style.textPrimary else style.textSecondary,
+                                    ),
+                                )
+                            }
+                        } else {
+                            RenderBlockNode(
+                                node = child,
+                                doc = doc,
+                                style = style.copy(
+                                    textPrimary = if (alertKind != null) style.textPrimary else style.textSecondary,
+                                ),
+                                config = config,
+                                streaming = streaming,
+                                onOpenLink = onOpenLink,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        MarkdownElementTypes.UNORDERED_LIST -> {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                if (alertKind != null) {
-                    Text(
-                        text = alertKind,
-                        color = barColor,
-                        style = TextStyle(
-                            fontFamily = style.monoFontFamily,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        ),
-                    )
-                }
-                node.children
-                    .filterNot { it.type == MarkdownTokenTypes.BLOCK_QUOTE || it.type == MarkdownTokenTypes.EOL }
-                    .forEach { child ->
-                        RenderBlockNode(child, source, inlineMath, style, streaming, linkHandler)
+                for (child in node.children) {
+                    if (child.type == MarkdownElementTypes.LIST_ITEM) {
+                        RenderListItem(
+                            itemNode = child,
+                            doc = doc,
+                            style = style,
+                            config = config,
+                            streaming = streaming,
+                            orderedIndex = null,
+                            onOpenLink = onOpenLink,
+                        )
                     }
+                }
+            }
+        }
+
+        MarkdownElementTypes.ORDERED_LIST -> {
+            val startNumber = parseOrderedListStart(node, src)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                var idx = startNumber
+                for (child in node.children) {
+                    if (child.type == MarkdownElementTypes.LIST_ITEM) {
+                        RenderListItem(
+                            itemNode = child,
+                            doc = doc,
+                            style = style,
+                            config = config,
+                            streaming = streaming,
+                            orderedIndex = idx,
+                            onOpenLink = onOpenLink,
+                        )
+                        idx++
+                    }
+                }
             }
         }
 
         GFMElementTypes.TABLE -> {
-            RenderGfmTable(
-                node = node,
-                source = source,
-                inlineMath = inlineMath,
-                style = style,
-                linkHandler = linkHandler,
-            )
-        }
-
-        MarkdownElementTypes.UNORDERED_LIST,
-        MarkdownElementTypes.ORDERED_LIST,
-        -> {
-            val ordered = node.type == MarkdownElementTypes.ORDERED_LIST
-            var index = 1
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                node.children.filter { it.type == MarkdownElementTypes.LIST_ITEM }.forEach { item ->
-                    val checkNode = item.children.firstOrNull { it.type == GFMTokenTypes.CHECK_BOX }
-                    val checkText = checkNode?.let { source.substring(it.startOffset, it.endOffset) }
-                    val isChecked = checkText?.contains('x', ignoreCase = true) == true
-                    val bullet = if (ordered) "${index++}." else "•"
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        if (checkNode != null) {
-                            Box(
-                                modifier = Modifier
-                                    .padding(top = 4.dp, end = 8.dp)
-                                    .size(15.dp)
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(if (isChecked) style.accent else Color.Transparent)
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (isChecked) style.accent else style.textMuted,
-                                        shape = RoundedCornerShape(4.dp),
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (isChecked) {
-                                    Icon(
-                                        imageVector = Lucide.Check,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(10.dp),
-                                    )
-                                }
-                            }
-                        } else {
-                            Text(
-                                text = bullet,
-                                color = style.textSecondary,
-                                style = TextStyle(
-                                    fontFamily = style.bodyFontFamily,
-                                    fontSize = style.bodyFontSize,
-                                    lineHeight = style.bodyLineHeight,
-                                ),
-                                modifier = Modifier.padding(end = 8.dp),
-                            )
-                        }
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            item.children
-                                .filterNot {
-                                    it.type == MarkdownTokenTypes.LIST_BULLET ||
-                                        it.type == MarkdownTokenTypes.LIST_NUMBER ||
-                                        it.type == GFMTokenTypes.CHECK_BOX ||
-                                        it.type == MarkdownTokenTypes.EOL
-                                }
-                                .forEach { child ->
-                                    RenderBlockNode(child, source, inlineMath, style, streaming, linkHandler)
-                                }
-                        }
-                    }
-                }
-            }
+            RenderGfmTable(node = node, doc = doc, style = style, onOpenLink = onOpenLink)
         }
 
         MarkdownTokenTypes.HORIZONTAL_RULE -> {
-            HorizontalDivider(color = style.border, thickness = 0.75.dp)
+            HorizontalDivider(
+                color = style.border.copy(alpha = 0.75f),
+                thickness = 0.75.dp,
+                modifier = Modifier.padding(vertical = 6.dp),
+            )
         }
 
         else -> {
-            val raw = source.substring(node.startOffset, node.endOffset).trim()
-            if (raw.isNotEmpty()) {
-                val resolved = if (inlineMath != null && raw.contains(inlineMath.markerPrefix)) {
-                    InlineMath.resolveToUnicode(raw, inlineMath)
-                } else {
-                    raw
-                }
-                Text(
-                    text = resolved,
-                    color = style.textPrimary,
-                    style = TextStyle(
-                        fontFamily = style.bodyFontFamily,
-                        fontSize = style.bodyFontSize,
-                        lineHeight = style.bodyLineHeight,
+            val fallback = src.substring(node.startOffset, node.endOffset).trim()
+            if (fallback.isNotEmpty()) {
+                Text(text = fallback, style = bodyTextStyle(style))
+            }
+        }
+    }
+}
+
+@Composable
+private fun RenderListItem(
+    itemNode: ASTNode,
+    doc: ParsedMarkdownDoc,
+    style: RenderStyle,
+    config: RenderConfig,
+    streaming: Boolean,
+    orderedIndex: Int?,
+    onOpenLink: ((String) -> Unit)?,
+) {
+    val src = doc.parseInput
+    val checkboxNode = itemNode.children.firstOrNull { it.type == GFMTokenTypes.CHECK_BOX }
+    val isChecked = checkboxNode?.let {
+        val raw = src.substring(it.startOffset, it.endOffset)
+        raw.contains('x', ignoreCase = true)
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 2.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (isChecked != null) {
+            Box(
+                modifier = Modifier
+                    .padding(top = 4.dp)
+                    .size(15.dp)
+                    .clip(RoundedCornerShape(3.5.dp))
+                    .background(if (isChecked) style.accent else Color.Transparent)
+                    .border(
+                        width = 1.25.dp,
+                        color = if (isChecked) style.accent else style.textMuted.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(3.5.dp),
                     ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (isChecked) {
+                    Icon(
+                        imageVector = Lucide.Check,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(11.dp),
+                    )
+                }
+            }
+        } else {
+            Text(
+                text = if (orderedIndex != null) "$orderedIndex." else "•",
+                style = TextStyle(
+                    color = if (orderedIndex != null) style.textSecondary else style.accent.copy(alpha = 0.85f),
+                    fontFamily = if (orderedIndex != null) style.monoFontFamily else style.bodyFontFamily,
+                    fontSize = if (orderedIndex != null) (style.bodyFontSize.value * 0.86f).sp else style.bodyFontSize,
+                    lineHeight = style.bodyLineHeight,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum",
+                ),
+                modifier = Modifier.widthIn(min = if (orderedIndex != null) 20.dp else 12.dp),
+            )
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            for (child in itemNode.children) {
+                if (child.type == MarkdownTokenTypes.LIST_BULLET ||
+                    child.type == MarkdownTokenTypes.LIST_NUMBER ||
+                    child.type == GFMTokenTypes.CHECK_BOX ||
+                    child.type == MarkdownTokenTypes.WHITE_SPACE ||
+                    child.type == MarkdownTokenTypes.EOL
+                ) {
+                    continue
+                }
+                RenderBlockNode(
+                    node = child,
+                    doc = doc,
+                    style = style,
+                    config = config,
+                    streaming = streaming,
+                    onOpenLink = onOpenLink,
                 )
             }
         }
@@ -459,367 +667,766 @@ private fun RenderBlockNode(
 @Composable
 private fun RenderGfmTable(
     node: ASTNode,
-    source: String,
-    inlineMath: InlineMath.Extracted?,
+    doc: ParsedMarkdownDoc,
     style: RenderStyle,
-    linkHandler: ((String) -> Unit)?,
+    onOpenLink: ((String) -> Unit)?,
 ) {
+    val src = doc.parseInput
     val headerNode = node.children.firstOrNull { it.type == GFMElementTypes.HEADER }
-    val separatorNode = node.children.firstOrNull { it.type == GFMTokenTypes.TABLE_SEPARATOR }
     val rowNodes = node.children.filter { it.type == GFMElementTypes.ROW }
-    val alignments = remember(separatorNode, source) {
-        separatorNode?.let { parseTableAlignments(source.substring(it.startOffset, it.endOffset)) }.orEmpty()
-    }
+    val sepText = node.children
+        .firstOrNull { it.type == GFMTokenTypes.TABLE_SEPARATOR }
+        ?.let { src.substring(it.startOffset, it.endOffset) }
+        .orEmpty()
+    val alignments = remember(sepText) { parseTableAlignments(sepText) }
+
     val headerCells = headerNode?.children?.filter { it.type == GFMTokenTypes.CELL }.orEmpty()
     val bodyRows = rowNodes.map { r -> r.children.filter { it.type == GFMTokenTypes.CELL } }
     val colCount = maxOf(headerCells.size, bodyRows.maxOfOrNull { it.size } ?: 0)
     if (colCount == 0) return
 
-    val availableDp = (LocalConfiguration.current.screenWidthDp - 44).coerceAtLeast(240).toFloat()
-    val colWidths = remember(node, source, availableDp) {
-        val widths = MutableList(colCount) { 2 }
-        fun measureRow(cells: List<ASTNode>) {
-            cells.forEachIndexed { idx, cell ->
-                if (idx < widths.size) {
-                    val raw = source.substring(cell.startOffset, cell.endOffset)
-                    widths[idx] = maxOf(widths[idx], estimateTableCellDisplayChars(raw, inlineMath))
-                }
+    val colWidths = remember(node.startOffset, node.endOffset, src) {
+        IntArray(colCount) { col ->
+            var maxLen = headerCells.getOrNull(col)?.let {
+                estimateTableCellDisplayChars(src.substring(it.startOffset, it.endOffset), doc.mathExtracted)
+            } ?: 4
+            for (r in bodyRows) {
+                val l = r.getOrNull(col)?.let {
+                    estimateTableCellDisplayChars(src.substring(it.startOffset, it.endOffset), doc.mathExtracted)
+                } ?: 0
+                if (l > maxLen) maxLen = l
             }
+            (maxLen * 8 + 30).coerceIn(72, 250)
         }
-        measureRow(headerCells)
-        bodyRows.forEach { measureRow(it) }
-        computePiTableColumnWidthsDp(widths, availableDp = availableDp)
     }
 
-    Column(
+    val shape = RoundedCornerShape(style.codeRadius)
+    val hScroll = rememberScrollState()
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(style.codeRadius))
-            .background(style.surfaceCode)
-            .border(0.75.dp, style.border, RoundedCornerShape(style.codeRadius))
-            .horizontalScroll(rememberScrollState()),
+            .clip(shape)
+            .background(style.surface)
+            .border(0.75.dp, style.border, shape)
+            .horizontalScrollAxisLock()
+            .horizontalScroll(hScroll),
     ) {
-        if (headerCells.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .background(style.surfaceElevated)
-                    .padding(vertical = 8.dp),
-            ) {
-                for (c in 0 until colCount) {
-                    val cell = headerCells.getOrNull(c)
-                    val align = alignments.getOrNull(c).toTextAlign()
-                    val annotated = if (cell != null) {
-                        buildInlineAnnotated(cell, source, inlineMath, style, linkHandler, trimWhitespace = true)
-                    } else {
-                        AnnotatedString("")
+        Column(modifier = Modifier.width(IntrinsicSize.Max)) {
+            if (headerCells.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(style.surfaceElevated),
+                ) {
+                    for (col in 0 until colCount) {
+                        val cell = headerCells.getOrNull(col)
+                        val align = alignments.getOrNull(col) ?: PiTableAlign.Default
+                        val textAlign = when (align) {
+                            PiTableAlign.Center -> TextAlign.Center
+                            PiTableAlign.Right -> TextAlign.End
+                            PiTableAlign.Left, PiTableAlign.Default -> TextAlign.Start
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(colWidths[col].dp)
+                                .padding(horizontal = 11.dp, vertical = 9.dp),
+                        ) {
+                            if (cell != null) {
+                                Text(
+                                    text = buildInlineAnnotated(cell, doc, style, onOpenLink).trimEdges(),
+                                    style = TextStyle(
+                                        color = style.textPrimary,
+                                        fontFamily = style.bodyFontFamily,
+                                        fontSize = (style.bodyFontSize.value * 0.87f).sp,
+                                        lineHeight = (style.bodyLineHeight.value * 0.86f).sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        textAlign = textAlign,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
                     }
-                    Text(
-                        text = annotated,
-                        color = style.textPrimary,
-                        textAlign = align,
-                        style = TextStyle(
-                            fontFamily = style.bodyFontFamily,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            lineHeight = 19.sp,
-                        ),
-                        modifier = Modifier
-                            .width(colWidths[c].dp)
-                            .padding(horizontal = 10.dp),
-                    )
                 }
+                HorizontalDivider(color = style.border, thickness = 0.75.dp)
             }
-            HorizontalDivider(color = style.border, thickness = 0.75.dp)
-        }
-        bodyRows.forEachIndexed { rIdx, cells ->
-            Row(
-                modifier = Modifier
-                    .background(if (rIdx % 2 == 1) style.surfaceElevated.copy(alpha = 0.35f) else Color.Transparent)
-                    .padding(vertical = 7.dp),
-            ) {
-                for (c in 0 until colCount) {
-                    val cell = cells.getOrNull(c)
-                    val align = alignments.getOrNull(c).toTextAlign()
-                    val annotated = if (cell != null) {
-                        buildInlineAnnotated(cell, source, inlineMath, style, linkHandler, trimWhitespace = true)
-                    } else {
-                        AnnotatedString("")
+            bodyRows.forEachIndexed { rIdx, cells ->
+                if (rIdx > 0) {
+                    HorizontalDivider(color = style.border.copy(alpha = 0.48f), thickness = 0.5.dp)
+                }
+                val zebraBg = if (rIdx % 2 == 1) {
+                    style.surfaceElevated.copy(alpha = if (style.isDark) 0.35f else 0.50f)
+                } else {
+                    Color.Transparent
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(zebraBg),
+                ) {
+                    for (col in 0 until colCount) {
+                        val cell = cells.getOrNull(col)
+                        val align = alignments.getOrNull(col) ?: PiTableAlign.Default
+                        val textAlign = when (align) {
+                            PiTableAlign.Center -> TextAlign.Center
+                            PiTableAlign.Right -> TextAlign.End
+                            PiTableAlign.Left, PiTableAlign.Default -> TextAlign.Start
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(colWidths[col].dp)
+                                .padding(horizontal = 11.dp, vertical = 8.dp),
+                        ) {
+                            if (cell != null) {
+                                Text(
+                                    text = buildInlineAnnotated(cell, doc, style, onOpenLink).trimEdges(),
+                                    style = TextStyle(
+                                        color = style.textPrimary,
+                                        fontFamily = style.bodyFontFamily,
+                                        fontSize = (style.bodyFontSize.value * 0.87f).sp,
+                                        lineHeight = (style.bodyLineHeight.value * 0.86f).sp,
+                                        textAlign = textAlign,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
                     }
-                    Text(
-                        text = annotated,
-                        color = style.textPrimary,
-                        textAlign = align,
-                        style = TextStyle(
-                            fontFamily = style.bodyFontFamily,
-                            fontSize = 13.sp,
-                            lineHeight = 19.sp,
-                        ),
-                        modifier = Modifier
-                            .width(colWidths[c].dp)
-                            .padding(horizontal = 10.dp),
-                    )
                 }
-            }
-            if (rIdx < bodyRows.lastIndex) {
-                HorizontalDivider(color = style.border.copy(alpha = 0.55f), thickness = 0.5.dp)
             }
         }
     }
 }
 
-private fun PiTableAlign?.toTextAlign(): TextAlign = when (this) {
-    PiTableAlign.Center -> TextAlign.Center
-    PiTableAlign.Right -> TextAlign.End
-    else -> TextAlign.Start
+@Composable
+private fun RenderMarkdownImageChip(
+    alt: String,
+    url: String,
+    style: RenderStyle,
+    onOpenLink: ((String) -> Unit)?,
+) {
+    val shape = RoundedCornerShape(style.codeRadius)
+    DisableSelection {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(style.surfaceElevated.copy(alpha = 0.75f))
+                .border(0.75.dp, style.border, shape)
+                .clickable(enabled = onOpenLink != null && url.isNotBlank()) {
+                    onOpenLink?.invoke(url)
+                }
+                .padding(horizontal = 11.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Lucide.Image,
+                contentDescription = null,
+                tint = style.accent,
+                modifier = Modifier.size(15.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = alt.ifBlank { tr("图片附件", "Image") },
+                    color = style.textPrimary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (url.isNotBlank()) {
+                    Text(
+                        text = url,
+                        color = style.textMuted,
+                        fontFamily = style.monoFontFamily,
+                        fontSize = 10.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
 }
 
-@Suppress("DEPRECATION")
+/**
+ * Publication-grade fenced code block with:
+ * - Syntax highlighting via [CodeHighlightCache] (JetBrains Mono)
+ * - Optional tabular line-number gutter (defaults to `RenderConfig.showLineNumbers`, per-block toggleable)
+ * - Soft-wrap vs horizontal-scroll toggle with [horizontalScrollAxisLock]
+ * - Auto-collapse for long code blocks (respects `RenderConfig.autoCollapseLongCode`)
+ * - Anchor-safe expand/collapse via [LocalRowToggleAnchor]
+ * - Auto-resetting Copy button wrapped in [DisableSelection]
+ */
 @Composable
 fun CodexCodeBlock(
     code: String,
     language: String,
     style: RenderStyle = LocalRenderStyle.current,
-    modifier: Modifier = Modifier,
     streaming: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
-    val clipboard = LocalClipboardManager.current
+    val config = LocalRenderConfig.current
+    val ctx = LocalContext.current
     val toggleAnchor = LocalRowToggleAnchor.current
-    var copied by remember(code) { mutableStateOf(false) }
-    val lineCount = remember(code) { if (code.isEmpty()) 0 else code.count { it == '\n' } + 1 }
-    val collapsible = !streaming && lineCount > 24
-    var collapsed by remember(code) { mutableStateOf(false) }
-    val displayCode = remember(code, collapsed) {
-        if (!collapsed) code else code.lineSequence().take(12).joinToString("\n")
+
+    val lines = remember(code) { code.lines() }
+    val lineCount = lines.size
+    val shouldDefaultCollapse = !streaming && config.autoCollapseLongCode && lineCount > 22
+    var collapsed by remember(language, shouldDefaultCollapse) { mutableStateOf(shouldDefaultCollapse) }
+    var showLineNumbers by remember(config.showLineNumbers) { mutableStateOf(config.showLineNumbers) }
+    var wrapLines by remember(config.wrapCodeLines) { mutableStateOf(config.wrapCodeLines) }
+    var copied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_400)
+            copied = false
+        }
     }
-    val highlighted = remember(displayCode, language, style.isDark, style.syntax) {
+
+    val displayCode = remember(code, collapsed, lineCount) {
+        if (collapsed && lineCount > 14) {
+            lines.take(14).joinToString("\n")
+        } else {
+            code
+        }
+    }
+    val displayLineCount = remember(displayCode, collapsed, lineCount) {
+        if (collapsed && lineCount > 14) 14 else lineCount
+    }
+
+    val highlighted = remember(displayCode, language, style.syntax, style.isDark) {
         CodeHighlightCache.highlight(displayCode, language, style.syntax, style.isDark)
     }
 
+    val shape = RoundedCornerShape(style.codeRadius)
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(style.codeRadius))
+            .clip(shape)
             .background(style.surfaceCode)
-            .border(0.75.dp, style.border, RoundedCornerShape(style.codeRadius)),
+            .border(0.75.dp, style.border, shape),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(style.surfaceElevated)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        DisableSelection {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(style.surfaceElevated.copy(alpha = 0.78f))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Text(
-                    text = language.ifBlank { tr("代码", "Code") },
-                    color = style.textSecondary,
+                    text = language.ifBlank { "text" }.lowercase(),
                     style = TextStyle(
+                        color = style.textSecondary,
                         fontFamily = style.monoFontFamily,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "$lineCount ${if (lineCount == 1) "L" else "L"}",
+                    style = TextStyle(
+                        color = style.textMuted,
+                        fontFamily = style.monoFontFamily,
+                        fontSize = 10.sp,
+                        fontFeatureSettings = "tnum",
                     ),
                 )
-                if (lineCount > 1) {
+                Spacer(Modifier.weight(1f))
+                // Toggle line numbers
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (showLineNumbers) style.accent.copy(alpha = 0.14f) else Color.Transparent)
+                        .clickable { showLineNumbers = !showLineNumbers }
+                        .padding(horizontal = 5.dp, vertical = 3.dp),
+                ) {
+                    Icon(
+                        imageVector = Lucide.Hash,
+                        contentDescription = tr("行号", "Line numbers"),
+                        tint = if (showLineNumbers) style.accent else style.textMuted,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+                // Toggle wrap
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (wrapLines) style.accent.copy(alpha = 0.14f) else Color.Transparent)
+                        .clickable {
+                            toggleAnchor?.invoke()
+                            wrapLines = !wrapLines
+                        }
+                        .padding(horizontal = 5.dp, vertical = 3.dp),
+                ) {
+                    Icon(
+                        imageVector = Lucide.WrapText,
+                        contentDescription = tr("自动换行", "Wrap lines"),
+                        tint = if (wrapLines) style.accent else style.textMuted,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+                // Copy button
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .clickable {
+                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("codex-code", code))
+                            copied = true
+                        }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = if (copied) Lucide.Check else Lucide.Copy,
+                        contentDescription = tr("复制代码", "Copy code"),
+                        tint = if (copied) style.successColor else style.textMuted,
+                        modifier = Modifier.size(12.dp),
+                    )
                     Text(
-                        text = "$lineCount ${tr("行", "lines")}",
-                        color = style.textMuted,
-                        style = TextStyle(fontFamily = style.monoFontFamily, fontSize = 10.sp),
+                        text = if (copied) tr("已复制", "Copied") else tr("复制", "Copy"),
+                        style = TextStyle(
+                            color = if (copied) style.successColor else style.textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
                     )
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (collapsible) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable {
-                                toggleAnchor?.invoke()
-                                collapsed = !collapsed
-                            }
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (collapsed) Lucide.ChevronDown else Lucide.ChevronUp,
-                            contentDescription = null,
-                            tint = style.textMuted,
-                            modifier = Modifier.size(12.dp),
-                        )
+        }
+        HorizontalDivider(color = style.border.copy(alpha = 0.72f), thickness = 0.5.dp)
+
+        val codeTextStyle = TextStyle(
+            color = style.syntax.plain,
+            fontFamily = style.monoFontFamily,
+            fontSize = style.codeFontSize,
+            lineHeight = style.codeLineHeight,
+            lineHeightStyle = CodexLineHeightStyle,
+            fontFeatureSettings = "tnum",
+        )
+
+        if (wrapLines) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                if (showLineNumbers) {
+                    DisableSelection {
+                        val gutterText = remember(displayLineCount) {
+                            (1..displayLineCount).joinToString("\n")
+                        }
                         Text(
-                            text = if (collapsed) tr("展开", "Expand") else tr("收起", "Collapse"),
-                            color = style.textMuted,
-                            style = TextStyle(fontSize = 11.sp),
+                            text = gutterText,
+                            style = codeTextStyle.copy(
+                                color = style.textMuted.copy(alpha = 0.65f),
+                                textAlign = TextAlign.End,
+                            ),
+                            modifier = Modifier
+                                .padding(end = 10.dp)
+                                .widthIn(min = 22.dp),
                         )
                     }
                 }
-                CompactCopyAction(copied = copied, style = style) {
-                    clipboard.setText(AnnotatedString(code))
-                    copied = true
+                Text(
+                    text = highlighted,
+                    style = codeTextStyle,
+                    softWrap = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        } else {
+            val hScroll = rememberScrollState()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 9.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                if (showLineNumbers) {
+                    DisableSelection {
+                        val gutterText = remember(displayLineCount) {
+                            (1..displayLineCount).joinToString("\n")
+                        }
+                        Text(
+                            text = gutterText,
+                            style = codeTextStyle.copy(
+                                color = style.textMuted.copy(alpha = 0.65f),
+                                textAlign = TextAlign.End,
+                            ),
+                            modifier = Modifier
+                                .padding(start = 10.dp, end = 8.dp)
+                                .widthIn(min = 22.dp),
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScrollAxisLock()
+                        .horizontalScroll(hScroll)
+                        .padding(start = if (showLineNumbers) 2.dp else 12.dp, end = 12.dp),
+                ) {
+                    Text(
+                        text = highlighted,
+                        style = codeTextStyle,
+                        softWrap = false,
+                    )
                 }
             }
         }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(12.dp),
-        ) {
-            Text(
-                text = highlighted,
-                color = style.syntax.plain,
-                style = TextStyle(
-                    fontFamily = style.monoFontFamily,
-                    fontSize = style.codeFontSize,
-                    lineHeight = style.codeLineHeight,
-                ),
-            )
+
+        if (!streaming && lineCount > 22) {
+            DisableSelection {
+                HorizontalDivider(color = style.border.copy(alpha = 0.55f), thickness = 0.5.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            toggleAnchor?.invoke()
+                            collapsed = !collapsed
+                        }
+                        .padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = if (collapsed) Lucide.ChevronDown else Lucide.ChevronUp,
+                        contentDescription = null,
+                        tint = style.accent,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = if (collapsed) {
+                            tr("展开全部 $lineCount 行", "Show all $lineCount lines")
+                        } else {
+                            tr("收起代码", "Collapse code")
+                        },
+                        style = TextStyle(
+                            color = style.accent,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                    )
+                }
+            }
         }
     }
-}
-
-private fun extractCodeFenceBody(node: ASTNode, source: String): String {
-    val lines = node.children
-        .filter { it.type == MarkdownTokenTypes.CODE_FENCE_CONTENT || it.type == MarkdownTokenTypes.EOL }
-        .joinToString("") { source.substring(it.startOffset, it.endOffset) }
-    return lines.trim('\n')
 }
 
 private fun buildInlineAnnotated(
     node: ASTNode,
-    source: String,
-    inlineMath: InlineMath.Extracted?,
+    doc: ParsedMarkdownDoc,
     style: RenderStyle,
-    linkHandler: ((String) -> Unit)?,
-    trimWhitespace: Boolean = false,
-): AnnotatedString {
-    val rawBuilt = buildAnnotatedString {
-        appendInlineNode(node, source, inlineMath, style, linkHandler)
-    }
-    if (!trimWhitespace) return rawBuilt
-    val str = rawBuilt.text
-    val start = str.indexOfFirst { !it.isWhitespace() }
-    if (start < 0) return AnnotatedString("")
-    val end = str.indexOfLast { !it.isWhitespace() } + 1
-    return rawBuilt.subSequence(start, end)
+    onOpenLink: ((String) -> Unit)?,
+): AnnotatedString = buildAnnotatedString {
+    appendInlineNode(node, doc, style, onOpenLink)
 }
 
 private fun AnnotatedString.Builder.appendInlineNode(
     node: ASTNode,
-    source: String,
-    inlineMath: InlineMath.Extracted?,
+    doc: ParsedMarkdownDoc,
     style: RenderStyle,
-    linkHandler: ((String) -> Unit)?,
+    onOpenLink: ((String) -> Unit)?,
 ) {
+    val src = doc.parseInput
     when (node.type) {
         MarkdownElementTypes.STRONG -> {
-            pushStyle(SpanStyle(fontWeight = FontWeight.SemiBold))
-            node.children
-                .filterNot { it.type == MarkdownTokenTypes.EMPH }
-                .forEach { appendInlineNode(it, source, inlineMath, style, linkHandler) }
-            pop()
+            val start = length
+            for (child in node.children) {
+                if (child.type != MarkdownTokenTypes.EMPH) {
+                    appendInlineNode(child, doc, style, onOpenLink)
+                }
+            }
+            addStyle(SpanStyle(fontWeight = FontWeight.SemiBold), start, length)
         }
 
         MarkdownElementTypes.EMPH -> {
-            pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
-            node.children
-                .filterNot { it.type == MarkdownTokenTypes.EMPH }
-                .forEach { appendInlineNode(it, source, inlineMath, style, linkHandler) }
-            pop()
+            val start = length
+            for (child in node.children) {
+                if (child.type != MarkdownTokenTypes.EMPH) {
+                    appendInlineNode(child, doc, style, onOpenLink)
+                }
+            }
+            addStyle(SpanStyle(fontStyle = FontStyle.Italic), start, length)
         }
 
         GFMElementTypes.STRIKETHROUGH -> {
-            pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = style.textMuted))
-            node.children
-                .filterNot { it.type == GFMTokenTypes.TILDE }
-                .forEach { appendInlineNode(it, source, inlineMath, style, linkHandler) }
-            pop()
+            val start = length
+            for (child in node.children) {
+                if (child.type != GFMTokenTypes.TILDE) {
+                    appendInlineNode(child, doc, style, onOpenLink)
+                }
+            }
+            addStyle(
+                SpanStyle(textDecoration = TextDecoration.LineThrough, color = style.textMuted),
+                start,
+                length,
+            )
         }
 
         MarkdownElementTypes.CODE_SPAN -> {
-            val raw = source.substring(node.startOffset, node.endOffset).trim('`')
-            pushStyle(
+            val raw = src.substring(node.startOffset, node.endOffset)
+            val inner = raw.trim('`').trim()
+            val start = length
+            append(" $inner ")
+            addStyle(
                 SpanStyle(
                     fontFamily = style.monoFontFamily,
-                    fontSize = style.codeFontSize,
-                    background = style.surfaceCode,
-                    color = style.accent,
+                    fontSize = (style.bodyFontSize.value * 0.87f).sp,
+                    color = style.textPrimary,
+                    background = style.surfaceElevated,
                 ),
+                start,
+                length,
             )
-            append(" $raw ")
-            pop()
         }
 
         MarkdownElementTypes.INLINE_LINK -> {
             val labelNode = node.children.firstOrNull { it.type == MarkdownElementTypes.LINK_TEXT }
             val destNode = node.children.firstOrNull { it.type == MarkdownElementTypes.LINK_DESTINATION }
-            val label = labelNode?.let { source.substring(it.startOffset, it.endOffset).trim('[', ']') }
-                ?: source.substring(node.startOffset, node.endOffset)
-            val dest = destNode?.let { source.substring(it.startOffset, it.endOffset).trim('<', '>') } ?: label
-            appendClickableLink(label, dest, style, linkHandler)
+            val url = destNode?.let { src.substring(it.startOffset, it.endOffset).trim('<', '>', ' ') }.orEmpty()
+            val start = length
+            if (labelNode != null) {
+                for (child in labelNode.children) {
+                    if (child.type != MarkdownTokenTypes.LBRACKET && child.type != MarkdownTokenTypes.RBRACKET) {
+                        appendInlineNode(child, doc, style, onOpenLink)
+                    }
+                }
+            } else {
+                append(url)
+            }
+            val end = length
+            if (end > start && url.isNotBlank()) {
+                val linkStyle = TextLinkStyles(
+                    style = SpanStyle(
+                        color = style.link,
+                        textDecoration = TextDecoration.Underline,
+                    ),
+                )
+                if (onOpenLink != null) {
+                    addLink(
+                        LinkAnnotation.Clickable(
+                            tag = "codex_link",
+                            styles = linkStyle,
+                            linkInteractionListener = { onOpenLink(url) },
+                        ),
+                        start = start,
+                        end = end,
+                    )
+                } else {
+                    addLink(
+                        LinkAnnotation.Url(url = url, styles = linkStyle),
+                        start = start,
+                        end = end,
+                    )
+                }
+            }
         }
 
-        GFMTokenTypes.GFM_AUTOLINK -> {
-            val url = source.substring(node.startOffset, node.endOffset)
-            appendClickableLink(url, url, style, linkHandler)
+        MarkdownElementTypes.IMAGE -> {
+            val linkNode = node.children.firstOrNull { it.type == MarkdownElementTypes.INLINE_LINK }
+            val alt = linkNode?.children
+                ?.firstOrNull { it.type == MarkdownElementTypes.LINK_TEXT }
+                ?.let { src.substring(it.startOffset, it.endOffset).trim('[', ']') }
+                .orEmpty()
+                .ifBlank { tr("图片", "Image") }
+            val url = linkNode?.children
+                ?.firstOrNull { it.type == MarkdownElementTypes.LINK_DESTINATION }
+                ?.let { src.substring(it.startOffset, it.endOffset).trim('<', '>', ' ') }
+                .orEmpty()
+            val start = length
+            append("[$alt]")
+            val end = length
+            if (url.isNotBlank() && onOpenLink != null) {
+                addLink(
+                    LinkAnnotation.Clickable(
+                        tag = "codex_img",
+                        styles = TextLinkStyles(SpanStyle(color = style.link)),
+                        linkInteractionListener = { onOpenLink(url) },
+                    ),
+                    start = start,
+                    end = end,
+                )
+            }
         }
+
+        GFMTokenTypes.GFM_AUTOLINK, MarkdownTokenTypes.AUTOLINK -> {
+            val url = src.substring(node.startOffset, node.endOffset).trim('<', '>')
+            val start = length
+            append(url)
+            val end = length
+            val linkStyle = TextLinkStyles(
+                style = SpanStyle(color = style.link, textDecoration = TextDecoration.Underline),
+            )
+            if (onOpenLink != null) {
+                addLink(
+                    LinkAnnotation.Clickable(
+                        tag = "codex_autolink",
+                        styles = linkStyle,
+                        linkInteractionListener = { onOpenLink(url) },
+                    ),
+                    start = start,
+                    end = end,
+                )
+            } else {
+                addLink(LinkAnnotation.Url(url = url, styles = linkStyle), start = start, end = end)
+            }
+        }
+
+        MarkdownTokenTypes.HARD_LINE_BREAK -> append('\n')
+        MarkdownTokenTypes.EOL -> append(' ')
 
         else -> {
             if (node.children.isEmpty()) {
-                val slice = source.substring(node.startOffset, node.endOffset)
-                val resolved = if (inlineMath != null && slice.contains(inlineMath.markerPrefix)) {
-                    InlineMath.resolveToUnicode(slice, inlineMath)
-                } else {
-                    slice
-                }
-                appendTextWithCursorTint(resolved, style)
+                val raw = src.substring(node.startOffset, node.endOffset)
+                appendTextWithInlineMath(raw, doc.mathExtracted, style)
             } else {
-                node.children.forEach { appendInlineNode(it, source, inlineMath, style, linkHandler) }
+                for (child in node.children) {
+                    appendInlineNode(child, doc, style, onOpenLink)
+                }
             }
         }
     }
 }
 
-private fun AnnotatedString.Builder.appendClickableLink(
-    label: String,
-    target: String,
+private fun AnnotatedString.Builder.appendTextWithInlineMath(
+    raw: String,
+    mathExtracted: InlineMath.Extracted?,
     style: RenderStyle,
-    linkHandler: ((String) -> Unit)?,
 ) {
-    val linkStyles = TextLinkStyles(
-        style = SpanStyle(
-            color = style.link,
-            textDecoration = TextDecoration.Underline,
-        ),
+    if (mathExtracted == null || !mathExtracted.hasInlineMath || !raw.contains(mathExtracted.markerPrefix)) {
+        append(raw)
+        return
+    }
+    val segments = InlineMath.splitSegments(
+        text = raw,
+        markerPrefix = mathExtracted.markerPrefix,
+        markerSuffix = mathExtracted.markerSuffix,
     )
-    if (linkHandler != null) {
-        pushLink(
-            LinkAnnotation.Clickable(
-                tag = target,
-                styles = linkStyles,
-                linkInteractionListener = { linkHandler(target) },
-            ),
-        )
-        append(label)
-        pop()
-    } else {
-        pushStyle(SpanStyle(color = style.link, textDecoration = TextDecoration.Underline))
-        append(label)
-        pop()
+    for (seg in segments) {
+        when (seg) {
+            is InlineMath.Segment.Text -> append(seg.text)
+            is InlineMath.Segment.MathRef -> {
+                val entry = mathExtracted.entries.getOrNull(seg.index)
+                if (entry != null) {
+                    val pretty = entry.unicodeFallback.ifBlank { Latex.toUnicode(entry.tex) ?: entry.tex }
+                    val start = length
+                    append(pretty)
+                    addStyle(
+                        SpanStyle(
+                            fontFamily = FontFamily.Serif,
+                            fontStyle = FontStyle.Italic,
+                            color = style.textPrimary,
+                            background = style.accent.copy(alpha = if (style.isDark) 0.11f else 0.08f),
+                        ),
+                        start,
+                        length,
+                    )
+                }
+            }
+        }
     }
 }
 
-private fun AnnotatedString.Builder.appendTextWithCursorTint(text: String, style: RenderStyle) {
-    val cursorIdx = text.indexOf(STREAMING_CURSOR)
-    if (cursorIdx < 0) {
-        append(text)
-        return
+private fun extractStandaloneImage(paragraphNode: ASTNode, src: String): Pair<String, String>? {
+    val meaningful = paragraphNode.children.filter {
+        it.type != MarkdownTokenTypes.WHITE_SPACE && it.type != MarkdownTokenTypes.EOL
     }
-    if (cursorIdx > 0) append(text.substring(0, cursorIdx))
-    pushStyle(SpanStyle(color = style.accent))
-    append(STREAMING_CURSOR)
-    pop()
-    val after = cursorIdx + STREAMING_CURSOR.length
-    if (after < text.length) append(text.substring(after))
+    if (meaningful.size != 1 || meaningful[0].type != MarkdownElementTypes.IMAGE) return null
+    val linkNode = meaningful[0].children.firstOrNull { it.type == MarkdownElementTypes.INLINE_LINK } ?: return null
+    val alt = linkNode.children
+        .firstOrNull { it.type == MarkdownElementTypes.LINK_TEXT }
+        ?.let { src.substring(it.startOffset, it.endOffset).trim('[', ']') }
+        .orEmpty()
+    val url = linkNode.children
+        .firstOrNull { it.type == MarkdownElementTypes.LINK_DESTINATION }
+        ?.let { src.substring(it.startOffset, it.endOffset).trim('<', '>', ' ') }
+        .orEmpty()
+    return alt to url
 }
+
+private fun extractFenceBody(fenceNode: ASTNode, src: String): String {
+    val sb = StringBuilder()
+    var seenContent = false
+    for (child in fenceNode.children) {
+        when (child.type) {
+            MarkdownTokenTypes.CODE_FENCE_CONTENT -> {
+                sb.append(src, child.startOffset, child.endOffset)
+                seenContent = true
+            }
+            MarkdownTokenTypes.EOL -> {
+                if (seenContent) sb.append('\n')
+            }
+        }
+    }
+    return sb.toString().trimEnd('\n')
+}
+
+private fun parseOrderedListStart(listNode: ASTNode, src: String): Int {
+    val firstItem = listNode.children.firstOrNull { it.type == MarkdownElementTypes.LIST_ITEM } ?: return 1
+    val numToken = firstItem.children.firstOrNull { it.type == MarkdownTokenTypes.LIST_NUMBER } ?: return 1
+    val digits = src.substring(numToken.startOffset, numToken.endOffset).takeWhile { it.isDigit() }
+    return digits.toIntOrNull()?.coerceAtLeast(0) ?: 1
+}
+
+private fun AnnotatedString.trimLeadingSpace(): AnnotatedString {
+    val idx = text.indexOfFirst { !it.isWhitespace() }
+    return if (idx <= 0) this else subSequence(idx, length)
+}
+
+private fun AnnotatedString.trimEdges(): AnnotatedString {
+    val start = text.indexOfFirst { !it.isWhitespace() }
+    if (start < 0) return AnnotatedString("")
+    val end = text.indexOfLast { !it.isWhitespace() } + 1
+    return if (start == 0 && end == length) this else subSequence(start, end)
+}
+
+private enum class GfmAlertKind {
+    Note, Tip, Important, Warning, Caution;
+
+    fun label(): String = when (this) {
+        Note -> tr("说明 · NOTE", "NOTE")
+        Tip -> tr("提示 · TIP", "TIP")
+        Important -> tr("重要 · IMPORTANT", "IMPORTANT")
+        Warning -> tr("警告 · WARNING", "WARNING")
+        Caution -> tr("注意 · CAUTION", "CAUTION")
+    }
+
+    fun color(style: RenderStyle): Color = when (this) {
+        Note -> style.infoColor
+        Tip -> style.successColor
+        Important -> style.notePurple
+        Warning -> style.warningColor
+        Caution -> style.dangerColor
+    }
+}
+
+private val GFM_ALERT_HEADER_REGEX = Regex("""^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)](?:[ \t]+|\r?\n|$)""", RegexOption.IGNORE_CASE)
+
+private fun detectGfmAlert(rawQuote: String): GfmAlertKind? {
+    val first = rawQuote.lineSequence().firstOrNull()?.trimStart('>', ' ', '\t') ?: return null
+    return when {
+        first.startsWith("[!NOTE]", ignoreCase = true) -> GfmAlertKind.Note
+        first.startsWith("[!TIP]", ignoreCase = true) -> GfmAlertKind.Tip
+        first.startsWith("[!IMPORTANT]", ignoreCase = true) -> GfmAlertKind.Important
+        first.startsWith("[!WARNING]", ignoreCase = true) -> GfmAlertKind.Warning
+        first.startsWith("[!CAUTION]", ignoreCase = true) -> GfmAlertKind.Caution
+        else -> null
+    }
+}
+
+internal fun stripLeadingGfmAlertMarker(paragraph: String): String =
+    paragraph.replaceFirst(GFM_ALERT_HEADER_REGEX, "").trimStart()

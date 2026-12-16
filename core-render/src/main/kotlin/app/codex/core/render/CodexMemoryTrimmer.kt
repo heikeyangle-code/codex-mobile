@@ -8,8 +8,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Process-wide memory trimmer coordinating every render cache, AST cache, syntax cache,
- * row-height cache, and offscreen WebView bitmap cache so background heap growth never
- * triggers Android LMK kills of the Codex App Server process.
+ * ANSI cache, rasterized bitmap cache, row-height cache, and offscreen WebView cache so
+ * background heap growth never triggers Android LMK kills of the Codex App Server process.
  */
 object CodexMemoryTrimmer {
     private val customClearHooks = CopyOnWriteArrayList<() -> Unit>()
@@ -21,8 +21,11 @@ object CodexMemoryTrimmer {
     fun onThreadReplaced() {
         MarkdownDocCache.clear()
         CodeHighlightCache.clear()
+        AnsiAnnotatedCache.clear()
         TreeParseCache.clear()
         RichBlockHeightCache.clear()
+        RichBitmapCache.clear()
+        RowHeightCache.shared.clear()
         customClearHooks.forEach { runCatching { it() } }
     }
 
@@ -36,7 +39,9 @@ object CodexMemoryTrimmer {
             }
             level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
                 CodeHighlightCache.clear()
+                AnsiAnnotatedCache.clear()
                 TreeParseCache.clear()
+                RichBitmapCache.clear()
             }
         }
     }

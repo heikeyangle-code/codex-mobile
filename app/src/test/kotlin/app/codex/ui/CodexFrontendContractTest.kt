@@ -386,6 +386,67 @@ class CodexFrontendContractTest {
         assertEquals(1, serialized.size)
         assertEquals(14, app.codex.ui.settings.UPSTREAM_HOOK_EVENTS.size)
     }
+
+    @Test
+    fun `activity group stableKey stays invariant as live steps grow and contentType is populated`() {
+        val baseItems = mutableListOf(
+            app.codex.protocol.TranscriptItem(
+                id = "u-1",
+                type = app.codex.protocol.ThreadItemType.UserMessage,
+                text = "Refactor rendering",
+            ),
+            app.codex.protocol.TranscriptItem(
+                id = "rs-first",
+                type = app.codex.protocol.ThreadItemType.Reasoning,
+                text = "Analyzing layout tree",
+                completed = true,
+            ),
+            app.codex.protocol.TranscriptItem(
+                id = "cmd-0",
+                type = app.codex.protocol.ThreadItemType.CommandExecution,
+                command = "ls -la",
+                completed = false,
+            ),
+        )
+        val initialFeed = app.codex.ui.cards.buildCodexChatFeed(baseItems, turnInFlight = true)
+        val initialGroup = initialFeed.filterIsInstance<app.codex.ui.cards.ChatFeedEntry.ActivityGroup>().single()
+        val firstKey = initialGroup.stableKey
+        assertEquals("act_rs-first", firstKey)
+        assertEquals("activity_group", initialGroup.contentType)
+
+        // Append 15 more process items into the same live group; stableKey MUST NOT change!
+        for (i in 1..15) {
+            baseItems += app.codex.protocol.TranscriptItem(
+                id = "cmd-$i",
+                type = app.codex.protocol.ThreadItemType.CommandExecution,
+                command = "echo step $i",
+                completed = i < 15,
+            )
+            val feed = app.codex.ui.cards.buildCodexChatFeed(baseItems, turnInFlight = true)
+            val group = feed.filterIsInstance<app.codex.ui.cards.ChatFeedEntry.ActivityGroup>().single()
+            assertEquals("ActivityGroup key must never change when steps grow", firstKey, group.stableKey)
+            assertEquals(2 + i, group.items.size)
+        }
+    }
+
+    @Test
+    fun `codex palette toRenderStyle applies typography scaling and dedicated diff syntax colors`() {
+        val palette = CodexPalette.resolve(CodexThemePreset.Codex, isDark = true, amoledPureBlack = false)
+        val defaultStyle = palette.toRenderStyle(app.codex.core.render.RenderConfig())
+        val largeStyle = palette.toRenderStyle(
+            app.codex.core.render.RenderConfig(
+                fontScale = 1.2f,
+                codeFontScale = 1.15f,
+                lineSpacingMultiplier = 1.15f,
+                paragraphSpacingDp = 12f,
+            ),
+        )
+        assertEquals(palette.diffAddedFg, defaultStyle.syntax.diffAdded)
+        assertEquals(palette.diffRemovedFg, defaultStyle.syntax.diffRemoved)
+        assertTrue(largeStyle.bodyFontSize.value > defaultStyle.bodyFontSize.value)
+        assertTrue(largeStyle.codeFontSize.value > defaultStyle.codeFontSize.value)
+    }
 }
+
 
 

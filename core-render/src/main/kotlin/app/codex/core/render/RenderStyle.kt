@@ -26,6 +26,8 @@ data class RenderSyntaxPalette(
     val punctuation: Color,
     val property: Color,
     val constant: Color,
+    val diffAdded: Color = Color(0xFF6FDD8B),
+    val diffRemoved: Color = Color(0xFFFF8E88),
 )
 
 @Immutable
@@ -48,15 +50,33 @@ data class RenderStyle(
     val diffHunkBg: Color,
     val diffHunkFg: Color,
     val syntax: RenderSyntaxPalette,
+    val infoColor: Color = accent,
+    val successColor: Color = diffAddedFg,
+    val warningColor: Color = if (isDark) Color(0xFFF0B429) else Color(0xFFB45309),
+    val dangerColor: Color = diffRemovedFg,
+    val notePurple: Color = if (isDark) Color(0xFFC084FC) else Color(0xFF7C3AED),
     val bodyFontFamily: FontFamily = FontFamily.SansSerif,
     val monoFontFamily: FontFamily = FontFamily.Monospace,
     val bodyFontSize: TextUnit = 15.sp,
-    val bodyLineHeight: TextUnit = 23.sp,
-    val codeFontSize: TextUnit = 13.sp,
-    val codeLineHeight: TextUnit = 19.sp,
+    val bodyLineHeight: TextUnit = 24.sp,
+    val codeFontSize: TextUnit = 12.8.sp,
+    val codeLineHeight: TextUnit = 19.5.sp,
     val cardRadius: Dp = 12.dp,
     val codeRadius: Dp = 10.dp,
 ) {
+    /** Applies user typography scale preferences cleanly while preserving proportions. */
+    fun withTypography(config: RenderConfig): RenderStyle {
+        val bodyScale = config.fontScale.coerceIn(0.85f, 1.35f)
+        val codeScale = config.codeFontScale.coerceIn(0.80f, 1.30f)
+        val lineMult = config.lineSpacingMultiplier.coerceIn(0.88f, 1.25f)
+        return copy(
+            bodyFontSize = (bodyFontSize.value * bodyScale).sp,
+            bodyLineHeight = (bodyLineHeight.value * bodyScale * lineMult).sp,
+            codeFontSize = (codeFontSize.value * codeScale).sp,
+            codeLineHeight = (codeLineHeight.value * codeScale * lineMult).sp,
+        )
+    }
+
     companion object {
         val DefaultDark = RenderStyle(
             isDark = true,
@@ -88,6 +108,8 @@ data class RenderStyle(
                 punctuation = Color(0xFFB1BAC4),
                 property = Color(0xFF79C0FF),
                 constant = Color(0xFF79C0FF),
+                diffAdded = Color(0xFF6FDD8B),
+                diffRemoved = Color(0xFFFF8E88),
             ),
         )
 
@@ -121,6 +143,8 @@ data class RenderStyle(
                 punctuation = Color(0xFF57606A),
                 property = Color(0xFF0550AE),
                 constant = Color(0xFF0550AE),
+                diffAdded = Color(0xFF116329),
+                diffRemoved = Color(0xFFA40E26),
             ),
         )
     }
@@ -130,6 +154,16 @@ data class RenderStyle(
 data class RenderConfig(
     val enableRichWebView: Boolean = true,
     val showLineNumbers: Boolean = false,
+    val wrapCodeLines: Boolean = false,
+    val autoCollapseLongCode: Boolean = true,
+    val enableMathRendering: Boolean = true,
+    val enableDiagramRendering: Boolean = true,
+    val enableStructuredTrees: Boolean = true,
+    val enableAnsiColors: Boolean = true,
+    val fontScale: Float = 1.0f,
+    val codeFontScale: Float = 1.0f,
+    val lineSpacingMultiplier: Float = 1.0f,
+    val paragraphSpacingDp: Float = 8f,
 )
 
 val LocalRenderStyle = compositionLocalOf { RenderStyle.DefaultDark }

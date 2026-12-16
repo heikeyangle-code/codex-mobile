@@ -51,6 +51,8 @@ import app.codex.BuildConfig
 import app.codex.core.i18n.CodexLanguage
 import app.codex.core.i18n.CodexLocale
 import app.codex.core.i18n.tr
+import app.codex.core.render.CodexMarkdownText
+import app.codex.core.render.RenderConfig
 import app.codex.models.ChannelBRepository
 import app.codex.protocol.Account
 import app.codex.protocol.ReasoningEffort
@@ -1035,6 +1037,180 @@ private fun AppearanceVoiceSettingsPage(
                         supporting = tr("关闭装饰扫光的同时保留实时思考摘要", "Disable decorative shimmer while keeping live thinking"),
                         checked = CodexThemeStore.shimmerEnabledState,
                         onCheckedChange = { CodexThemeStore.setShimmerEnabled(it) },
+                    )
+                }
+            }
+        }
+
+        // --- Typography & Rich Rendering Studio ---
+        item(key = "av_typo_hdr") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                CodexSectionTitle(tr("排版与富渲染引擎", "Typography & Rich Rendering"))
+                if (CodexThemeStore.renderConfigState != RenderConfig()) {
+                    Text(
+                        text = tr("恢复默认", "Reset"),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = p.accent,
+                        modifier = Modifier
+                            .clip(codexSquircle(CodexRadii.Button))
+                            .clickable { CodexThemeStore.resetTypographyDefaults() }
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            }
+        }
+        item(key = "av_typo_preview") {
+            val previewMarkdown = remember(CodexLocale.currentLanguageState) {
+                tr(
+                    "### 实时排版预览\n中文与 `JetBrains Mono` 混排支持行内公式 \$E = mc^2\$，调节下方字号与行距即刻生效。\n\n```kotlin\nfun streamDelta(chunk: String): Int {\n    return chunk.length\n}\n```",
+                    "### Live Typography Preview\nProse with `JetBrains Mono` inline code and math \$E = mc^2\$ updates live as you tune below.\n\n```kotlin\nfun streamDelta(chunk: String): Int {\n    return chunk.length\n}\n```",
+                )
+            }
+            CodexExpressiveCard {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(CodexExpressiveTokens.CardPadding),
+                ) {
+                    CodexMarkdownText(
+                        markdown = previewMarkdown,
+                        streaming = false,
+                        selectable = false,
+                    )
+                }
+            }
+        }
+        item(key = "av_typo_scales") {
+            val rc = CodexThemeStore.renderConfigState
+            CodexExpressiveCard {
+                Column(
+                    modifier = Modifier.padding(CodexExpressiveTokens.CardPadding),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = tr("正文字号比例", "Body Text Size"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = p.inkSecondary,
+                    )
+                    val bodyScaleOptions = listOf(0.90f, 1.00f, 1.10f, 1.20f)
+                    val bodySelected = bodyScaleOptions.indices.minByOrNull {
+                        kotlin.math.abs(bodyScaleOptions[it] - rc.fontScale)
+                    } ?: 1
+                    CodexExpressiveSegmentBar(
+                        labels = listOf(
+                            tr("紧凑", "90%"),
+                            tr("标准", "100%"),
+                            tr("舒适", "110%"),
+                            tr("大字", "120%"),
+                        ),
+                        selectedIndex = bodySelected,
+                        onSelect = { idx ->
+                            CodexThemeStore.updateRenderConfig { it.copy(fontScale = bodyScaleOptions[idx]) }
+                        },
+                    )
+
+                    Text(
+                        text = tr("代码字号比例（JetBrains Mono）", "Code Font Size (JetBrains Mono)"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = p.inkSecondary,
+                    )
+                    val codeScaleOptions = listOf(0.90f, 1.00f, 1.12f)
+                    val codeSelected = codeScaleOptions.indices.minByOrNull {
+                        kotlin.math.abs(codeScaleOptions[it] - rc.codeFontScale)
+                    } ?: 1
+                    CodexExpressiveSegmentBar(
+                        labels = listOf(
+                            tr("紧凑", "Small"),
+                            tr("标准", "Default"),
+                            tr("大号", "Large"),
+                        ),
+                        selectedIndex = codeSelected,
+                        onSelect = { idx ->
+                            CodexThemeStore.updateRenderConfig { it.copy(codeFontScale = codeScaleOptions[idx]) }
+                        },
+                    )
+
+                    Text(
+                        text = tr("行距与段落呼吸感", "Reading Density & Leading"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = p.inkSecondary,
+                    )
+                    val lineOptions = listOf(0.92f to 6f, 1.00f to 8f, 1.12f to 11f)
+                    val lineSelected = lineOptions.indices.minByOrNull {
+                        kotlin.math.abs(lineOptions[it].first - rc.lineSpacingMultiplier)
+                    } ?: 1
+                    CodexExpressiveSegmentBar(
+                        labels = listOf(
+                            tr("紧凑高密", "Tight"),
+                            tr("均衡", "Balanced"),
+                            tr("舒展阅读", "Relaxed"),
+                        ),
+                        selectedIndex = lineSelected,
+                        onSelect = { idx ->
+                            val (lineMult, paraDp) = lineOptions[idx]
+                            CodexThemeStore.updateRenderConfig {
+                                it.copy(lineSpacingMultiplier = lineMult, paragraphSpacingDp = paraDp)
+                            }
+                        },
+                    )
+                }
+            }
+        }
+        item(key = "av_typo_toggles") {
+            val rc = CodexThemeStore.renderConfigState
+            CodexExpressiveCard {
+                Column {
+                    ModelsToggleRow(
+                        title = tr("代码块默认显示行号", "Show Code Line Numbers"),
+                        supporting = tr("在代码块左侧展示等宽行号栏，也可在单块顶部随时切换", "Display tabular line-number gutter in fenced code blocks"),
+                        checked = rc.showLineNumbers,
+                        onCheckedChange = { v -> CodexThemeStore.updateRenderConfig { it.copy(showLineNumbers = v) } },
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    ModelsToggleRow(
+                        title = tr("代码块默认自动换行", "Soft-Wrap Code Lines"),
+                        supporting = tr("关闭时保留横向滑动并自动锁定横纵手势轴向", "Keep horizontal scrolling with 2D axis lock when off"),
+                        checked = rc.wrapCodeLines,
+                        onCheckedChange = { v -> CodexThemeStore.updateRenderConfig { it.copy(wrapCodeLines = v) } },
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    ModelsToggleRow(
+                        title = tr("超长代码块自动折叠", "Auto-Collapse Long Code Blocks"),
+                        supporting = tr("超过 22 行的已落定代码块默认展示前 14 行以保持阅读流畅", "Fold settled code blocks over 22 lines until expanded"),
+                        checked = rc.autoCollapseLongCode,
+                        onCheckedChange = { v -> CodexThemeStore.updateRenderConfig { it.copy(autoCollapseLongCode = v) } },
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    ModelsToggleRow(
+                        title = tr("LaTeX 数学公式排版", "Math & LaTeX Rendering"),
+                        supporting = tr("离线 MathJax 4 块级公式渲染（支持点击缩放）与行内公式美化", "Offline MathJax 4 display equations with zoom & inline math"),
+                        checked = rc.enableMathRendering,
+                        onCheckedChange = { v -> CodexThemeStore.updateRenderConfig { it.copy(enableMathRendering = v) } },
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    ModelsToggleRow(
+                        title = tr("Mermaid 图表与 SVG 矢量图", "Mermaid & SVG Diagrams"),
+                        supporting = tr("离线渲染 Mermaid 12 流程图与净化 SVG，支持双指缩放灯箱", "Offline Mermaid 12 diagrams & sanitized SVG with lightbox"),
+                        checked = rc.enableDiagramRendering,
+                        onCheckedChange = { v -> CodexThemeStore.updateRenderConfig { it.copy(enableDiagramRendering = v) } },
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    ModelsToggleRow(
+                        title = tr("结构化数据交互视图", "Structured Data Trees & Tables"),
+                        supporting = tr("自动将 JSON / YAML / XML / CSV 升级为可折叠树与数据表", "Render JSON/YAML/XML as interactive trees and CSV as tables"),
+                        checked = rc.enableStructuredTrees,
+                        onCheckedChange = { v -> CodexThemeStore.updateRenderConfig { it.copy(enableStructuredTrees = v) } },
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    ModelsToggleRow(
+                        title = tr("终端 ANSI 彩色输出", "ANSI Terminal Colors"),
+                        supporting = tr("在命令卡片与终端代码块中还原 16/256/真彩色与 OSC-8 链接", "Render 16/256/truecolor SGR styles & OSC-8 links in output"),
+                        checked = rc.enableAnsiColors,
+                        onCheckedChange = { v -> CodexThemeStore.updateRenderConfig { it.copy(enableAnsiColors = v) } },
                     )
                 }
             }

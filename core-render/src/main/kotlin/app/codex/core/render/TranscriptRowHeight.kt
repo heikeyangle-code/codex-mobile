@@ -185,11 +185,13 @@ fun Modifier.rememberedRowHeight(
 }
 
 /**
- * 视口上方离屏富内容块高度变化补偿回调：
- * 当位于长消息上半部分（已滚出视口顶缘之上）的 Mermaid / MathJax / SVG / 图片异步完成渲染并改变高度时，
- * 通知外层 `ChatScreen` 同向平移 `firstVisibleItemScrollOffset`，防止正在阅读的下半部分（如表格）跳屏。
+ * Viewport-above height compensation callback:
+ * When an offscreen rich block (Mermaid / MathJax / SVG / image) located above the viewport's
+ * top edge finishes rendering asynchronously and changes height, it notifies the enclosing
+ * `CodexChatScreen` to shift `LazyListState` by the exact pixel delta so the reader's gaze
+ * remains completely locked.
  */
-internal val LocalViewportTopCompensator =
+val LocalViewportTopCompensator =
     androidx.compose.runtime.staticCompositionLocalOf<((blockBottomInWindowPx: Float, deltaHeightPx: Int) -> Unit)?> { null }
 
 private class AboveViewportHeightTracker {
@@ -198,7 +200,7 @@ private class AboveViewportHeightTracker {
 }
 
 @Composable
-internal fun Modifier.compensateHeightAboveViewport(key: Any): Modifier {
+fun Modifier.compensateHeightAboveViewport(key: Any): Modifier {
     val compensator = LocalViewportTopCompensator.current ?: return this
     val tracker = remember(key) { AboveViewportHeightTracker() }
     return this.onGloballyPositioned { coords ->
@@ -215,7 +217,7 @@ internal fun Modifier.compensateHeightAboveViewport(key: Any): Modifier {
     }
 }
 
-internal object PiRichViewportHelper {
+internal object CodexRichViewportHelper {
     @Composable
     fun Modifier.compensate(key: Any): Modifier = this.compensateHeightAboveViewport(key)
 }

@@ -42,7 +42,8 @@ data class CodeHighlightResult(
 
 /**
  * 128-entry LRU syntax-highlighting cache backed by [FastCodeHighlighter] and
- * styled purely via [RenderSyntaxPalette].
+ * styled purely via [RenderSyntaxPalette]. Keyed by palette identity so theme switches
+ * immediately reflect updated syntax hues.
  */
 object CodeHighlightCache {
     private const val MAX_ENTRIES = 128
@@ -56,7 +57,7 @@ object CodeHighlightCache {
     fun highlight(code: String, language: String?, palette: RenderSyntaxPalette, isDark: Boolean): AnnotatedString {
         if (code.isEmpty()) return AnnotatedString("")
         val lang = language?.trim()?.lowercase().orEmpty()
-        val key = "$isDark|$lang|${code.hashCode()}|${code.length}"
+        val key = "$isDark|${palette.hashCode()}|$lang|${code.hashCode()}|${code.length}"
         synchronized(lock) {
             cache[key]?.let { return it }
         }
@@ -96,8 +97,8 @@ object CodeHighlightCache {
         SyntaxToken.Operator -> SpanStyle(color = p.operator)
         SyntaxToken.Punctuation -> SpanStyle(color = p.punctuation)
         SyntaxToken.Muted -> SpanStyle(color = p.comment)
-        SyntaxToken.DiffAdded -> SpanStyle(color = p.string)
-        SyntaxToken.DiffRemoved -> SpanStyle(color = p.keyword)
+        SyntaxToken.DiffAdded -> SpanStyle(color = p.diffAdded)
+        SyntaxToken.DiffRemoved -> SpanStyle(color = p.diffRemoved)
         SyntaxToken.Emphasis -> SpanStyle(fontStyle = FontStyle.Italic)
         SyntaxToken.Strong -> SpanStyle(fontWeight = FontWeight.SemiBold)
         SyntaxToken.Link -> SpanStyle(textDecoration = TextDecoration.Underline)

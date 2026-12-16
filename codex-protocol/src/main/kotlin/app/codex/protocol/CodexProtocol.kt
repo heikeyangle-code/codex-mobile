@@ -696,6 +696,7 @@ data class CodexSessionState(
     val transientRetryMessage: String? = null,
     val lastWarningMessage: String? = null,
     val lastErrorMessage: String? = null,
+    val streamRevision: Long = 0L,
 ) {
     val isActiveThreadSubAgent: Boolean
         get() = !activeParentThreadId.isNullOrBlank() ||
@@ -761,6 +762,7 @@ object CodexStateReducer {
             strictReviewRequired = false,
             transientRetryMessage = null,
             lastErrorMessage = null,
+            streamRevision = state.streamRevision + 1L,
         )
     }
 
@@ -785,6 +787,7 @@ object CodexStateReducer {
         return state.copy(
             items = prepended + state.items,
             turnsBackwardsCursor = nextBackwardsCursor,
+            streamRevision = state.streamRevision + 1L,
         )
     }
 
@@ -825,6 +828,95 @@ object CodexStateReducer {
         CodexMethods.NOTIFY_CONFIG_WARNING,
     )
 
+    /**
+     * Reduce a burst of already-received notifications in a single immutable pass (zero time-throttling).
+     * Consecutive text deltas targeting the same item coalesce into a single StringBuilder/list copy.
+     */
+    fun onNotificationsBatch(
+        initialState: CodexSessionState,
+        notifications: List<RpcMessage.Notification>,
+    ): CodexSessionState {
+        if (notifications.isEmpty()) return initialState
+        if (notifications.size == 1) return onNotification(initialState, notifications[0])
+
+        var current = initialState
+        var i = 0
+        while (i < notifications.size) {
+            val n = notifications[i]
+            val coalesced = tryCoalesceDeltaRun(current, notifications, i)
+            if (coalesced != null) {
+                current = coalesced.first
+                i = coalesced.second
+            } else {
+                current = onNotification(current, n)
+                i++
+            }
+        }
+        return current
+    }
+
+    private fun tryCoalesceDeltaRun(
+        state: CodexSessionState,
+        notifications: List<RpcMessage.Notification>,
+        startIndex: Int,
+    ): Pair<CodexSessionState, Int>? {
+        val first = notifications[startIndex]
+        val (fallbackType, toSummary) = when (first.method) {
+            CodexMethods.NOTIFY_AGENT_MESSAGE_DELTA -> ThreadItemType.AgentMessage to false
+            CodexMethods.NOTIFY_PLAN_DELTA -> ThreadItemType.Plan to false
+            CodexMethods.NOTIFY_REASONING_TEXT_DELTA -> ThreadItemType.Reasoning to false
+            CodexMethods.NOTIFY_COMMAND_OUTPUT_DELTA -> ThreadItemType.CommandExecution to false
+            CodexMethods.NOTIFY_FILE_CHANGE_OUTPUT_DELTA -> ThreadItemType.FileChange to false
+            else -> return null
+        }
+        val firstObj = first.params as? JsonObject ?: return null
+        val notifThreadId = firstObj["threadId"]?.jsonPrimitive?.contentOrNull
+        if (!notifThreadId.isNullOrBlank() &&
+            !state.activeThreadId.isNullOrBlank() &&
+            notifThreadId != state.activeThreadId
+        ) {
+            return state to (startIndex + 1)
+        }
+        val itemId = firstObj["itemId"]?.jsonPrimitive?.contentOrNull ?: return null
+        val firstDelta = firstObj["delta"]?.jsonPrimitive?.contentOrNull ?: return null
+
+        // Check if at least one adjacent notification targets the exact same method + itemId.
+        var endIndex = startIndex + 1
+        var combined: StringBuilder? = null
+        while (endIndex < notifications.size) {
+            val next = notifications[endIndex]
+            if (next.method != first.method) break
+            val nextObj = next.params as? JsonObject ?: break
+            val nextTid = nextObj["threadId"]?.jsonPrimitive?.contentOrNull
+            if (!nextTid.isNullOrBlank() &&
+                !state.activeThreadId.isNullOrBlank() &&
+                nextTid != state.activeThreadId
+            ) {
+                break
+            }
+            if (nextObj["itemId"]?.jsonPrimitive?.contentOrNull != itemId) break
+            val nextDelta = nextObj["delta"]?.jsonPrimitive?.contentOrNull ?: break
+            if (combined == null) {
+                combined = StringBuilder(firstDelta.length + nextDelta.length + 64).append(firstDelta)
+            }
+            combined.append(nextDelta)
+            endIndex++
+        }
+        if (combined == null) return null
+
+        val mergedDelta = combined.toString()
+        if (mergedDelta.isEmpty()) return state to endIndex
+        val updated = appendDeltaString(
+            state = state,
+            itemId = itemId,
+            delta = mergedDelta,
+            turnId = firstObj["turnId"]?.jsonPrimitive?.contentOrNull,
+            fallbackType = fallbackType,
+            toSummary = toSummary,
+        )
+        return updated to endIndex
+    }
+
     fun onNotification(state: CodexSessionState, notification: RpcMessage.Notification): CodexSessionState {
         val obj = notification.params as? JsonObject ?: return state
         val notifThreadId = obj["threadId"]?.jsonPrimitive?.contentOrNull
@@ -841,7 +933,7 @@ object CodexStateReducer {
             }
         }
 
-        return when (notification.method) {
+        val next = when (notification.method) {
             CodexMethods.NOTIFY_THREAD_STARTED -> {
                 val threadObj = obj["thread"]?.jsonObject
                 val id = threadObj?.get("id")?.jsonPrimitive?.contentOrNull
@@ -1143,7 +1235,7 @@ object CodexStateReducer {
                 val itemId = obj["itemId"]?.jsonPrimitive?.contentOrNull ?: return state
                 val stdin = obj["stdin"]?.jsonPrimitive?.contentOrNull ?: return state
                 val processId = obj["processId"]?.jsonPrimitive?.contentOrNull
-                val idx = state.items.indexOfFirst { it.id == itemId }
+                val idx = state.items.indexOfLast { it.id == itemId }
                 if (idx >= 0) {
                     val mutable = state.items.toMutableList()
                     val existing = mutable[idx]
@@ -1167,7 +1259,7 @@ object CodexStateReducer {
                 val entries = parseFileChanges(changes)
                 val paths = entries.map { it.path }
                 val diffText = extractChangesDiff(changes)
-                val idx = state.items.indexOfFirst { it.id == itemId }
+                val idx = state.items.indexOfLast { it.id == itemId }
                 val mutable = state.items.toMutableList()
                 if (idx >= 0) {
                     val existing = mutable[idx]
@@ -1196,7 +1288,7 @@ object CodexStateReducer {
                 val itemId = obj["itemId"]?.jsonPrimitive?.contentOrNull ?: return state
                 val message = obj["message"]?.jsonPrimitive?.contentOrNull ?: return state
                 val mutable = state.items.toMutableList()
-                val idx = mutable.indexOfFirst { it.id == itemId }
+                val idx = mutable.indexOfLast { it.id == itemId }
                 if (idx >= 0) {
                     mutable[idx] = mutable[idx].copy(progressNotes = mutable[idx].progressNotes + message)
                     state.copy(items = mutable)
@@ -1686,6 +1778,19 @@ object CodexStateReducer {
             }
 
             else -> state
+        }
+        val transcriptMutated = next !== state && (
+            next.items !== state.items ||
+                next.activeHooks !== state.activeHooks ||
+                next.plan !== state.plan ||
+                next.latestDiff !== state.latestDiff ||
+                next.turnInFlight != state.turnInFlight ||
+                next.pendingRequests !== state.pendingRequests
+            )
+        return if (transcriptMutated && next.streamRevision == state.streamRevision) {
+            next.copy(streamRevision = state.streamRevision + 1L)
+        } else {
+            next
         }
     }
 
@@ -2220,8 +2325,26 @@ object CodexStateReducer {
         val itemId = obj["itemId"]?.jsonPrimitive?.contentOrNull ?: return state
         val delta = obj["delta"]?.jsonPrimitive?.contentOrNull ?: return state
         if (delta.isEmpty()) return state
+        return appendDeltaString(
+            state = state,
+            itemId = itemId,
+            delta = delta,
+            turnId = obj["turnId"]?.jsonPrimitive?.contentOrNull,
+            fallbackType = fallbackType,
+            toSummary = toSummary,
+        )
+    }
 
-        val idx = state.items.indexOfFirst { it.id == itemId }
+    private fun appendDeltaString(
+        state: CodexSessionState,
+        itemId: String,
+        delta: String,
+        turnId: String?,
+        fallbackType: ThreadItemType,
+        toSummary: Boolean,
+    ): CodexSessionState {
+        // Active streaming items are almost always at the tail; indexOfLast avoids O(N) head scans.
+        val idx = state.items.indexOfLast { it.id == itemId }
         val mutable = state.items.toMutableList()
         if (idx >= 0) {
             val existing = mutable[idx]
@@ -2235,13 +2358,13 @@ object CodexStateReducer {
                 TranscriptItem(
                     id = itemId,
                     type = fallbackType,
-                    turnId = obj["turnId"]?.jsonPrimitive?.contentOrNull ?: state.activeTurnId,
+                    turnId = turnId ?: state.activeTurnId,
                     text = if (toSummary) "" else delta,
                     summary = if (toSummary) delta else "",
                     completed = false,
                 ),
             )
         }
-        return state.copy(items = mutable)
+        return state.copy(items = mutable, streamRevision = state.streamRevision + 1L)
     }
 }

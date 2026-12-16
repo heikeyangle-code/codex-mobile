@@ -1,10 +1,5 @@
 package app.codex.ui.cards
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,8 +17,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -38,6 +33,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.codex.core.i18n.tr
+import app.codex.core.render.LocalRowToggleAnchor
+import app.codex.core.render.RowHeightCache
 import app.codex.protocol.AutoApprovalReviewInfo
 import app.codex.protocol.ThreadItemType
 import app.codex.protocol.ThreadRecord
@@ -75,11 +72,13 @@ internal data class TurnChangedFile(
  */
 internal sealed interface ChatFeedEntry {
     val stableKey: String
+    val contentType: String
 
     data class SingleItem(
         val item: TranscriptItem,
     ) : ChatFeedEntry {
         override val stableKey: String = item.id
+        override val contentType: String = "single_${item.type.name}"
     }
 
     data class ActivityGroup(
@@ -87,14 +86,18 @@ internal sealed interface ChatFeedEntry {
         val items: List<TranscriptItem>,
         val isLive: Boolean,
         val totalDurationMs: Long,
-    ) : ChatFeedEntry
+    ) : ChatFeedEntry {
+        override val contentType: String = "activity_group"
+    }
 
     data class ChangedFilesSummary(
         override val stableKey: String,
         val files: List<TurnChangedFile>,
         val totalAdded: Int,
         val totalRemoved: Int,
-    ) : ChatFeedEntry
+    ) : ChatFeedEntry {
+        override val contentType: String = "changed_files_summary"
+    }
 }
 
 private fun isFoldableActivityType(type: ThreadItemType): Boolean = when (type) {
@@ -155,7 +158,9 @@ internal fun buildCodexChatFeed(
             val durationMs = computeGroupDurationMs(buffer)
             out.add(
                 ChatFeedEntry.ActivityGroup(
-                    stableKey = "act_${buffer.first().id}_${buffer.size}",
+                    // Anchor key strictly to the first item ID so adding steps 2..N never
+                    // destroys the composable, resets expand state, or jumps LazyColumn scroll!
+                    stableKey = "act_${buffer.first().id}",
                     items = buffer.toList(),
                     isLive = isLive,
                     totalDurationMs = durationMs,
@@ -266,9 +271,9 @@ internal fun TurnActivityAccordionCard(
     onQuickReply: (String) -> Unit,
 ) {
     val p = LocalCodexPalette.current
+    val toggleAnchor = LocalRowToggleAnchor.current
     // 1:1 latest Codex Desktop (#46794): routine activity stays collapsed by default both while live and after completion.
     var expanded by rememberSaveable(group.stableKey) { mutableStateOf(false) }
-    var userToggled by rememberSaveable(group.stableKey) { mutableStateOf(false) }
 
     val latestStepPreview = remember(group.items) {
         val last = group.items.lastOrNull() ?: return@remember null
@@ -324,7 +329,8 @@ internal fun TurnActivityAccordionCard(
                 .clip(codexSquircle(CodexRadii.Button))
                 .background(if (expanded) p.surfaceWell.copy(alpha = 0.55f) else androidx.compose.ui.graphics.Color.Transparent)
                 .clickable {
-                    userToggled = true
+                    toggleAnchor?.invoke()
+                    RowHeightCache.shared.evict(group.stableKey)
                     expanded = !expanded
                 }
                 .padding(horizontal = 6.dp, vertical = 6.dp),
@@ -384,11 +390,7 @@ internal fun TurnActivityAccordionCard(
             )
         }
 
-        AnimatedVisibility(
-            visible = expanded,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically(),
-        ) {
+        if (expanded) {
             val railColor = p.borderStrong
             Column(
                 modifier = Modifier
@@ -406,29 +408,31 @@ internal fun TurnActivityAccordionCard(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 group.items.forEach { item ->
-                    CodexTranscriptCard(
-                        item = item,
-                        turnInFlight = turnInFlight && group.isLive,
-                        autoReview = autoReviews[item.id],
-                        capabilities = capabilities,
-                        speakingItemId = speakingItemId,
-                        threadId = threadId,
-                        onOpenDiffWorkbench = onOpenDiffWorkbench,
-                        onOpenTerminalWorkbench = onOpenTerminalWorkbench,
-                        onReuseInComposer = onReuseInComposer,
-                        onEditAndRevert = onEditAndRevert,
-                        onOpenFileAtLine = onOpenFileAtLine,
-                        onForkThread = onForkThread,
-                        onToggleReadAloud = onToggleReadAloud,
-                        onApprovePlan = onApprovePlan,
-                        awaitingPlanItemId = awaitingPlanItemId,
-                        onStayInPlanMode = onStayInPlanMode,
-                        onSendPlanFeedback = onSendPlanFeedback,
-                        onApproveGuardianDenied = onApproveGuardianDenied,
-                        subAgentMeta = subAgentMeta,
-                        onOpenSubAgentThread = onOpenSubAgentThread,
-                        onQuickReply = onQuickReply,
-                    )
+                    key(item.id) {
+                        CodexTranscriptCard(
+                            item = item,
+                            turnInFlight = turnInFlight && group.isLive,
+                            autoReview = autoReviews[item.id],
+                            capabilities = capabilities,
+                            speakingItemId = speakingItemId,
+                            threadId = threadId,
+                            onOpenDiffWorkbench = onOpenDiffWorkbench,
+                            onOpenTerminalWorkbench = onOpenTerminalWorkbench,
+                            onReuseInComposer = onReuseInComposer,
+                            onEditAndRevert = onEditAndRevert,
+                            onOpenFileAtLine = onOpenFileAtLine,
+                            onForkThread = onForkThread,
+                            onToggleReadAloud = onToggleReadAloud,
+                            onApprovePlan = onApprovePlan,
+                            awaitingPlanItemId = awaitingPlanItemId,
+                            onStayInPlanMode = onStayInPlanMode,
+                            onSendPlanFeedback = onSendPlanFeedback,
+                            onApproveGuardianDenied = onApproveGuardianDenied,
+                            subAgentMeta = subAgentMeta,
+                            onOpenSubAgentThread = onOpenSubAgentThread,
+                            onQuickReply = onQuickReply,
+                        )
+                    }
                 }
             }
         }
@@ -447,6 +451,7 @@ internal fun ChangedFilesSummaryCard(
     onOpenFileAtLine: (path: String, line: Int?) -> Unit,
 ) {
     val p = LocalCodexPalette.current
+    val toggleAnchor = LocalRowToggleAnchor.current
     var expanded by rememberSaveable(summary.stableKey) { mutableStateOf(false) }
     val shape = codexSquircle(CodexRadii.Card)
 
@@ -461,7 +466,11 @@ internal fun ChangedFilesSummaryCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { expanded = !expanded }
+                .clickable {
+                    toggleAnchor?.invoke()
+                    RowHeightCache.shared.evict(summary.stableKey)
+                    expanded = !expanded
+                }
                 .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -516,11 +525,7 @@ internal fun ChangedFilesSummaryCard(
             )
         }
 
-        AnimatedVisibility(
-            visible = expanded,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically(),
-        ) {
+        if (expanded) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 HorizontalDivider(color = p.borderLight)
                 summary.files.forEachIndexed { idx, file ->

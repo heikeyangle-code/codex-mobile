@@ -923,6 +923,20 @@ internal fun resolveGuestRefPath(rawPath: String): String {
     return "$cwd/${rawPath.removePrefix("./")}"
 }
 
+private const val MAX_TRANSCRIPT_IMAGE_PX = 1440
+
+private fun computeSampleSize(outWidth: Int, outHeight: Int, maxDim: Int): Int {
+    var sample = 1
+    var w = outWidth
+    var h = outHeight
+    while (w / 2 >= maxDim || h / 2 >= maxDim) {
+        w /= 2
+        h /= 2
+        sample *= 2
+    }
+    return sample.coerceAtLeast(1)
+}
+
 private fun decodeImagePayload(raw: String?): Bitmap? {
     if (raw.isNullOrBlank()) return null
     val clean = raw.trim()
@@ -932,9 +946,18 @@ private fun decodeImagePayload(raw: String?): Bitmap? {
         else -> return null
     }
     if (b64.isBlank()) return null
+    val cacheKey = "img_b64|${b64.hashCode()}|${b64.length}"
+    app.codex.core.render.RichBitmapCache.get(cacheKey)?.let { return it }
     return runCatching {
         val bytes = Base64.decode(b64, Base64.DEFAULT)
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, MAX_TRANSCRIPT_IMAGE_PX)
+        }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.also { bmp ->
+            app.codex.core.render.RichBitmapCache.put(cacheKey, bmp)
+        }
     }.getOrNull()
 }
 
@@ -942,15 +965,28 @@ private fun decodeLocalGuestImage(context: Context, guestPath: String?): Bitmap?
     if (guestPath.isNullOrBlank()) return null
     val trimmed = guestPath.trim()
     if (!trimmed.startsWith("/")) return null
+    val cacheKey = "img_path|$trimmed"
+    app.codex.core.render.RichBitmapCache.get(cacheKey)?.let { return it }
     return runCatching {
-        val app = context.applicationContext
+        val appCtx = context.applicationContext
         val paths = RuntimePaths(
-            filesDir = app.filesDir,
-            nativeLibDir = File(app.applicationInfo.nativeLibraryDir),
-            systemOverride = RuntimePreferences.get(app).selectedSystem,
+            filesDir = appCtx.filesDir,
+            nativeLibDir = File(appCtx.applicationInfo.nativeLibraryDir),
+            systemOverride = RuntimePreferences.get(appCtx).selectedSystem,
         )
         val host = paths.layout().guestToHost(trimmed)
-        if (host != null && host.isFile) BitmapFactory.decodeFile(host.absolutePath) else null
+        if (host != null && host.isFile) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(host.absolutePath, bounds)
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight, MAX_TRANSCRIPT_IMAGE_PX)
+            }
+            BitmapFactory.decodeFile(host.absolutePath, opts)?.also { bmp ->
+                app.codex.core.render.RichBitmapCache.put(cacheKey, bmp)
+            }
+        } else {
+            null
+        }
     }.getOrNull()
 }
 

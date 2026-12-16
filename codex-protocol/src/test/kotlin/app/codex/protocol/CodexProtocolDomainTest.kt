@@ -270,4 +270,72 @@ class CodexProtocolDomainTest {
         }
         mockServer.await()
     }
+
+    @Test
+    fun reducerBatchCoalescingMatchesSequentialAndBumpsStreamRevision() {
+        val initial = CodexStateReducer.onNotification(
+            CodexSessionState(activeThreadId = "thr-batch"),
+            RpcMessage.Notification(
+                method = CodexMethods.NOTIFY_TURN_STARTED,
+                params = buildJsonObject {
+                    put("threadId", "thr-batch")
+                    put("turn", buildJsonObject { put("id", "turn-1") })
+                },
+            ),
+        )
+
+        val notifications = buildList {
+            for (i in 0 until 80) {
+                add(
+                    RpcMessage.Notification(
+                        method = CodexMethods.NOTIFY_REASONING_TEXT_DELTA,
+                        params = buildJsonObject {
+                            put("threadId", "thr-batch")
+                            put("itemId", "rs-1")
+                            put("delta", "r$i ")
+                        },
+                    ),
+                )
+            }
+            for (i in 0 until 60) {
+                add(
+                    RpcMessage.Notification(
+                        method = CodexMethods.NOTIFY_COMMAND_OUTPUT_DELTA,
+                        params = buildJsonObject {
+                            put("threadId", "thr-batch")
+                            put("itemId", "cmd-1")
+                            put("delta", "line $i\n")
+                        },
+                    ),
+                )
+            }
+            for (i in 0 until 100) {
+                add(
+                    RpcMessage.Notification(
+                        method = CodexMethods.NOTIFY_AGENT_MESSAGE_DELTA,
+                        params = buildJsonObject {
+                            put("threadId", "thr-batch")
+                            put("itemId", "msg-1")
+                            put("delta", "tok$i ")
+                        },
+                    ),
+                )
+            }
+        }
+
+        var sequential = initial
+        for (n in notifications) {
+            sequential = CodexStateReducer.onNotification(sequential, n)
+        }
+        val batched = CodexStateReducer.onNotificationsBatch(initial, notifications)
+
+        assertEquals(sequential.items.size, batched.items.size)
+        for (idx in sequential.items.indices) {
+            assertEquals(sequential.items[idx].id, batched.items[idx].id)
+            assertEquals(sequential.items[idx].text, batched.items[idx].text)
+            assertEquals(sequential.items[idx].summary, batched.items[idx].summary)
+        }
+        assertTrue("Batched streamRevision must strictly increase", batched.streamRevision > initial.streamRevision)
+    }
 }
+
