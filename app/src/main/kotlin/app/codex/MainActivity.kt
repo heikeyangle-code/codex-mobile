@@ -10,15 +10,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.SideEffect
 import androidx.lifecycle.lifecycleScope
-import app.codex.core.terminal.CodexEngineController
-import app.codex.protocol.CommandExecutionApprovalDecision
-import app.codex.protocol.FileChangeApprovalDecision
-import app.codex.protocol.ServerRequestKind
+import app.codex.core.terminal.CodexNotificationPolicy
 import app.codex.runtime.CodexAppServerHost
+import app.codex.runtime.CodexForegroundTracker
 import app.codex.ui.CodexAppRoot
 import app.codex.ui.chat.CodexChatController
-import app.codex.ui.chat.respondCommandApproval
-import app.codex.ui.chat.respondFileChangeApproval
 import app.codex.ui.runtime.CodexRuntimeController
 import app.codex.ui.theme.CodexColorMode
 import app.codex.ui.theme.CodexTheme
@@ -39,30 +35,6 @@ class MainActivity : ComponentActivity() {
 
         // Trigger idempotent runtime boot before Compose setContent {} (cold-start gate).
         CodexRuntimeController.shared.boot(applicationContext)
-
-        // Wire lockscreen/notification quick Approve / Decline actions to the head pending approval.
-        CodexEngineController.onQuickApprovalAction = { approved ->
-            val pending = CodexAppServerHost.shared.session.value.pendingRequests.firstOrNull()
-            if (pending != null) {
-                when (pending.kind) {
-                    ServerRequestKind.CommandExecutionApproval,
-                    ServerRequestKind.LegacyExecCommandApproval -> {
-                        CodexChatController.shared.respondCommandApproval(
-                            pending.id,
-                            if (approved) CommandExecutionApprovalDecision.Accept else CommandExecutionApprovalDecision.Decline,
-                        )
-                    }
-                    ServerRequestKind.FileChangeApproval,
-                    ServerRequestKind.LegacyApplyPatchApproval -> {
-                        CodexChatController.shared.respondFileChangeApproval(
-                            pending.id,
-                            if (approved) FileChangeApprovalDecision.Accept else FileChangeApprovalDecision.Decline,
-                        )
-                    }
-                    else -> Unit
-                }
-            }
-        }
 
         handleInboundIntent(intent)
 
@@ -95,7 +67,10 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             val bootPhase = CodexRuntimeController.shared.state.value.phase
             if (bootPhase == CodexRuntimeController.BootPhase.Ready && !CodexAppServerHost.shared.isStoppedByUser) {
-                CodexAppServerHost.shared.ensureConnected(context = applicationContext)
+                CodexAppServerHost.shared.ensureConnected(
+                    activeThreadId = CodexAppServerHost.shared.session.value.activeThreadId,
+                    context = applicationContext,
+                )
             }
         }
     }
@@ -108,6 +83,32 @@ class MainActivity : ComponentActivity() {
 
     private fun handleInboundIntent(intent: Intent?) {
         if (intent == null) return
+
+        // 1. Typed notification deep links (exact thread / request / terminal tab / runtime settings)
+        val dlRoute = CodexNotificationPolicy.TargetRoute.fromWire(
+            intent.getStringExtra(CodexNotificationPolicy.EXTRA_DEEP_LINK_ROUTE),
+        )
+        if (dlRoute != null) {
+            val threadId = intent.getStringExtra(CodexNotificationPolicy.EXTRA_DEEP_LINK_THREAD_ID)
+            val requestId = intent.getStringExtra(CodexNotificationPolicy.EXTRA_DEEP_LINK_REQUEST_ID)
+            val tabId = if (intent.hasExtra(CodexNotificationPolicy.EXTRA_DEEP_LINK_TERMINAL_TAB_ID)) {
+                intent.getIntExtra(CodexNotificationPolicy.EXTRA_DEEP_LINK_TERMINAL_TAB_ID, -1)
+                    .takeIf { it > 0 }
+            } else {
+                null
+            }
+            CodexForegroundTracker.dispatchDeepLink(
+                CodexNotificationPolicy.DeepLink(
+                    route = dlRoute,
+                    threadId = threadId,
+                    requestId = requestId,
+                    terminalTabId = tabId,
+                ),
+            )
+            return
+        }
+
+        // 2. Standard Android share / codex:// URI intents
         when (intent.action) {
             Intent.ACTION_SEND -> {
                 val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
@@ -115,12 +116,18 @@ class MainActivity : ComponentActivity() {
                     CodexChatController.shared.injectIntoDraft(sharedText)
                 }
             }
+
             Intent.ACTION_VIEW -> {
                 val uri = intent.data ?: return
                 if (uri.scheme == "codex") {
                     val segs = uri.pathSegments.orEmpty()
                     if (uri.host == "thread" && segs.isNotEmpty()) {
-                        CodexChatController.shared.openThread(segs.first())
+                        CodexForegroundTracker.dispatchDeepLink(
+                            CodexNotificationPolicy.DeepLink(
+                                route = CodexNotificationPolicy.TargetRoute.Chat,
+                                threadId = segs.first(),
+                            ),
+                        )
                     } else {
                         uri.getQueryParameter("prompt")?.takeIf { it.isNotBlank() }?.let {
                             CodexChatController.shared.injectIntoDraft(it)

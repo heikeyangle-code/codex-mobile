@@ -289,9 +289,23 @@ class CodexModelsController {
 
     fun setDefaultNativeProvider(context: Context, providerId: String) {
         val client = CodexAppServerHost.shared.client ?: return
+        val wasChannelB = _state.value.activeProviderId.startsWith(ChannelBRepository.MANAGED_PREFIX, ignoreCase = true)
         scope.launch {
             _state.value = _state.value.copy(loading = true, errorMessage = null)
-            runCatching { client.models.setDefaultProvider(providerId) }
+            runCatching {
+                client.models.setDefaultProvider(providerId)
+                if (wasChannelB) {
+                    runCatching {
+                        client.config.batchWrite(
+                            edits = listOf(
+                                app.codex.protocol.ConfigEdit("memories.extract_model", JsonNull),
+                                app.codex.protocol.ConfigEdit("memories.consolidation_model", JsonNull),
+                            ),
+                            reloadUserConfig = true,
+                        )
+                    }
+                }
+            }
                 .onSuccess {
                     _state.value = _state.value.copy(
                         activeProviderId = providerId,

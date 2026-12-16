@@ -123,6 +123,7 @@ object ChannelBRepository {
     private var gatewayLeaseDir: File? = null
     private var activeGatewaySystem: GuestSystem? = null
     private var activeGatewayEngine: GuestEngine? = null
+    private var requestedGatewayEngine: GuestEngine? = null
     private var lastGatewayPort: Int? = null
     private var lastGatewayToken: String? = null
     private var activeGatewayProxySignature: String? = null
@@ -591,6 +592,29 @@ object ChannelBRepository {
         }
     }
 
+    /**
+     * Reconciles a running Channel B gateway after a system network/proxy change or when the
+     * winning Ubuntu engine differs from the initial guess. No-op when Channel B is idle.
+     */
+    suspend fun reconcileRunningGateway(
+        context: Context,
+        pathsOverride: RuntimePaths? = null,
+        systemOverride: GuestSystem? = null,
+        engineOverride: GuestEngine? = null,
+    ): Boolean = mutex.withLock {
+        if (!_gatewayState.value.running && gatewayProcess == null) return@withLock false
+        invalidateProxyProbeCache()
+        runCatching {
+            ensureGatewayRunningLocked(
+                context = context.applicationContext,
+                pathsOverride = pathsOverride,
+                systemOverride = systemOverride,
+                engineOverride = engineOverride,
+            )
+            true
+        }.getOrDefault(false)
+    }
+
     fun codexProviderIdFor(providerId: String): String {
         val sanitized = providerId.trim().lowercase().replace(Regex("[^a-z0-9_]"), "_")
         return if (sanitized.startsWith(MANAGED_PREFIX)) sanitized else "$MANAGED_PREFIX$sanitized"
@@ -614,7 +638,9 @@ object ChannelBRepository {
         val current = _gatewayState.value
         val currentPort = current.port
         val sameTarget = activeGatewaySystem == system &&
-            (system == GuestSystem.Termux || activeGatewayEngine == preferredEngine)
+            (system == GuestSystem.Termux ||
+                activeGatewayEngine == preferredEngine ||
+                requestedGatewayEngine == preferredEngine)
         if (current.running && currentPort != null && gatewayProcess?.isAlive == true &&
             activeGatewayProxySignature == proxySig && sameTarget
         ) {
@@ -662,7 +688,7 @@ object ChannelBRepository {
             val guestDataDir = "${layout.guestCodexHome}/$DIR_NAME"
             val guestConfigPath = "$guestDataDir/$MODELS_FILE"
             val guestServerJs = "${layout.guestGatewayDir}/server.mjs"
-            val launchToken = if (system == GuestSystem.Ubuntu && candidateEngine == GuestEngine.Proroot) {
+            val launchToken = if (system == GuestSystem.Ubuntu) {
                 java.util.UUID.randomUUID().toString()
             } else {
                 null
@@ -782,6 +808,7 @@ object ChannelBRepository {
                 lastGatewayToken = token
                 activeGatewaySystem = system
                 activeGatewayEngine = candidateEngine
+                requestedGatewayEngine = preferredEngine
                 activeGatewayProxySignature = proxySig
                 if (endpointChanged) {
                     withContext(Dispatchers.IO) {
@@ -903,6 +930,7 @@ object ChannelBRepository {
         activeGatewayProxySignature = null
         activeGatewaySystem = null
         activeGatewayEngine = null
+        requestedGatewayEngine = null
         GuestTreeReaper.reapProcessSafely(
             process = proc,
             pid = pid,

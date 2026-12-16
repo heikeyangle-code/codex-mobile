@@ -383,9 +383,9 @@ class CodexRuntimeController {
             CodexEngineController.updateStatus {
                 it.copy(
                     phase = CodexEngineController.Phase.Booting,
-                    headline = tr("Codex 正在准备运行环境", "Preparing Codex runtime"),
+                    title = tr("Codex 正在准备运行环境", "Preparing Codex runtime"),
                     detail = if (system == GuestSystem.Ubuntu) "Ubuntu 24.04" else "Termux",
-                    progressPercent = 5,
+                    progressFraction = 0.05f,
                     indeterminate = true,
                 )
             }
@@ -418,9 +418,9 @@ class CodexRuntimeController {
                 CodexEngineController.updateStatus {
                     it.copy(
                         phase = CodexEngineController.Phase.Booting,
-                        headline = step.label,
+                        title = step.label,
                         detail = step.detail.orEmpty(),
-                        progressPercent = (frac * 100f).toInt().coerceIn(0, 100),
+                        progressFraction = frac.coerceIn(0f, 1f),
                         indeterminate = false,
                     )
                 }
@@ -484,9 +484,9 @@ class CodexRuntimeController {
             CodexEngineController.updateStatus {
                 it.copy(
                     phase = CodexEngineController.Phase.Idle,
-                    headline = tr("Codex 运行时已就绪", "Codex runtime ready"),
+                    title = tr("Codex 运行时已就绪", "Codex runtime ready"),
                     detail = CodexBootOverlayPolicy.systemTag(system, engine.name),
-                    progressPercent = 100,
+                    progressFraction = 1f,
                     indeterminate = false,
                 )
             }
@@ -539,7 +539,7 @@ class CodexRuntimeController {
             CodexEngineController.updateStatus {
                 it.copy(
                     phase = CodexEngineController.Phase.Idle,
-                    headline = tr("运行时准备失败", "Runtime setup failed"),
+                    title = tr("运行时准备失败", "Runtime setup failed"),
                     detail = msg,
                     indeterminate = false,
                 )

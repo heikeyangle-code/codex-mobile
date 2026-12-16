@@ -226,9 +226,10 @@ class WebSocketCodexTransport(
     companion object {
         private val sharedBaseClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
-                .pingInterval(20, TimeUnit.SECONDS)
+                .pingInterval(15, TimeUnit.SECONDS)
                 .readTimeout(0, TimeUnit.MILLISECONDS)
                 .connectTimeout(10, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
                 .build()
         }
 

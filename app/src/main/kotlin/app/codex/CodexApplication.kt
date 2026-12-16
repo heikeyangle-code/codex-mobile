@@ -7,8 +7,9 @@ import app.codex.core.render.CodexRenderRuntime
 import app.codex.core.runtime.CrashStore
 import app.codex.core.runtime.RuntimePreferences
 import app.codex.core.terminal.CodexEngineController
-import app.codex.core.terminal.CodexEngineService
-import app.codex.ui.runtime.CodexRuntimeController
+import app.codex.runtime.CodexAppServerHost
+import app.codex.runtime.CodexForegroundTracker
+import app.codex.runtime.CodexNotificationBridge
 import app.codex.ui.theme.CodexThemeStore
 
 /**
@@ -33,10 +34,9 @@ class CodexApplication : Application() {
         CodexRenderRuntime.init(this)
         CodexEngineController.launchActivityClass = MainActivity::class.java
         CodexEngineController.smallIconResId = R.drawable.ic_stat_codex
-        CodexEngineController.onStopRequested = {
-            CodexRuntimeController.shared.stopEngineByUser()
-        }
-        CodexEngineService.ensureChannel(this)
+        CodexForegroundTracker.install(this)
+        CodexNotificationBridge.install(this)
+        CodexAppServerHost.shared.installNetworkObserver(this)
     }
 
     @Suppress("DEPRECATION")

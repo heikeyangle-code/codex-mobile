@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +44,10 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import app.codex.core.i18n.tr
+import app.codex.core.terminal.CodexNotificationPolicy
+import app.codex.core.terminal.CodexTerminalManager
+import app.codex.runtime.CodexAppServerHost
+import app.codex.runtime.CodexForegroundTracker
 import app.codex.ui.chat.CodexChatController
 import app.codex.ui.chat.CodexCommandPaletteOverlay
 import app.codex.ui.chat.CodexDeck0Sidebar
@@ -56,7 +61,6 @@ import app.codex.ui.chat.renameThread
 import app.codex.ui.chat.startUncommittedCodeReview
 import app.codex.ui.effects.rememberCodexHaptics
 import app.codex.ui.effects.rememberCodexVisualCapabilities
-import app.codex.runtime.CodexAppServerHost
 import app.codex.ui.models.CodexModelsScreen
 import app.codex.ui.runtime.CodexRuntimeController
 import app.codex.ui.runtime.CodexRuntimeSetupOverlay
@@ -91,6 +95,9 @@ sealed interface CodexRoute : NavKey {
 
     @Serializable
     data object Ecosystem : CodexRoute
+
+    @Serializable
+    data object RuntimeSettings : CodexRoute
 }
 
 /**
@@ -125,6 +132,9 @@ fun CodexAppRoot(
     val runtimeUi by runtimeController.state.collectAsState()
     val hostStatus by CodexAppServerHost.shared.status.collectAsState()
 
+    val pendingDeepLink by CodexForegroundTracker.pendingDeepLink.collectAsState()
+    val currentTopRoute = backStack.lastOrNull()
+
     fun navigateTo(route: CodexRoute) {
         if (backStack.lastOrNull() == route) return
         if (route == CodexRoute.Stage) {
@@ -141,6 +151,36 @@ fun CodexAppRoot(
             navigateTo(CodexRoute.Workbench)
         } else if (backStack.lastOrNull() != CodexRoute.Stage) {
             navigateTo(CodexRoute.Stage)
+        }
+    }
+
+    LaunchedEffect(currentTopRoute, session.activeThreadId) {
+        CodexForegroundTracker.updateActiveSurface(
+            viewingChatStage = currentTopRoute == CodexRoute.Stage,
+            visibleThreadId = session.activeThreadId,
+        )
+    }
+
+    LaunchedEffect(pendingDeepLink) {
+        val link = CodexForegroundTracker.consumeDeepLink() ?: return@LaunchedEffect
+        runCatching { drawerState.close() }
+        when (link.route) {
+            CodexNotificationPolicy.TargetRoute.Chat -> {
+                navigateTo(CodexRoute.Stage)
+                val targetTid = link.threadId
+                if (!targetTid.isNullOrBlank() && targetTid != session.activeThreadId) {
+                    chatController.openThread(targetTid)
+                }
+            }
+
+            CodexNotificationPolicy.TargetRoute.Terminal -> {
+                link.terminalTabId?.let { CodexTerminalManager.selectTab(it) }
+                openWorkbenchTab(CodexWorkspaceController.WorkspaceTab.Terminal)
+            }
+
+            CodexNotificationPolicy.TargetRoute.Runtime -> {
+                navigateTo(CodexRoute.RuntimeSettings)
+            }
         }
     }
 
@@ -333,6 +373,17 @@ fun CodexAppRoot(
                                 if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
                             },
                             initialPage = CodexSettingsPage.Ecosystem,
+                        )
+                    }
+
+                    entry<CodexRoute.RuntimeSettings> {
+                        CodexSettingsScreen(
+                            capabilities = capabilities,
+                            onOpenModels = { navigateTo(CodexRoute.Models) },
+                            onBack = {
+                                if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+                            },
+                            initialPage = CodexSettingsPage.RuntimeRemote,
                         )
                     }
                 },

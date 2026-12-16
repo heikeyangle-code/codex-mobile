@@ -107,6 +107,8 @@ private fun isFoldableActivityType(type: ThreadItemType): Boolean = when (type) 
     ThreadItemType.WebSearch,
     ThreadItemType.McpToolCall,
     ThreadItemType.DynamicToolCall,
+    ThreadItemType.FunctionCallOutput,
+    ThreadItemType.HookPrompt,
     ThreadItemType.CollabAgentToolCall,
     ThreadItemType.SubAgentActivity,
     ThreadItemType.ContextCompaction,

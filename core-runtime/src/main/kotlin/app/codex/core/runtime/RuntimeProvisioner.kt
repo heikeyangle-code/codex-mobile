@@ -739,6 +739,7 @@ class RuntimeProvisioner(
         // moved out of the rootfs — see [ensureToolsVisible]. Cheap: two file-existence
         // probes.
         ensureToolsVisible()
+        ensureCodeModeHostInstalled()
         // A durable directory left stranded by an interrupted 「重建运行时」 is recovered on
         // every boot, from here as well as from [provision]: one `isDirectory` probe on an
         // ordinary launch (the directory is not there), and the boot that actually finds a
@@ -2223,6 +2224,20 @@ class RuntimeProvisioner(
         } finally {
             runCatching { deleteTreeInsideVolatile(hostStage, "code-mode-host staging") }
         }
+    }
+
+    /**
+     * Fast idempotent check used on warm boots (`finishCurrent`): if the APK bundles
+     * `runtime/codex-code-mode-host.tgz` and `/usr/local/bin/codex-code-mode-host` is
+     * missing or non-executable, extract it in place without forcing a full rootfs rebuild.
+     */
+    private fun ensureCodeModeHostInstalled() {
+        val hostBin = File(paths.rootfs, "usr/local/bin/codex-code-mode-host")
+        if (hostBin.isFile && hostBin.length() > 0L) {
+            if (!hostBin.canExecute()) runCatching { hostBin.setExecutable(true, false) }
+            return
+        }
+        runCatching { extractCodeModeHost() }
     }
 
     private fun ensureDefaultCodexConfig(codexHome: File) {

@@ -235,6 +235,7 @@ object CodexTerminalManager {
                 tabs.add(tab)
                 activeTabId = id
                 lastStyle?.applyTo(session.emulator)
+                syncTerminalCountToEngine(app)
             } catch (t: Throwable) {
                 Log.w(TAG, "Failed to create terminal tab", t)
                 lastError = t.message ?: t::class.java.simpleName
@@ -258,6 +259,7 @@ object CodexTerminalManager {
         if (activeTabId == tabId) {
             activeTabId = tabs.getOrNull(idx.coerceAtMost(tabs.lastIndex))?.id
         }
+        syncTerminalCountToEngine(appContext)
     }
 
     fun closeAll() {
@@ -265,6 +267,7 @@ object CodexTerminalManager {
         tabs.clear()
         activeTabId = null
         copy.forEach { terminateTab(it) }
+        syncTerminalCountToEngine(appContext)
     }
 
     /**
@@ -278,9 +281,23 @@ object CodexTerminalManager {
             activeTabId = null
             snapshot
         }
-        if (copy.isEmpty()) return
+        if (copy.isEmpty()) {
+            syncTerminalCountToEngine(appContext)
+            return
+        }
         withContext(Dispatchers.IO) {
             copy.forEach { tab -> terminateTabBlocking(tab) }
+        }
+        syncTerminalCountToEngine(appContext)
+    }
+
+    private fun syncTerminalCountToEngine(context: Context?) {
+        val count = runningCount
+        CodexEngineController.updateStatus { cur ->
+            cur.copy(activeTerminalCount = count)
+        }
+        if (count > 0 && context != null) {
+            CodexEngineController.ensureRunningIfNeeded(context)
         }
     }
 
@@ -327,12 +344,17 @@ object CodexTerminalManager {
         override fun onSessionFinished(finishedSession: TerminalSession) {
             val code = finishedSession.exitStatus
             mainHandler.post {
-                tabs.firstOrNull { it.id == tabId }?.let { tab ->
+                val finishedTab = tabs.firstOrNull { it.id == tabId }
+                finishedTab?.let { tab ->
                     tab.running = false
                     tab.exitCode = code
                 }
                 if (activeTab?.id == tabId) {
                     safeUpdateAttachedView()
+                }
+                syncTerminalCountToEngine(context)
+                if (finishedTab != null) {
+                    CodexEngineController.onTerminalExited?.invoke(tabId, finishedTab.title, code)
                 }
             }
         }

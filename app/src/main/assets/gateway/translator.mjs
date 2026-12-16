@@ -127,11 +127,17 @@ export function buildToolCatalog(body) {
       }
 
       if (t.type === "custom" && typeof t.name === "string" && t.name.trim()) {
+        const cleanName = t.name.trim();
         const formatNote = t.format?.syntax ? ` (format: ${t.format.syntax})` : "";
+        const customHint = cleanName === "exec"
+          ? "Pass the raw JavaScript code directly in the `input` string (no markdown code fences)."
+          : cleanName === "apply_patch"
+            ? "Pass the raw `*** Begin Patch ... *** End Patch` text directly in the `input` string."
+            : "Pass the complete raw tool input string in the `input` argument.";
         registerTool({
           namespace: t.namespace || null,
-          name: t.name.trim(),
-          description: `${t.description || ""}${formatNote}\nPass the complete raw tool input string in the \`input\` argument.`.trim(),
+          name: cleanName,
+          description: `${t.description || ""}${formatNote}\n${customHint}`.trim(),
           parameters: {
             type: "object",
             properties: {
@@ -191,6 +197,26 @@ export function buildToolCatalog(body) {
               timeout_ms: { type: "integer", description: "Timeout in milliseconds" },
             },
             required: ["command"],
+          },
+          kind: "function",
+        });
+        continue;
+      }
+
+      if (t.type === "tool_search") {
+        registerTool({
+          namespace: t.namespace || null,
+          name: typeof t.name === "string" && t.name.trim() ? t.name.trim() : "tool_search",
+          description:
+            t.description ||
+            "Search available deferred tools by keyword or capability to load their full definitions.",
+          parameters: t.parameters || {
+            type: "object",
+            properties: {
+              query: { type: "string", description: "Search query matching tool names or descriptions" },
+              limit: { type: "integer", description: "Maximum number of tools to return" },
+            },
+            required: ["query"],
           },
           kind: "function",
         });
@@ -423,10 +449,40 @@ export function normalizeResponsesInput(body, toolCatalog = null, reasoningCache
       continue;
     }
 
+    if (item.type === "tool_search_call") {
+      const callId = String(item.call_id || item.id || `ts_${Date.now()}`).trim();
+      const argsObj = item.arguments && typeof item.arguments === "object" ? item.arguments : {};
+      const argsStr = typeof item.arguments === "string" ? item.arguments : JSON.stringify(argsObj);
+      messages.push({
+        role: "assistant_tool_call",
+        callId,
+        name: "tool_search",
+        arguments: argsStr,
+        cachedReasoning: null,
+      });
+      continue;
+    }
+
+    if (item.type === "tool_search_output") {
+      const callId = String(item.call_id || item.id || "").trim();
+      const toolsJson = Array.isArray(item.tools)
+        ? JSON.stringify(item.tools)
+        : typeof item.output === "string"
+          ? item.output
+          : JSON.stringify(item.output ?? []);
+      if (callId) {
+        messages.push({
+          role: "tool",
+          callId,
+          output: toolsJson,
+          images: [],
+        });
+      }
+      continue;
+    }
+
     if (
       item.type === "web_search_call" ||
-      item.type === "tool_search_call" ||
-      item.type === "tool_search_output" ||
       item.type === "compaction" ||
       item.type === "image_generation_call" ||
       item.type === "configuration_update"
@@ -1352,14 +1408,36 @@ export class ResponsesSseEmitter {
     }
   }
 
-  _unwrapCustomInput(rawArgs) {
+  _unwrapCustomInput(rawArgs, toolName = "") {
+    let extracted = null;
     try {
       const parsed = JSON.parse(rawArgs || "{}");
-      if (typeof parsed?.input === "string") return parsed.input;
+      if (typeof parsed === "string") {
+        extracted = parsed;
+      } else if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const preferredKeys = ["input", "code", "script", "patch", "diff", "source", "payload", "content", "text"];
+        for (const k of preferredKeys) {
+          if (typeof parsed[k] === "string") {
+            extracted = parsed[k];
+            break;
+          }
+        }
+        if (extracted === null) {
+          const stringEntries = Object.entries(parsed).filter(([, v]) => typeof v === "string");
+          if (stringEntries.length === 1) {
+            extracted = stringEntries[0][1];
+          }
+        }
+      }
     } catch {
       // pass raw text directly
     }
-    return rawArgs || "";
+    let text = extracted !== null ? extracted : rawArgs || "";
+    if (toolName === "exec" && typeof text === "string") {
+      const fenceMatch = text.trim().match(/^```(?:js|javascript|mjs|ts|typescript)?\s*\n([\s\S]*?)\n```$/i);
+      if (fenceMatch) text = fenceMatch[1];
+    }
+    return text;
   }
 
   finish() {
@@ -1412,7 +1490,15 @@ export class ResponsesSseEmitter {
         finalOutput.push(doneItem);
       } else if (item.type === "custom_tool_call") {
         this._cacheReasoningForCall(item.call_id);
-        const rawInput = this._unwrapCustomInput(item.arguments);
+        const rawInput = this._unwrapCustomInput(item.arguments, item.name);
+        if (rawInput.length > 0) {
+          this.emit("response.custom_tool_call_input.delta", {
+            item_id: item.id,
+            call_id: item.call_id,
+            output_index: item.outputIndex,
+            delta: rawInput,
+          });
+        }
         this.emit("response.custom_tool_call_input.done", {
           item_id: item.id,
           call_id: item.call_id,

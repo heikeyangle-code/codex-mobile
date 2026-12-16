@@ -5,6 +5,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -45,10 +47,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.codex.core.i18n.tr
 import app.codex.core.runtime.GuestEngine
 import app.codex.core.runtime.termux.GuestSystem
+import app.codex.core.terminal.CodexEngineController
+import app.codex.core.terminal.CodexNotificationCenter
 import app.codex.protocol.SkillMetadata
+import app.codex.runtime.CodexNotificationBridge
 import app.codex.ui.effects.codexSquircle
 import app.codex.ui.models.CodexChip
 import app.codex.ui.models.CodexInsetField
@@ -614,18 +620,142 @@ internal fun RuntimeRemoteSettingsPage(
                             onClick = { rtController.boot(ctx, repair = true, presentOverlay = true) },
                         )
                     }
-                    SecondaryAction(
-                        text = tr("忽略 Android 电池优化（后台保活）", "Ignore Battery Optimizations (Keep-Alive)"),
-                        fullWidth = true,
-                        onClick = {
-                            runCatching {
-                                ctx.startActivity(
-                                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                                        data = Uri.parse("package:${ctx.packageName}")
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    },
+                }
+            }
+        }
+
+        // 1b. Background Keep-Alive & Ground-Up 4-Channel Notifications
+        item(key = "rr_keepalive_hdr") {
+            CodexSectionTitle(tr("后台保活与原生通知系统", "Background Keep-Alive & Notifications"))
+        }
+        item(key = "rr_keepalive_card") {
+            val notifPrefs by CodexNotificationBridge.prefs.collectAsStateWithLifecycle()
+            val engineStatus by CodexEngineController.status.collectAsStateWithLifecycle()
+            val pm = remember(ctx) { ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager }
+            val batteryExempt = runCatching { pm?.isIgnoringBatteryOptimizations(ctx.packageName) == true }.getOrDefault(false)
+            val notifGranted = CodexNotificationCenter.hasNotificationPermission(ctx)
+
+            CodexExpressiveCard {
+                Column {
+                    Column(
+                        modifier = Modifier.padding(CodexExpressiveTokens.CardPadding),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            TagPill(
+                                text = if (batteryExempt) tr("电池不受限", "Battery Unrestricted") else tr("受电池优化限制", "Battery Optimized"),
+                                tone = if (batteryExempt) p.success else p.warning,
+                            )
+                            TagPill(
+                                text = if (notifGranted) tr("通知权限已授予", "Notifications Granted") else tr("通知权限未开启", "Notifications Off"),
+                                tone = if (notifGranted) p.success else p.warning,
+                            )
+                            if (engineStatus.wakeLockHeld || engineStatus.wifiLockHeld) {
+                                TagPill(
+                                    text = listOfNotNull(
+                                        if (engineStatus.wakeLockHeld) "WakeLock" else null,
+                                        if (engineStatus.wifiLockHeld) "WifiLock" else null,
+                                    ).joinToString(" + "),
+                                    tone = p.accent,
                                 )
                             }
+                            if (engineStatus.activeTerminalCount > 0) {
+                                TagPill(
+                                    text = tr("${engineStatus.activeTerminalCount} 个后台终端", "${engineStatus.activeTerminalCount} PTY(s)"),
+                                    tone = p.accent,
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            SecondaryAction(
+                                text = if (batteryExempt) {
+                                    tr("电池策略已放行", "Battery Exempt")
+                                } else {
+                                    tr("放行电池优化", "Ignore Battery Opt")
+                                },
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    runCatching {
+                                        ctx.startActivity(
+                                            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                                data = Uri.parse("package:${ctx.packageName}")
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            },
+                                        )
+                                    }
+                                },
+                            )
+                            SecondaryAction(
+                                text = tr("系统通知渠道", "System Channels"),
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    runCatching {
+                                        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                                putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                        } else {
+                                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                data = Uri.parse("package:${ctx.packageName}")
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                        }
+                                        ctx.startActivity(intent)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    ModelsToggleRow(
+                        title = tr("强力后台常驻保活", "Persistent Background Keep-Alive"),
+                        supporting = tr(
+                            "保持前台服务、CPU 唤醒锁与低延迟 Wi-Fi 锁，切后台、锁屏或切换网络不掉线",
+                            "Holds FGS, WakeLock, and low-latency WifiLock so backgrounding or screen lock never disconnects",
+                        ),
+                        checked = notifPrefs.keepAliveEnabled,
+                        onCheckedChange = { enabled ->
+                            CodexNotificationBridge.updatePrefs(ctx) { it.copy(keepAliveEnabled = enabled) }
+                        },
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    ModelsToggleRow(
+                        title = tr("高优先级审批与人工响应通知", "High-Priority Approval & Input Alerts"),
+                        supporting = tr(
+                            "后台收到命令/文件审批、权限升级、提问输入或 MCP 请求时立即弹窗提醒并支持快捷处理",
+                            "Heads-up alerts for approvals, permissions, user input, and MCP requests with safe request-bound actions",
+                        ),
+                        checked = notifPrefs.approvalsEnabled,
+                        onCheckedChange = { enabled ->
+                            CodexNotificationBridge.updatePrefs(ctx) { it.copy(approvalsEnabled = enabled) }
+                        },
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    ModelsToggleRow(
+                        title = tr("任务完成与断连告警通知", "Task Results & Disconnect Alerts"),
+                        supporting = tr(
+                            "后台轮次完成（含耗时与改动统计）、执行失败或引擎断连时提醒，点击直达目标对话",
+                            "Alerts on background turn completion (with duration & diff stats), failure, or disconnect with exact deep link",
+                        ),
+                        checked = notifPrefs.turnResultsEnabled,
+                        onCheckedChange = { enabled ->
+                            CodexNotificationBridge.updatePrefs(ctx) { it.copy(turnResultsEnabled = enabled) }
+                        },
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    ModelsToggleRow(
+                        title = tr("子代理与后台终端退出通知", "Sub-Agent & Background Terminal Alerts"),
+                        supporting = tr(
+                            "子代理完成/失败或后台 PTY 终端长耗时命令结束时推送结果，点击直达对应标签",
+                            "Notifies when sub-agents finish/fail or background PTY commands exit with direct tab jump",
+                        ),
+                        checked = notifPrefs.backgroundTasksEnabled,
+                        onCheckedChange = { enabled ->
+                            CodexNotificationBridge.updatePrefs(ctx) { it.copy(backgroundTasksEnabled = enabled) }
                         },
                     )
                 }

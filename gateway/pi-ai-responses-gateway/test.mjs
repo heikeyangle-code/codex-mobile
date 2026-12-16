@@ -6,7 +6,15 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createGatewayServer, buildCodexCatalogModelInfo } from "./server.mjs";
 import { classifyUpstreamError } from "./error-classifier.mjs";
-import { buildAnthropicRequest, buildGeminiRequest, buildOpenAIChatRequest, sanitizeNormalizedTranscript } from "./translator.mjs";
+import {
+  ResponsesSseEmitter,
+  buildAnthropicRequest,
+  buildGeminiRequest,
+  buildOpenAIChatRequest,
+  buildToolCatalog,
+  normalizeResponsesInput,
+  sanitizeNormalizedTranscript,
+} from "./translator.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ASSETS_GATEWAY_DIR = resolve(__dirname, "../../app/src/main/assets/gateway");
@@ -664,8 +672,56 @@ async function runTests() {
     // Quick direct sanity check for sanitizeNormalizedTranscript export
     assert.equal(typeof sanitizeNormalizedTranscript, "function");
 
+    // 7. Code Mode (exec + wait) & tool_search translation + custom_tool_call_input.delta + unwrap
+    const codeModeCatalog = buildToolCatalog({
+      tools: [
+        { type: "custom", name: "exec", description: "Run JS in V8 Code Mode", format: { type: "grammar", syntax: "text" } },
+        { type: "function", name: "wait", description: "Wait on yielded Code Mode cell", parameters: { type: "object", properties: { cell_id: { type: "string" } } } },
+        { type: "tool_search", execution: "client" },
+      ],
+    });
+    assert.equal(codeModeCatalog.wireToRoute.get("exec")?.kind, "custom");
+    assert.equal(codeModeCatalog.wireToRoute.get("wait")?.kind, "function");
+    assert.equal(codeModeCatalog.wireToRoute.get("tool_search")?.kind, "function");
+
+    // tool_search_call + tool_search_output survive normalization as paired tool turns
+    const tsMessages = normalizeResponsesInput({
+      input: [
+        { role: "user", content: "find tools" },
+        { type: "tool_search_call", call_id: "ts_1", arguments: { query: "calendar" } },
+        { type: "tool_search_output", call_id: "ts_1", tools: [{ name: "calendar_list" }] },
+      ],
+    });
+    assert.ok(tsMessages.some((m) => m.role === "assistant_tool_call" && m.name === "tool_search"));
+    assert.ok(tsMessages.some((m) => m.role === "tool" && m.callId === "ts_1" && m.output.includes("calendar_list")));
+
+    // ResponsesSseEmitter unwraps { code: "```js\n...\n```" } for Code Mode exec AND emits delta + done
+    const sseChunks = [];
+    const fakeRes = {
+      writeHead() {},
+      write(chunk) { sseChunks.push(String(chunk)); },
+      end() {},
+    };
+    const cmEmitter = new ResponsesSseEmitter(fakeRes, {
+      responseId: "resp_cm_1",
+      model: "claude-sonnet-4-6",
+      toolCatalog: codeModeCatalog,
+    });
+    cmEmitter.pushToolCallDelta({
+      key: "0",
+      callId: "call_cm_1",
+      name: "exec",
+      argsDelta: JSON.stringify({ code: "```js\nconst x = 40 + 2;\nconsole.log(x);\n```" }),
+    });
+    cmEmitter.finish();
+    const sseText = sseChunks.join("");
+    assert.ok(sseText.includes("event: response.custom_tool_call_input.delta"), "Missing custom_tool_call_input.delta");
+    assert.ok(sseText.includes("event: response.custom_tool_call_input.done"), "Missing custom_tool_call_input.done");
+    assert.ok(sseText.includes("const x = 40 + 2;"), "Code Mode JS not unwrapped cleanly");
+    assert.ok(!sseText.includes("```js"), "Markdown fence was not stripped from Code Mode exec input");
+
     console.log(
-      `gateway/pi-ai-responses-gateway: OK (Pi-AI v1.10.0: ${catalog.providers.length} providers, ${catalog.models.length} models, zero-retry 402/502-auth + strict tool-ordering + unlocked Codex catalog + assets synced)`,
+      `gateway/pi-ai-responses-gateway: OK (Pi-AI v1.10.0: ${catalog.providers.length} providers, ${catalog.models.length} models, Code Mode + tool_search + zero-retry 402/502-auth + strict tool-ordering + unlocked Codex catalog + assets synced)`,
     );
   } finally {
     await gw.stop();

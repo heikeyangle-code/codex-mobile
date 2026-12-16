@@ -138,4 +138,74 @@ class CodexRuntimeContractTest {
         assertEquals("usr/local/bin/codex-code-mode-host", reqs.first().path)
         assertTrue(reqs.first().executable)
     }
+
+    @Test
+    fun tawcrootBuildDirectEnforcesNonRootCwdAndPreservesArgvAndStorageBinds() {
+        val filesDir = tmp.newFolder("tawc_files")
+        val libDir = tmp.newFolder("tawc_lib")
+        val storageDir = tmp.newFolder("sdcard")
+        val externalWs = tmp.newFolder("ext_ws")
+        val paths = RuntimePaths(filesDir = filesDir, nativeLibDir = libDir)
+        paths.rootfs.mkdirs()
+
+        val guestArgv = listOf("/usr/local/bin/codex", "app-server", "--listen", "ws://127.0.0.1:4500")
+        val argv = TawcrootCommand.buildDirect(
+            paths = paths,
+            guestArgv = guestArgv,
+            cwd = "/root/projects",
+            storage = storageDir,
+            extraBinds = listOf(externalWs.absolutePath to "/mnt/ext"),
+        )
+
+        val sepIdx = argv.indexOf("--")
+        assertTrue("tawcroot argv must include '--' separator", sepIdx > 0)
+        // Non-root cwd is enforced via /bin/sh -c 'cd <quoted> || exit 126; exec "$@"' -- <guestArgv...>
+        assertEquals("/bin/sh", argv[sepIdx + 1])
+        assertEquals("-c", argv[sepIdx + 2])
+        assertTrue(argv[sepIdx + 3].contains("/root/projects"))
+        assertTrue(argv[sepIdx + 3].contains("exec \"\$@\""))
+        assertEquals("--", argv[sepIdx + 4])
+        assertEquals(guestArgv, argv.subList(sepIdx + 5, argv.size))
+
+        // Storage & external workspace binds are forwarded into tawcroot -b flags
+        val bindArgs = argv.windowed(2).filter { it[0] == "-b" }.map { it[1] }
+        assertTrue("Expected /sdcard bind in $bindArgs", bindArgs.any { it.endsWith(":/sdcard") })
+        assertTrue("Expected /mnt/ext bind in $bindArgs", bindArgs.any { it.endsWith(":/mnt/ext") })
+
+        // Root cwd ('/') skips wrapper and execs binary directly
+        val rootArgv = TawcrootCommand.buildDirect(
+            paths = paths,
+            guestArgv = guestArgv,
+            cwd = "/",
+            storage = storageDir,
+        )
+        val rootSep = rootArgv.indexOf("--")
+        assertEquals(guestArgv, rootArgv.subList(rootSep + 1, rootArgv.size))
+    }
+
+    @Test
+    fun allFourUbuntuEnginesBuildDirectDaemonCommandsWithStorageAndWorkdir() {
+        val filesDir = tmp.newFolder("matrix_files")
+        val libDir = tmp.newFolder("matrix_lib")
+        val storageDir = tmp.newFolder("matrix_sdcard")
+        val paths = RuntimePaths(filesDir = filesDir, nativeLibDir = libDir)
+        paths.rootfs.mkdirs()
+
+        val guestArgv = listOf("/usr/local/bin/codex", "app-server", "--listen", "stdio://")
+        for (engine in GuestEngine.entries) {
+            val argv = GuestCommandLine.buildDirect(
+                paths = paths,
+                engine = engine,
+                guestArgv = guestArgv,
+                cwd = "/root/projects",
+                storage = storageDir,
+                extraEnv = mapOf("CODEX_HOME" to "/root/.codex"),
+            )
+            assertTrue("Engine $engine produced empty argv", argv.isNotEmpty())
+            val joined = argv.joinToString(" ")
+            assertTrue("Engine $engine missing /usr/local/bin/codex: $joined", joined.contains("/usr/local/bin/codex"))
+            assertTrue("Engine $engine missing /root/projects cwd: $joined", joined.contains("/root/projects"))
+            assertTrue("Engine $engine missing /sdcard bind: $joined", joined.contains("/sdcard"))
+        }
+    }
 }

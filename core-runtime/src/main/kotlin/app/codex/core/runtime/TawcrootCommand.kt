@@ -151,9 +151,10 @@ object TawcrootCommand {
     }
 
     /**
-     * Direct exec variant without `/bin/bash -c`. Requires the target executable
-     * (e.g. sdk-host `main.mjs` / `host.bundle.mjs`) to `chdir(cwd)` itself on startup,
-     * since tawcroot does not provide a `-w` flag.
+     * Direct exec variant for daemons (`codex app-server`, `node server.mjs`).
+     * Since tawcroot does not provide a `-w` flag and its host cwd must stay at `<rootfs>/tmp`,
+     * a non-root [cwd] is enforced via `/bin/sh -c 'cd <cwd> || exit 126; exec "$@"' -- <guestArgv>`
+     * so argv is preserved verbatim with zero shell quoting hazards and identical exit-126 semantics.
      */
     fun buildDirect(
         paths: RuntimePaths,
@@ -162,6 +163,7 @@ object TawcrootCommand {
         storage: File?,
         extraBinds: List<Pair<String, String>> = emptyList(),
     ): List<String> {
+        require(guestArgv.isNotEmpty()) { "guestArgv must not be empty" }
         val devView = ensureDevView(paths)
         val binds = boundPairs(paths, storage, extraBinds, devView = devView)
         ProrootCommand.ensureWorkdir(paths.rootfs, cwd, binds)
@@ -170,6 +172,12 @@ object TawcrootCommand {
         argv += listOf("-s", "-r", paths.rootfs.path)
         binds.forEach { (host, guest) -> argv += listOf("-b", "$host${ProrootCommand.BIND_SEPARATOR}$guest") }
         argv += "--"
+        if (cwd.isNotBlank() && cwd != "/") {
+            argv += "/bin/sh"
+            argv += "-c"
+            argv += "cd ${ShellQuote.quote(cwd)} || exit 126; exec \"\$@\""
+            argv += "--"
+        }
         argv += guestArgv
         return argv
     }

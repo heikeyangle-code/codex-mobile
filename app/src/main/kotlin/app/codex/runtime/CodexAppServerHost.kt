@@ -2,6 +2,11 @@ package app.codex.runtime
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.os.Environment
 import android.os.SystemClock
 import android.util.Log
 import app.codex.BuildConfig
@@ -13,14 +18,17 @@ import app.codex.core.runtime.GuestCommandLine
 import app.codex.core.runtime.GuestEngine
 import app.codex.core.runtime.GuestIsolation
 import app.codex.core.runtime.GuestTreeReaper
+import app.codex.core.runtime.GuestWorkspacePath
 import app.codex.core.runtime.PersistentProcessSpawner
 import app.codex.core.runtime.ProrootLaunchHandle
 import app.codex.core.runtime.RuntimePaths
 import app.codex.core.runtime.RuntimePreferences
 import app.codex.core.runtime.RuntimeProcessLease
+import app.codex.core.runtime.WorkspaceStore
 import app.codex.core.runtime.termux.GuestSystem
 import app.codex.core.runtime.termux.TermuxEnvironment
 import app.codex.core.terminal.CodexEngineController
+import app.codex.core.terminal.CodexEngineLifecyclePolicy
 import app.codex.models.ChannelBRepository
 import app.codex.protocol.ClientInfo
 import app.codex.protocol.CodexClient
@@ -140,8 +148,7 @@ class CodexAppServerHost {
     private var activeBearerToken: String? = null
     private var isRemoteConnection: Boolean = false
     private val stderrTail = CopyOnWriteArrayList<String>()
-    @Volatile
-    private var lastEngineNotifSignature: Triple<CodexEngineController.Phase, String, Boolean>? = null
+    private val networkCallbackRegistered = AtomicBoolean(false)
 
     private var lastContext: Context? = null
     val appContext: Context?
@@ -150,6 +157,95 @@ class CodexAppServerHost {
     private var lastSystem: GuestSystem = GuestSystem.Ubuntu
     private var lastEngine: GuestEngine = GuestEngine.Tawcroot
     private var effectiveEngine: GuestEngine = GuestEngine.Tawcroot
+
+    val activeSystem: GuestSystem
+        get() = lastSystem
+
+    val activeUbuntuEngine: GuestEngine
+        get() = effectiveEngine
+
+    fun activeRuntimeBadge(): String = when {
+        isRemoteConnection -> tr("远程", "Remote")
+        lastSystem == GuestSystem.Termux -> "Termux"
+        else -> "Ubuntu · ${effectiveEngine.name}"
+    }
+
+    /**
+     * Registers a process-level `ConnectivityManager.NetworkCallback` (idempotent) so Wi-Fi/5G/VPN
+     * handoffs immediately refresh proxy caches, reconcile any active Channel B gateway, and kick
+     * reconnection if the local/remote daemon dropped during a transient network transition.
+     */
+    fun installNetworkObserver(context: Context) {
+        val app = context.applicationContext
+        lastContext = app
+        if (!networkCallbackRegistered.compareAndSet(false, true)) return
+        val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        runCatching {
+            cm.registerNetworkCallback(
+                request,
+                object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        onNetworkTopologyChanged(app)
+                    }
+
+                    override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                        onNetworkTopologyChanged(app)
+                    }
+                },
+            )
+        }.onFailure {
+            networkCallbackRegistered.set(false)
+            Log.w(TAG, "registerNetworkCallback skipped: ${it.message}")
+        }
+    }
+
+    private fun onNetworkTopologyChanged(app: Context) {
+        ChannelBRepository.invalidateProxyProbeCache()
+        scope.launch {
+            // Reconcile running Channel B gateway only when no turn is actively mid-stream.
+            if (!_session.value.turnInFlight && ChannelBRepository.gatewayState.value.running) {
+                ChannelBRepository.reconcileRunningGateway(
+                    context = app,
+                    pathsOverride = lastPaths,
+                    systemOverride = lastSystem,
+                    engineOverride = effectiveEngine,
+                )
+            }
+            // If host had fallen into Failed after a transient disconnect, immediately kick recovery.
+            if (!stoppedByUser.get() && _status.value is HostStatus.Failed) {
+                ensureConnected(activeThreadId = _session.value.activeThreadId, context = app)
+            }
+        }
+    }
+
+    /** Called by [CodexForegroundTracker] whenever the app returns from background. */
+    fun onAppForegrounded(context: Context) {
+        val app = context.applicationContext
+        lastContext = app
+        if (stoppedByUser.get()) return
+        scope.launch {
+            val st = _status.value
+            if (st is HostStatus.Failed || (st is HostStatus.Connected && client == null)) {
+                ensureConnected(activeThreadId = _session.value.activeThreadId, context = app)
+            } else if (st is HostStatus.Connected) {
+                // Re-verify active thread & Channel B gateway health on foreground resume.
+                val providerId = _session.value.activeModelProvider.orEmpty()
+                if (providerId.startsWith(ChannelBRepository.MANAGED_PREFIX, ignoreCase = true) &&
+                    !_session.value.turnInFlight
+                ) {
+                    ChannelBRepository.reconcileRunningGateway(
+                        context = app,
+                        pathsOverride = lastPaths,
+                        systemOverride = lastSystem,
+                        engineOverride = effectiveEngine,
+                    )
+                }
+            }
+        }
+    }
 
     suspend fun start(
         context: Context,
@@ -221,6 +317,11 @@ class CodexAppServerHost {
                 startWebSocketDaemonLocked(app, paths, system, candidateEngine, proxyEnv, gen)
             }
             if (wsAttempt.isSuccess) {
+                if (system == GuestSystem.Ubuntu && idx > 0 && ChannelBRepository.gatewayState.value.running) {
+                    scope.launch {
+                        ChannelBRepository.reconcileRunningGateway(app, paths, system, candidateEngine)
+                    }
+                }
                 return Result.success(wsAttempt.getOrThrow())
             }
             Log.w(TAG, "WebSocket app-server start failed on $engineTag; trying stdio://", wsAttempt.exceptionOrNull())
@@ -230,6 +331,11 @@ class CodexAppServerHost {
                 startStdioLocked(app, paths, system, candidateEngine, proxyEnv, gen)
             }
             if (stdioAttempt.isSuccess) {
+                if (system == GuestSystem.Ubuntu && idx > 0 && ChannelBRepository.gatewayState.value.running) {
+                    scope.launch {
+                        ChannelBRepository.reconcileRunningGateway(app, paths, system, candidateEngine)
+                    }
+                }
                 return Result.success(stdioAttempt.getOrThrow())
             }
             Log.w(TAG, "stdio:// app-server start failed on $engineTag", stdioAttempt.exceptionOrNull())
@@ -498,13 +604,7 @@ class CodexAppServerHost {
     }
 
     fun updateSession(transform: (CodexSessionState) -> CodexSessionState) {
-        var latest = _session.value
-        _session.update { cur ->
-            val next = transform(cur)
-            latest = next
-            next
-        }
-        syncEngineNotification(latest)
+        _session.update(transform)
     }
 
     /**
@@ -698,12 +798,28 @@ class CodexAppServerHost {
             }
 
             GuestSystem.Ubuntu -> {
+                val storage = runCatching { Environment.getExternalStorageDirectory() }.getOrNull()
+                val extraBinds = lastContext?.let { ctx ->
+                    runCatching { WorkspaceStore.list(ctx) }
+                        .getOrDefault(emptyList())
+                        .filter { it.external && it.available && it.host.isDirectory }
+                        .mapNotNull { entry ->
+                            if (!GuestWorkspacePath.needsBind(paths.rootfs, entry.host, entry.guestPath)) {
+                                null
+                            } else {
+                                File(paths.rootfs, entry.guestPath.removePrefix("/")).mkdirs()
+                                entry.host.absolutePath to entry.guestPath
+                            }
+                        }
+                        .distinct()
+                }.orEmpty()
                 val argv = GuestCommandLine.buildDirect(
                     paths = paths,
                     engine = engine,
                     guestArgv = guestArgv,
                     cwd = layout.guestProjectsRoot,
-                    storage = null,
+                    storage = storage,
+                    extraBinds = extraBinds,
                     extraEnv = extraEnv,
                 )
                 GuestIsolation.configureUbuntuProcessBuilder(
@@ -804,10 +920,10 @@ class CodexAppServerHost {
             isRemote = mode == TransportMode.RemoteWebSocket,
             activeEngine = if (lastSystem == GuestSystem.Ubuntu && mode != TransportMode.RemoteWebSocket) effectiveEngine else null,
         )
-        lastEngineNotifSignature = null
         CodexEngineController.updateStatus {
             it.copy(
                 engineAttached = true,
+                runtimeBadge = activeRuntimeBadge(),
                 detail = "${init.userAgent} (${mode.name})",
             )
         }
@@ -836,7 +952,6 @@ class CodexAppServerHost {
                         latest = reduced
                         reduced
                     }
-                    syncEngineNotification(latest)
                     var triggerQueueRefresh = false
                     var triggerAccountHydrate = false
                     var triggerPrediction = false
@@ -911,13 +1026,9 @@ class CodexAppServerHost {
                     }
 
                     else -> {
-                        var latest = _session.value
                         _session.update { cur ->
-                            val reduced = CodexStateReducer.onServerRequest(cur, req)
-                            latest = reduced
-                            reduced
+                            CodexStateReducer.onServerRequest(cur, req)
                         }
-                        syncEngineNotification(latest)
                     }
                 }
             }
@@ -930,7 +1041,7 @@ class CodexAppServerHost {
                 if (client !== codexClient) return@collect
                 if (stoppedByUser.get() || lifecycleGeneration.get() != generation) return@collect
                 Log.w(TAG, "WebSocket disconnected mid-session; attempting automatic reconnect")
-                val delays = longArrayOf(250L, 800L, 2_000L)
+                val delays = CodexEngineLifecyclePolicy.RECONNECT_BACKOFF_MS
                 var recovered = false
                 for (waitMs in delays) {
                     delay(waitMs)
@@ -1004,46 +1115,6 @@ class CodexAppServerHost {
         val loadedIds: List<String>,
         val rcStatus: app.codex.protocol.RemoteControlStatus?,
     )
-
-    private fun syncEngineNotification(state: CodexSessionState) {
-        val phase = when {
-            state.pendingRequests.isNotEmpty() -> CodexEngineController.Phase.WaitingApproval
-            state.turnInFlight -> CodexEngineController.Phase.RunningTurn
-            else -> CodexEngineController.Phase.Idle
-        }
-        val activeTurnLabel = when (phase) {
-            CodexEngineController.Phase.WaitingApproval ->
-                tr("等待审批（${state.pendingRequests.size} 项）", "Needs input (${state.pendingRequests.size})")
-            CodexEngineController.Phase.RunningTurn ->
-                state.activeThreadName?.takeIf { it.isNotBlank() }
-                    ?: tr("Codex 正在执行任务…", "Codex turn running…")
-            CodexEngineController.Phase.Idle ->
-                if (state.isPersistentResting) tr("Persistent 休眠中 (0 tok)", "Persistent resting (0 tok)")
-                else state.activeThreadName.orEmpty()
-            else -> ""
-        }
-        val indeterminate = phase == CodexEngineController.Phase.RunningTurn
-        val signature = Triple(phase, activeTurnLabel, indeterminate)
-        if (signature == lastEngineNotifSignature) return
-        val prevPhase = lastEngineNotifSignature?.first
-        lastEngineNotifSignature = signature
-
-        CodexEngineController.updateStatus {
-            it.copy(
-                phase = phase,
-                engineAttached = true,
-                detail = activeTurnLabel.ifBlank { it.detail },
-                indeterminate = indeterminate,
-            )
-        }
-        if ((phase == CodexEngineController.Phase.RunningTurn || phase == CodexEngineController.Phase.WaitingApproval) &&
-            prevPhase != phase
-        ) {
-            lastContext?.let { ctx ->
-                runCatching { CodexEngineController.startForeground(ctx) }
-            }
-        }
-    }
 
     private fun stopLocked() {
         eventPumpJob?.cancel()
