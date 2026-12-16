@@ -2,15 +2,18 @@ package app.codex.ui.settings
 
 import android.content.Context
 import app.codex.core.i18n.tr
+import app.codex.protocol.AppInfo
 import app.codex.protocol.CodexWireCodec
+import app.codex.protocol.ConnectorMetadata
 import app.codex.protocol.ExternalAgentConfigItem
 import app.codex.protocol.PluginAppInfo
+import app.codex.protocol.PluginDetailInfo
 import app.codex.protocol.PluginSummary
 import app.codex.runtime.CodexAppServerHost
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -18,8 +21,7 @@ import java.io.File
 
 /**
  * Extended ecosystem, marketplace, MCP inspection, external migration, diagnostics,
- * rollout compression, and feedback RPC actions split out from [CodexEcosystemController]
- * to keep each file concise and well below the controller line limit.
+ * rollout compression, and feedback RPC actions split out from [CodexEcosystemController].
  */
 
 fun CodexEcosystemController.searchPlugins(query: String) {
@@ -44,68 +46,138 @@ fun CodexEcosystemController.searchPlugins(query: String) {
     }
 }
 
+/**
+ * Immediately opens the Plugin Inspector Sheet using [plugin] summary metadata while
+ * fetching full `plugin/read` components asynchronously — guarantees ZERO dead taps!
+ */
 fun CodexEcosystemController.inspectPlugin(plugin: PluginSummary) {
-    val client = CodexAppServerHost.shared.client ?: return
+    val fallback = PluginDetailInfo(
+        marketplaceName = plugin.marketplaceName,
+        marketplacePath = plugin.marketplacePath,
+        summary = plugin,
+        description = plugin.displayDescription.takeIf { it.isNotBlank() },
+        developerName = plugin.`interface`?.developerName,
+        category = plugin.`interface`?.category,
+        capabilities = plugin.`interface`?.capabilities.orEmpty(),
+        websiteUrl = plugin.`interface`?.websiteUrl,
+    )
+    val client = CodexAppServerHost.shared.client
+    _state.update {
+        it.copy(
+            selectedPluginDetail = fallback,
+            selectedPluginLoading = client != null,
+            errorMessage = null,
+        )
+    }
+    if (client == null) return
     scope.launch {
         runCatching {
             client.ecosystem.pluginRead(
-                pluginName = plugin.name.ifBlank { plugin.id },
+                pluginName = plugin.name.ifBlank { plugin.id.substringBefore("@") },
                 marketplacePath = plugin.marketplacePath,
                 remoteMarketplaceName = plugin.marketplaceName.takeIf { it.isNotBlank() && plugin.marketplacePath.isNullOrBlank() },
             )
         }.onSuccess { detail ->
-            _state.update { it.copy(selectedPluginDetail = detail) }
+            _state.update { cur ->
+                // Only apply if user hasn't dismissed or switched to another plugin
+                if (cur.selectedPluginDetail?.summary?.id == plugin.id) {
+                    cur.copy(
+                        selectedPluginDetail = detail ?: cur.selectedPluginDetail,
+                        selectedPluginLoading = false,
+                    )
+                } else {
+                    cur.copy(selectedPluginLoading = false)
+                }
+            }
         }.onFailure { err ->
-            _state.update { it.copy(errorMessage = err.message) }
+            _state.update { cur ->
+                cur.copy(
+                    selectedPluginLoading = false,
+                    errorMessage = err.message,
+                )
+            }
         }
     }
 }
 
 fun CodexEcosystemController.clearPluginDetail() {
-    _state.update { it.copy(selectedPluginDetail = null) }
+    _state.update { it.copy(selectedPluginDetail = null, selectedPluginLoading = false) }
 }
 
 fun CodexEcosystemController.clearPendingPluginAuth() {
     _state.update { it.copy(pendingPluginAuthApps = emptyList()) }
 }
 
-fun CodexEcosystemController.inspectApp(appId: String) {
-    val client = CodexAppServerHost.shared.client ?: return
+/**
+ * Immediately opens the Connector/App Inspector & Policy Sheet from [app] summary while
+ * loading full `app/read` tool metadata asynchronously — guarantees ZERO dead taps!
+ */
+fun CodexEcosystemController.inspectApp(app: AppInfo) {
+    val fallback = ConnectorMetadata(
+        id = app.id,
+        name = app.name.ifBlank { app.id },
+        description = app.description,
+        installUrl = app.installUrl,
+        toolSummaries = null,
+    )
+    val client = CodexAppServerHost.shared.client
+    _state.update {
+        it.copy(
+            selectedAppDetail = fallback,
+            selectedAppLoading = client != null,
+            errorMessage = null,
+        )
+    }
+    if (client == null) return
     val threadId = CodexAppServerHost.shared.session.value.activeThreadId
     scope.launch {
-        _state.update { it.copy(loading = true, errorMessage = null) }
         runCatching {
             client.ecosystem.appsRead(
-                appIds = listOf(appId),
+                appIds = listOf(app.id),
                 threadId = threadId,
                 includeTools = true,
             )
         }.onSuccess { items ->
             val found = items.firstOrNull()
-            _state.update {
-                it.copy(
-                    loading = false,
-                    selectedAppDetail = found,
-                    errorMessage = if (found == null) tr("未找到该连接器详情", "Connector metadata not found") else null,
-                )
+            _state.update { cur ->
+                if (cur.selectedAppDetail?.id == app.id) {
+                    cur.copy(
+                        selectedAppDetail = found ?: cur.selectedAppDetail,
+                        selectedAppLoading = false,
+                    )
+                } else {
+                    cur.copy(selectedAppLoading = false)
+                }
             }
         }.onFailure { err ->
-            _state.update { it.copy(loading = false, errorMessage = err.message) }
+            _state.update { cur ->
+                cur.copy(selectedAppLoading = false, errorMessage = err.message)
+            }
         }
     }
 }
 
+fun CodexEcosystemController.inspectApp(appId: String) {
+    val existing = _state.value.apps.firstOrNull { it.id == appId }
+        ?: AppInfo(id = appId, name = appId)
+    inspectApp(existing)
+}
+
 fun CodexEcosystemController.clearAppDetail() {
-    _state.update { it.copy(selectedAppDetail = null) }
+    _state.update { it.copy(selectedAppDetail = null, selectedAppLoading = false) }
 }
 
 fun CodexEcosystemController.installPlugin(context: Context, plugin: PluginSummary) {
-    val client = CodexAppServerHost.shared.client ?: return
+    val client = CodexAppServerHost.shared.client
+    if (client == null) {
+        _state.update { it.copy(errorMessage = tr("Codex 引擎尚未连接", "Codex server not connected")) }
+        return
+    }
     scope.launch {
         _state.update { it.copy(loading = true, errorMessage = null) }
         runCatching {
             client.remote.pluginInstall(
-                pluginName = plugin.name.ifBlank { plugin.id },
+                pluginName = plugin.name.ifBlank { plugin.id.substringBefore("@") },
                 marketplacePath = plugin.marketplacePath,
                 remoteMarketplaceName = plugin.marketplaceName.takeIf { it.isNotBlank() && plugin.marketplacePath.isNullOrBlank() },
             )
@@ -121,8 +193,11 @@ fun CodexEcosystemController.installPlugin(context: Context, plugin: PluginSumma
                     category = aObj["category"]?.jsonPrimitive?.contentOrNull,
                 )
             }.orEmpty()
-            _state.update {
-                it.copy(
+            _state.update { cur ->
+                cur.copy(
+                    selectedPluginDetail = cur.selectedPluginDetail?.let { d ->
+                        if (d.summary.id == plugin.id) d.copy(summary = d.summary.copy(installed = true, enabled = true)) else d
+                    },
                     statusMessage = tr("已安装插件 ${plugin.displayTitle}", "Installed plugin ${plugin.displayTitle}"),
                     pendingPluginAuthApps = needingAuth,
                 )
@@ -135,14 +210,25 @@ fun CodexEcosystemController.installPlugin(context: Context, plugin: PluginSumma
 }
 
 fun CodexEcosystemController.uninstallPlugin(context: Context, pluginId: String) {
-    val client = CodexAppServerHost.shared.client ?: return
+    val client = CodexAppServerHost.shared.client
+    if (client == null) {
+        _state.update { it.copy(errorMessage = tr("Codex 引擎尚未连接", "Codex server not connected")) }
+        return
+    }
     scope.launch {
+        _state.update { it.copy(loading = true, errorMessage = null) }
         runCatching { client.remote.pluginUninstall(pluginId) }
             .onSuccess {
-                _state.update { it.copy(selectedPluginDetail = null, statusMessage = tr("已卸载插件", "Plugin uninstalled")) }
+                _state.update {
+                    it.copy(
+                        selectedPluginDetail = null,
+                        selectedPluginLoading = false,
+                        statusMessage = tr("已卸载插件：$pluginId", "Uninstalled plugin: $pluginId"),
+                    )
+                }
                 refresh(context)
             }
-            .onFailure { err -> _state.update { it.copy(errorMessage = err.message) } }
+            .onFailure { err -> _state.update { it.copy(loading = false, errorMessage = err.message) } }
     }
 }
 
@@ -166,37 +252,51 @@ fun CodexEcosystemController.reconcilePlugins(context: Context) {
     }
 }
 
-fun CodexEcosystemController.addMarketplace(context: Context, source: String, refName: String? = null) {
+fun CodexEcosystemController.addMarketplace(
+    context: Context,
+    source: String,
+    refName: String? = null,
+    sparsePaths: List<String> = emptyList(),
+) {
     val clean = source.trim()
     if (clean.isEmpty()) return
-    val client = CodexAppServerHost.shared.client ?: return
+    val client = CodexAppServerHost.shared.client
+    if (client == null) {
+        _state.update { it.copy(errorMessage = tr("Codex 引擎尚未连接", "Codex server not connected")) }
+        return
+    }
     scope.launch {
         _state.update { it.copy(loading = true, errorMessage = null) }
-        runCatching { client.ecosystem.marketplaceAdd(source = clean, refName = refName?.takeIf { it.isNotBlank() }) }
-            .onSuccess { res ->
-                _state.update {
-                    it.copy(
-                        statusMessage = tr(
-                            "已添加插件市场：${res.marketplaceName.ifBlank { clean }}",
-                            "Added marketplace: ${res.marketplaceName.ifBlank { clean }}",
-                        ),
-                    )
-                }
-                refresh(context)
+        runCatching {
+            client.ecosystem.marketplaceAdd(
+                source = clean,
+                refName = refName?.takeIf { it.isNotBlank() },
+                sparsePaths = sparsePaths.filter { it.isNotBlank() },
+            )
+        }.onSuccess { res ->
+            _state.update {
+                it.copy(
+                    statusMessage = tr(
+                        "已添加插件市场：${res.marketplaceName.ifBlank { clean }}",
+                        "Added marketplace: ${res.marketplaceName.ifBlank { clean }}",
+                    ),
+                )
             }
-            .onFailure { err -> _state.update { it.copy(loading = false, errorMessage = err.message) } }
+            refresh(context)
+        }.onFailure { err -> _state.update { it.copy(loading = false, errorMessage = err.message) } }
     }
 }
 
 fun CodexEcosystemController.removeMarketplace(context: Context, name: String) {
     val client = CodexAppServerHost.shared.client ?: return
     scope.launch {
+        _state.update { it.copy(loading = true, errorMessage = null) }
         runCatching { client.ecosystem.marketplaceRemove(name) }
             .onSuccess {
                 _state.update { it.copy(statusMessage = tr("已移除插件市场：$name", "Removed marketplace: $name")) }
                 refresh(context)
             }
-            .onFailure { err -> _state.update { it.copy(errorMessage = err.message) } }
+            .onFailure { err -> _state.update { it.copy(loading = false, errorMessage = err.message) } }
     }
 }
 
@@ -206,12 +306,10 @@ fun CodexEcosystemController.upgradeMarketplaces(context: Context, name: String?
         _state.update { it.copy(loading = true, errorMessage = null) }
         runCatching { client.ecosystem.marketplaceUpgrade(name) }
             .onSuccess { res ->
+                val targetLabel = name ?: tr("${res.upgradedRoots.size} 个插件市场", "${res.upgradedRoots.size} marketplace(s)")
                 _state.update {
                     it.copy(
-                        statusMessage = tr(
-                            "已升级 ${res.upgradedRoots.size} 个插件市场",
-                            "Upgraded ${res.upgradedRoots.size} marketplace(s)",
-                        ),
+                        statusMessage = tr("已升级 $targetLabel", "Upgraded $targetLabel"),
                     )
                 }
                 refresh(context)

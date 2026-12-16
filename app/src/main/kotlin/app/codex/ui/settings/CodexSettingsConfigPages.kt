@@ -1,8 +1,5 @@
 package app.codex.ui.settings
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,13 +7,11 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -27,52 +22,42 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.codex.core.i18n.tr
+import app.codex.protocol.ConfigEdit
 import app.codex.ui.models.CodexChip
 import app.codex.ui.models.CodexInsetField
-import app.codex.ui.models.CodexSegmentedTrack
 import app.codex.ui.models.DestructiveAction
-import app.codex.ui.models.FormActionChip
-import app.codex.ui.models.ModelsCard
-import app.codex.ui.models.ModelsCardPadding
-import app.codex.ui.models.ModelsDivider
-import app.codex.ui.models.ModelsSectionLabel
 import app.codex.ui.models.ModelsToggleRow
 import app.codex.ui.models.PrimaryAction
 import app.codex.ui.models.SecondaryAction
 import app.codex.ui.models.TagPill
-import app.codex.ui.chat.CodexDesktopDialog
-import app.codex.ui.theme.CodexTabularMonoStyle
+import app.codex.ui.theme.CodexExpressiveCard
+import app.codex.ui.theme.CodexExpressiveSegmentBar
+import app.codex.ui.theme.CodexExpressiveTokens
+import app.codex.ui.theme.CodexSectionTitle
 import app.codex.ui.theme.LocalCodexPalette
-import com.composables.icons.lucide.Activity
-import com.composables.icons.lucide.Bot
-import com.composables.icons.lucide.Cpu
-import com.composables.icons.lucide.FileCode2
+import com.composables.icons.lucide.Brain
 import com.composables.icons.lucide.Globe
-import com.composables.icons.lucide.HardDrive
 import com.composables.icons.lucide.History
+import com.composables.icons.lucide.Layers
 import com.composables.icons.lucide.Lucide
-import com.composables.icons.lucide.MessageSquare
-import com.composables.icons.lucide.Shield
 import com.composables.icons.lucide.ShieldCheck
 import com.composables.icons.lucide.Sparkles
 import com.composables.icons.lucide.Terminal
-import com.composables.icons.lucide.Trash2
-import com.composables.icons.lucide.Wrench
+import com.composables.icons.lucide.Users
+import com.composables.icons.lucide.Zap
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
- * Page A: Tools, Sandbox & Security (`approval_policy`, `approvals_reviewer`, `sandbox_mode`,
- * `sandbox_workspace_write.network_access`, `web_search`, `allow_login_shell`,
- * `background_terminal_max_timeout`). Zero hand-filled forms — pure tactile switches & chips.
+ * Page A: Approvals, Permissions, Sandbox, Shell Environment, Code Mode & Multi-Agent.
+ * 100% aligned with upstream `rust-v0.177.4` `AskForApproval` (incl. `granular`),
+ * `SandboxWorkspaceWrite`, `ShellEnvironmentPolicyToml`, and `AgentsToml`
+ * (`max_concurrent_threads_per_session`, `enabled`, `default_subagent_model`, etc.).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -85,345 +70,613 @@ internal fun ToolsSecuritySettingsPage(
     val ctx = LocalContext.current
     val cfg = eco.config
 
+    var writableRootsDraft by remember(cfg.sandboxWritableRoots) {
+        mutableStateOf(cfg.sandboxWritableRoots.joinToString("\n"))
+    }
+    var shellEnvSetDraft by remember(cfg.shellEnvPolicy.setVars) {
+        mutableStateOf(formatKeyValueLines(cfg.shellEnvPolicy.setVars))
+    }
+    var subagentModelDraft by remember(cfg.agentDefaultSubagentModel) {
+        mutableStateOf(cfg.agentDefaultSubagentModel)
+    }
+
     LazyColumn(
         modifier = modifier,
-        contentPadding = PaddingValues(top = 8.dp, bottom = 36.dp),
+        contentPadding = PaddingValues(
+            start = CodexExpressiveTokens.PageHorizontal,
+            end = CodexExpressiveTokens.PageHorizontal,
+            top = 8.dp,
+            bottom = 36.dp,
+        ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // 0. Active Organization / Config Requirements (configRequirements/read)
-        val reqEntries = (eco.configRequirements?.get("requirements") as? kotlinx.serialization.json.JsonObject
-            ?: eco.configRequirements)
-            ?.entries
-            ?.filter { it.value.toString() != "null" && it.value.toString() != "{}" && it.value.toString() != "[]" }
-            .orEmpty()
-        if (reqEntries.isNotEmpty()) {
-            item(key = "ts_requirements_hdr") {
-                ModelsSectionLabel(tr("组织与环境策略约束", "Organization Policy Requirements"))
-            }
-            item(key = "ts_requirements_card") {
-                ModelsCard {
-                    Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        reqEntries.take(8).forEach { (k, v) ->
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(k, style = MaterialTheme.typography.labelMedium, color = p.inkSecondary)
-                                Text(
-                                    text = v.toString().trim('"').take(48),
-                                    style = CodexTabularMonoStyle,
-                                    color = p.warning,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 1. Approval Policy & Reviewer
+        // 1. Approval Policy (On-Request / Granular / Never) + Reviewer + Permissions Profile
         item(key = "ts_approval_hdr") {
-            ModelsSectionLabel(tr("命令审批与安全护航", "Command Approvals & Review"))
+            CodexSectionTitle(tr("命令审批与审核策略", "Approvals & Permissions"))
         }
         item(key = "ts_approval_card") {
-            ModelsCard {
-                Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Lucide.ShieldCheck, null, tint = p.accent, modifier = Modifier.size(15.dp))
-                        Text(
-                            text = tr("执行 Shell 与高风险工具前的审批策略", "When Codex asks permission before running commands"),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = p.inkSecondary,
+            CodexExpressiveCard {
+                Column {
+                    Column(
+                        modifier = Modifier.padding(CodexExpressiveTokens.CardPadding),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Lucide.ShieldCheck, null, tint = p.accent, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = tr("工具执行审批策略 (approval_policy)", "Approval Policy"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = p.ink,
+                            )
+                        }
+                        CodexExpressiveSegmentBar(
+                            labels = listOf(
+                                tr("按需询问", "On-Request"),
+                                tr("细粒度", "Granular"),
+                                tr("免确认", "Never"),
+                            ),
+                            selectedIndex = when (cfg.approvalPolicy) {
+                                "granular" -> 1
+                                "never" -> 2
+                                else -> 0
+                            },
+                            onSelect = { idx ->
+                                when (idx) {
+                                    0 -> ecoController.writeConfigSetting(
+                                        ctx, "approval_policy", JsonPrimitive("on-request"),
+                                        tr("审批策略已设为 on-request", "Approval policy set to on-request"),
+                                    )
+                                    1 -> ecoController.writeGranularApprovalPolicy(ctx, cfg.granularApproval)
+                                    else -> ecoController.writeConfigSetting(
+                                        ctx, "approval_policy", JsonPrimitive("never"),
+                                        tr("审批策略已设为 never", "Approval policy set to never"),
+                                    )
+                                }
+                            },
                         )
                     }
-                    val approvalOptions = listOf("on-request", "never")
-                    CodexSegmentedTrack(
-                        options = listOf(
-                            tr("按需审批", "On Request"),
-                            tr("自动放行", "Never Ask"),
-                        ),
-                        selectedIndex = approvalOptions.indexOf(cfg.approvalPolicy).coerceAtLeast(0),
-                        onSelect = { idx ->
-                            val target = approvalOptions[idx]
-                            ecoController.writeConfigSetting(
-                                context = ctx,
-                                keyPath = "approval_policy",
-                                value = JsonPrimitive(target),
-                                successLabel = tr("审批策略已更新为 $target", "Approval policy set to $target"),
-                            )
-                        },
-                    )
-                    ModelsDivider()
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+
+                    // Granular 5-switch panel (upstream GranularApprovalConfig)
+                    if (cfg.approvalPolicy == "granular") {
+                        val g = cfg.granularApproval
+                        HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                        ModelsToggleRow(
+                            title = tr("允许沙箱提权审批 (sandbox_approval)", "Sandbox Escalation Prompts"),
+                            supporting = tr("允许命令请求额外权限或提权执行", "Allow escalation prompts for sandboxed commands"),
+                            checked = g.sandboxApproval,
+                            onCheckedChange = { ecoController.writeGranularApprovalPolicy(ctx, g.copy(sandboxApproval = it)) },
+                        )
+                        HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                        ModelsToggleRow(
+                            title = tr("允许规则触发审批 (rules)", "Execpolicy Rule Prompts"),
+                            supporting = tr("允许 execpolicy 的 prompt 规则弹窗询问", "Allow prompts triggered by execpolicy rules"),
+                            checked = g.rules,
+                            onCheckedChange = { ecoController.writeGranularApprovalPolicy(ctx, g.copy(rules = it)) },
+                        )
+                        HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                        ModelsToggleRow(
+                            title = tr("允许 MCP 表单征询 (mcp_elicitations)", "MCP Elicitation Prompts"),
+                            supporting = tr("允许 MCP 工具向用户请求额外输入或确认", "Allow MCP server elicitation requests"),
+                            checked = g.mcpElicitations,
+                            onCheckedChange = { ecoController.writeGranularApprovalPolicy(ctx, g.copy(mcpElicitations = it)) },
+                        )
+                        HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                        ModelsToggleRow(
+                            title = tr("允许动态权限请求 (request_permissions)", "Request Permissions Prompts"),
+                            supporting = tr("允许 request_permissions 工具弹窗申请权限", "Allow prompts from the request_permissions tool"),
+                            checked = g.requestPermissions,
+                            onCheckedChange = { ecoController.writeGranularApprovalPolicy(ctx, g.copy(requestPermissions = it)) },
+                        )
+                        HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                        ModelsToggleRow(
+                            title = tr("允许技能脚本审批 (skill_approval)", "Skill Script Approval"),
+                            supporting = tr("允许 Skills 附带脚本执行前弹窗审批", "Allow approval prompts for skill script execution"),
+                            checked = g.skillApproval,
+                            onCheckedChange = { ecoController.writeGranularApprovalPolicy(ctx, g.copy(skillApproval = it)) },
+                        )
+                    }
+
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    Column(
+                        modifier = Modifier.padding(CodexExpressiveTokens.CardPadding),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         Text(
-                            text = tr("审批升级处理人 (approvals_reviewer)", "Escalated Approval Reviewer"),
+                            text = tr("审批审核人 (approvals_reviewer)", "Approvals Reviewer"),
                             style = MaterialTheme.typography.labelMedium,
                             color = p.ink,
                         )
-                        Text(
-                            text = tr(
-                                "选择由你手动审批，还是由 Codex 护航审查代理按风险自动裁决",
-                                "Route escalated approvals to you manually or to Codex Auto-Review",
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = p.inkMuted,
-                        )
-                        CodexSegmentedTrack(
-                            options = listOf(
-                                tr("人工审批", "Manual (User)"),
-                                tr("AI 自动护航审查", "Auto Review"),
+                        CodexExpressiveSegmentBar(
+                            labels = listOf(
+                                tr("手动审核 (user)", "Manual"),
+                                tr("Guardian 自动审核", "Auto Review"),
                             ),
                             selectedIndex = if (cfg.approvalsReviewer == "auto_review") 1 else 0,
                             onSelect = { idx ->
                                 val target = if (idx == 1) "auto_review" else "user"
                                 ecoController.writeConfigSetting(
-                                    context = ctx,
-                                    keyPath = "approvals_reviewer",
-                                    value = JsonPrimitive(target),
-                                    successLabel = tr("审批人已切换为 $target", "Approvals reviewer set to $target"),
+                                    ctx, "approvals_reviewer", JsonPrimitive(target),
+                                    tr("审核人已切换为 $target", "Approvals reviewer set to $target"),
                                 )
                             },
                         )
-                    }
-                }
-            }
-        }
 
-        // 2. Sandbox Mode & Network Access
-        item(key = "ts_sandbox_hdr") {
-            ModelsSectionLabel(tr("沙箱隔离与网络权限", "Sandbox Isolation & Network"))
-        }
-        item(key = "ts_sandbox_card") {
-            ModelsCard {
-                Column {
-                    Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Lucide.Shield, null, tint = p.info, modifier = Modifier.size(15.dp))
+                        if (cfg.permissionProfiles.isNotEmpty() || cfg.defaultPermissions.isNotBlank()) {
                             Text(
-                                text = tr("控制 Codex 对文件系统的默认写入权限", "Default filesystem write boundary for shell tools"),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = p.inkSecondary,
-                            )
-                        }
-                        val sandboxModes = listOf("read-only", "workspace-write", "danger-full-access")
-                        CodexSegmentedTrack(
-                            options = listOf(
-                                tr("只读模式", "Read-Only"),
-                                tr("工作区可写", "Workspace"),
-                                tr("完全访问", "Full Access"),
-                            ),
-                            selectedIndex = sandboxModes.indexOf(cfg.sandboxMode).coerceAtLeast(1),
-                            onSelect = { idx ->
-                                val target = sandboxModes[idx]
-                                ecoController.writeConfigSetting(
-                                    context = ctx,
-                                    keyPath = "sandbox_mode",
-                                    value = JsonPrimitive(target),
-                                    successLabel = tr("沙箱模式已切换为 $target", "Sandbox mode set to $target"),
-                                )
-                            },
-                        )
-                    }
-                    ModelsDivider(startIndent = ModelsCardPadding)
-                    ModelsToggleRow(
-                        title = tr("工作区沙箱允许联网", "Allow Network in Workspace Sandbox"),
-                        supporting = tr(
-                            "开启后 workspace-write 沙箱内可执行 git push、npm/pip 安装与网络请求",
-                            "Permit outbound network access (git, npm, pip, curl) in workspace-write mode",
-                        ),
-                        checked = cfg.sandboxNetworkAccess,
-                        onCheckedChange = { checked ->
-                            ecoController.writeConfigSetting(
-                                context = ctx,
-                                keyPath = "sandbox_workspace_write.network_access",
-                                value = JsonPrimitive(checked),
-                                successLabel = if (checked) tr("已允许工作区沙箱联网", "Sandbox network enabled")
-                                else tr("已关闭工作区沙箱联网", "Sandbox network disabled"),
-                            )
-                        },
-                    )
-                }
-            }
-        }
-
-        // 3. Built-in Tools: Web Search & Shell
-        item(key = "ts_tools_hdr") {
-            ModelsSectionLabel(tr("联网搜索与终端工具", "Web Search & Shell Tools"))
-        }
-        item(key = "ts_tools_card") {
-            ModelsCard {
-                Column {
-                    Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Lucide.Globe, null, tint = p.accent, modifier = Modifier.size(15.dp))
-                            Text(
-                                text = tr("内置联网搜索模式 (web_search)", "Built-in Web Search Mode"),
+                                text = tr("默认权限配置集 (default_permissions)", "Default Permissions Profile"),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = p.ink,
                             )
-                        }
-                        val wsOptions = listOf(
-                            "disabled" to tr("关闭", "Disabled"),
-                            "cached" to tr("缓存搜索", "Cached"),
-                            "indexed" to tr("索引搜索", "Indexed"),
-                            "live" to tr("实时联网", "Live"),
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            wsOptions.forEach { (id, label) ->
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
                                 CodexChip(
-                                    text = label,
-                                    selected = cfg.webSearch == id,
+                                    text = tr("默认", "Default"),
+                                    selected = cfg.defaultPermissions.isBlank(),
                                     onClick = {
                                         ecoController.writeConfigSetting(
-                                            context = ctx,
-                                            keyPath = "web_search",
-                                            value = JsonPrimitive(id),
-                                            successLabel = tr("联网搜索已设为：$label", "Web search set to $label"),
+                                            ctx, "default_permissions", JsonNull,
+                                            tr("已清除默认权限配置集", "Default permissions profile cleared"),
                                         )
                                     },
                                 )
+                                cfg.permissionProfiles.forEach { prof ->
+                                    CodexChip(
+                                        text = prof,
+                                        selected = cfg.defaultPermissions == prof,
+                                        onClick = {
+                                            ecoController.writeConfigSetting(
+                                                ctx, "default_permissions", JsonPrimitive(prof),
+                                                tr("默认权限集已设为 $prof", "Default permissions set to $prof"),
+                                            )
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
-                    ModelsDivider(startIndent = ModelsCardPadding)
+                }
+            }
+        }
+
+        // 2. Sandbox & Workspace Write Controls
+        item(key = "ts_sandbox_hdr") {
+            CodexSectionTitle(tr("沙箱隔离与工作区写入", "Sandbox & Workspace Write"))
+        }
+        item(key = "ts_sandbox_card") {
+            CodexExpressiveCard {
+                Column {
+                    Column(
+                        modifier = Modifier.padding(CodexExpressiveTokens.CardPadding),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = tr("沙箱隔离级别 (sandbox_mode)", "Sandbox Mode"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.ink,
+                        )
+                        CodexExpressiveSegmentBar(
+                            labels = listOf(
+                                tr("只读", "Read-Only"),
+                                tr("工作区可写", "Workspace"),
+                                tr("完全访问", "Full Access"),
+                            ),
+                            selectedIndex = when (cfg.sandboxMode) {
+                                "read-only" -> 0
+                                "danger-full-access" -> 2
+                                else -> 1
+                            },
+                            onSelect = { idx ->
+                                val target = when (idx) {
+                                    0 -> "read-only"
+                                    2 -> "danger-full-access"
+                                    else -> "workspace-write"
+                                }
+                                ecoController.writeConfigSetting(
+                                    ctx, "sandbox_mode", JsonPrimitive(target),
+                                    tr("沙箱模式已切换为 $target", "Sandbox mode set to $target"),
+                                )
+                            },
+                        )
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
                     ModelsToggleRow(
-                        title = tr("允许登录 Shell 环境 (allow_login_shell)", "Allow Login Shell"),
-                        supporting = tr(
-                            "加载用户 Shell 配置文件（~/.bashrc / PATH）以识别已安装工具链",
-                            "Load login shell profile (~/.bashrc, PATH) when running commands",
-                        ),
-                        checked = cfg.allowLoginShell,
-                        onCheckedChange = { checked ->
+                        title = tr("允许沙箱内访问网络 (network_access)", "Sandbox Network Access"),
+                        supporting = tr("workspace-write 模式下允许终端访问外部网络", "Allow outbound network calls in workspace-write mode"),
+                        checked = cfg.sandboxNetworkAccess,
+                        onCheckedChange = {
                             ecoController.writeConfigSetting(
-                                context = ctx,
-                                keyPath = "allow_login_shell",
-                                value = JsonPrimitive(checked),
-                                successLabel = if (checked) tr("已开启登录 Shell", "Login shell enabled")
-                                else tr("已关闭登录 Shell", "Login shell disabled"),
+                                ctx, "sandbox_workspace_write.network_access", JsonPrimitive(it),
+                                tr("沙箱网络访问已更新", "Sandbox network access updated"),
                             )
                         },
                     )
-                    ModelsDivider(startIndent = ModelsCardPadding)
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
                     ModelsToggleRow(
-                        title = tr("Code Mode 多工具编排 (exec / wait)", "Code Mode (V8 exec / wait)"),
-                        supporting = tr(
-                            "启用官方 V8 隔离宿主，将多步工具调用合并为 JS 脚本执行；默认仅特定旗舰模型自动开启",
-                            "Run multi-step tool calls inside Codex's official V8 isolate host (exec / wait)",
-                        ),
-                        checked = cfg.codeModeEnabled,
-                        onCheckedChange = { checked ->
-                            ecoController.setCodeModeEnabled(ctx, checked)
+                        title = tr("隔离 /tmp 写入 (exclude_slash_tmp)", "Exclude /tmp from Writable Roots"),
+                        supporting = tr("禁止工作区写沙箱写入系统 /tmp 目录", "Disallow writing to /tmp in workspace-write mode"),
+                        checked = cfg.sandboxExcludeSlashTmp,
+                        onCheckedChange = {
+                            ecoController.writeConfigSetting(
+                                ctx, "sandbox_workspace_write.exclude_slash_tmp", JsonPrimitive(it),
+                                tr("已更新 /tmp 隔离策略", "Updated /tmp exclusion"),
+                            )
                         },
                     )
-                    ModelsDivider(startIndent = ModelsCardPadding)
-                    Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    ModelsToggleRow(
+                        title = tr("隔离 TMPDIR (exclude_tmpdir_env_var)", "Exclude TMPDIR"),
+                        supporting = tr("不自动将 TMPDIR 环境变量目录加入可写白名单", "Do not automatically include TMPDIR as writable"),
+                        checked = cfg.sandboxExcludeTmpdirEnvVar,
+                        onCheckedChange = {
+                            ecoController.writeConfigSetting(
+                                ctx, "sandbox_workspace_write.exclude_tmpdir_env_var", JsonPrimitive(it),
+                                tr("已更新 TMPDIR 隔离策略", "Updated TMPDIR exclusion"),
+                            )
+                        },
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    Column(
+                        modifier = Modifier.padding(CodexExpressiveTokens.CardPadding),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = tr("额外可写目录 (sandbox_workspace_write.writable_roots)", "Additional Writable Roots"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.ink,
+                        )
+                        CodexInsetField(
+                            value = writableRootsDraft,
+                            onValueChange = { writableRootsDraft = it },
+                            placeholder = tr("每行一个绝对路径（留空仅限当前工作区）", "One absolute path per line"),
+                            singleLine = false,
+                            minHeight = 64.dp,
+                            monospace = true,
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            PrimaryAction(
+                                text = tr("保存可写目录", "Save Roots"),
+                                onClick = {
+                                    val list = parseCsvList(writableRootsDraft)
+                                    ecoController.writeConfigSetting(
+                                        ctx,
+                                        "sandbox_workspace_write.writable_roots",
+                                        JsonArray(list.map { JsonPrimitive(it) }),
+                                        tr("已保存额外可写目录（${list.size}）", "Saved writable roots (${list.size})"),
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Web Search, Shell Environment & Code Mode
+        item(key = "ts_shell_hdr") {
+            CodexSectionTitle(tr("联网搜索、Shell 环境变量与 Code Mode", "Web Search, Shell Env & Code Mode"))
+        }
+        item(key = "ts_shell_card") {
+            val envPol = cfg.shellEnvPolicy
+            CodexExpressiveCard {
+                Column {
+                    Column(
+                        modifier = Modifier.padding(CodexExpressiveTokens.CardPadding),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Lucide.Terminal, null, tint = p.inkSecondary, modifier = Modifier.size(15.dp))
+                            Icon(Lucide.Globe, null, tint = p.accent, modifier = Modifier.size(16.dp))
                             Text(
-                                text = tr("后台终端单次等待超时", "Background Terminal Wait Timeout"),
+                                text = tr("内置联网搜索 (web_search)", "Built-in Web Search"),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = p.ink,
                             )
                         }
-                        val timeouts: List<Pair<Long?, String>> = listOf(
-                            null to tr("默认", "Default"),
-                            15_000L to "15s",
-                            30_000L to "30s",
-                            60_000L to "60s",
-                            120_000L to "120s",
+                        CodexExpressiveSegmentBar(
+                            labels = listOf(tr("关闭", "Off"), tr("缓存检索", "Cached"), tr("实时联网", "Live")),
+                            selectedIndex = when (cfg.webSearch) {
+                                "disabled" -> 0
+                                "live" -> 2
+                                else -> 1
+                            },
+                            onSelect = { idx ->
+                                val target = when (idx) {
+                                    0 -> "disabled"
+                                    2 -> "live"
+                                    else -> "cached"
+                                }
+                                ecoController.writeConfigSetting(
+                                    ctx, "web_search", JsonPrimitive(target),
+                                    tr("联网搜索已设为 $target", "Web search set to $target"),
+                                )
+                            },
                         )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    ModelsToggleRow(
+                        title = tr("允许登录 Shell (allow_login_shell)", "Allow Login Shell"),
+                        supporting = tr("执行命令时加载 ~/.profile 与 ~/.bashrc 环境", "Load login shell profile when running commands"),
+                        checked = cfg.allowLoginShell,
+                        onCheckedChange = {
+                            ecoController.writeConfigSetting(
+                                ctx, "allow_login_shell", JsonPrimitive(it),
+                                tr("登录 Shell 设置已更新", "Login shell preference updated"),
+                            )
+                        },
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    Column(
+                        modifier = Modifier.padding(CodexExpressiveTokens.CardPadding),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Lucide.Terminal, null, tint = p.accent, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = tr("Shell 环境变量继承 (shell_environment_policy.inherit)", "Shell Env Inheritance"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = p.ink,
+                            )
+                        }
+                        CodexExpressiveSegmentBar(
+                            labels = listOf("core", "all", "none"),
+                            selectedIndex = when (envPol.inherit) {
+                                "all" -> 1
+                                "none" -> 2
+                                else -> 0
+                            },
+                            onSelect = { idx ->
+                                val next = when (idx) {
+                                    1 -> "all"
+                                    2 -> "none"
+                                    else -> "core"
+                                }
+                                ecoController.writeShellEnvPolicy(ctx, envPol.copy(inherit = next))
+                            },
+                        )
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    ModelsToggleRow(
+                        title = tr("保留敏感环境变量 (ignore_default_excludes)", "Ignore Default Env Excludes"),
+                        supporting = tr("不过滤包含 KEY / SECRET / TOKEN 字样的父进程环境变量", "Keep parent env vars matching KEY/SECRET/TOKEN"),
+                        checked = envPol.ignoreDefaultExcludes,
+                        onCheckedChange = {
+                            ecoController.writeShellEnvPolicy(ctx, envPol.copy(ignoreDefaultExcludes = it))
+                        },
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    Column(
+                        modifier = Modifier.padding(CodexExpressiveTokens.CardPadding),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = tr("强制注入环境变量 (shell_environment_policy.set)", "Forced Shell Env Overrides"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.ink,
+                        )
+                        CodexInsetField(
+                            value = shellEnvSetDraft,
+                            onValueChange = { shellEnvSetDraft = it },
+                            placeholder = "KEY=VALUE",
+                            singleLine = false,
+                            minHeight = 60.dp,
+                            monospace = true,
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            PrimaryAction(
+                                text = tr("保存环境变量", "Save Env Vars"),
+                                onClick = {
+                                    ecoController.writeShellEnvPolicy(
+                                        ctx,
+                                        envPol.copy(setVars = parseKeyValueLines(shellEnvSetDraft)),
+                                    )
+                                },
+                            )
+                        }
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    Column(
+                        modifier = Modifier.padding(CodexExpressiveTokens.CardPadding),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = tr("后台终端超时上限 (background_terminal_max_timeout)", "Background Terminal Max Timeout"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.ink,
+                        )
+                        val timeouts: List<Pair<Long?, String>> = listOf(
+                            null to tr("默认 (5m)", "Default (5m)"),
+                            60_000L to "1m",
+                            300_000L to "5m",
+                            900_000L to "15m",
+                            1_800_000L to "30m",
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             timeouts.forEach { (ms, label) ->
                                 CodexChip(
                                     text = label,
                                     selected = cfg.backgroundTerminalMaxTimeoutMs == ms,
                                     onClick = {
                                         ecoController.writeConfigSetting(
-                                            context = ctx,
-                                            keyPath = "background_terminal_max_timeout",
-                                            value = if (ms == null) JsonNull else JsonPrimitive(ms),
-                                            successLabel = tr("终端超时已设为 $label", "Terminal timeout set to $label"),
+                                            ctx,
+                                            "background_terminal_max_timeout",
+                                            if (ms == null) JsonNull else JsonPrimitive(ms),
+                                            tr("后台终端超时已设为 $label", "Background terminal timeout set to $label"),
                                         )
                                     },
                                 )
                             }
                         }
                     }
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    ModelsToggleRow(
+                        title = tr("Code Mode V8 多工具编排 (features.code_mode)", "Code Mode (V8 exec/wait)"),
+                        supporting = tr("在单次对话中通过 V8 宿主脚本批量编排多工具调用", "Orchestrate multi-tool batches in a single V8 turn"),
+                        checked = cfg.codeModeEnabled,
+                        onCheckedChange = { ecoController.setCodeModeEnabled(ctx, it) },
+                    )
                 }
             }
         }
 
-        // 4. Multi-Agent Concurrency & Nesting Depth (`agents.max_threads`, `agents.max_depth`)
+        // 4. Multi-Agent Concurrency (EXACT upstream rust-v0.177.4 AgentsToml keys!)
         item(key = "ts_agents_hdr") {
-            ModelsSectionLabel(tr("多代理并发与深度限制", "Multi-Agent Concurrency & Depth"))
+            CodexSectionTitle(tr("多智能体与子代理 ([agents])", "Multi-Agent & Subagents ([agents])"))
         }
         item(key = "ts_agents_card") {
-            ModelsCard {
-                Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Lucide.Bot, null, tint = p.info, modifier = Modifier.size(15.dp))
+            CodexExpressiveCard {
+                Column {
+                    ModelsToggleRow(
+                        title = tr("启用多智能体协同 (agents.enabled)", "Enable Multi-Agent Tools"),
+                        supporting = tr("允许主代理派生并行子代理线程处理子任务", "Allow spawning parallel subagent threads"),
+                        checked = cfg.agentsEnabled,
+                        onCheckedChange = {
+                            ecoController.writeConfigSetting(
+                                ctx, "agents.enabled", JsonPrimitive(it),
+                                tr("多智能体开关已更新", "Multi-agent toggle updated"),
+                            )
+                        },
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    Column(
+                        modifier = Modifier.padding(CodexExpressiveTokens.CardPadding),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Lucide.Users, null, tint = p.accent, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = tr("单会话最大并发子代理数 (max_concurrent_threads_per_session)", "Max Concurrent Subagents"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = p.ink,
+                            )
+                        }
+                        val threadOpts: List<Pair<Int?, String>> = listOf(
+                            null to tr("默认", "Default"),
+                            2 to "2",
+                            4 to "4",
+                            6 to "6",
+                            8 to "8",
+                            12 to "12",
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            threadOpts.forEach { (count, label) ->
+                                CodexChip(
+                                    text = label,
+                                    selected = cfg.agentMaxConcurrentThreads == count,
+                                    onClick = {
+                                        ecoController.writeConfigSetting(
+                                            ctx,
+                                            "agents.max_concurrent_threads_per_session",
+                                            if (count == null) JsonNull else JsonPrimitive(count),
+                                            tr("并发子代理上限已设为 $label", "Max concurrent subagents set to $label"),
+                                        )
+                                    },
+                                )
+                            }
+                        }
+
                         Text(
-                            text = tr("最大并行子代理数 (agents.max_threads)", "Max Parallel Subagents"),
+                            text = tr("子代理最大嵌套深度 (agents.max_depth)", "Max Subagent Nesting Depth"),
                             style = MaterialTheme.typography.labelMedium,
                             color = p.ink,
                         )
-                    }
-                    val threadLimits: List<Pair<Int?, String>> = listOf(
-                        null to tr("默认", "Default"),
-                        2 to "2",
-                        4 to "4",
-                        6 to "6",
-                        8 to "8",
-                    )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        threadLimits.forEach { (limit, label) ->
-                            CodexChip(
-                                text = label,
-                                selected = cfg.agentMaxThreads == limit,
+                        val depthOpts: List<Pair<Int?, String>> = listOf(
+                            null to tr("默认", "Default"),
+                            1 to "1",
+                            2 to "2",
+                            3 to "3",
+                            4 to "4",
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            depthOpts.forEach { (depth, label) ->
+                                CodexChip(
+                                    text = label,
+                                    selected = cfg.agentMaxDepth == depth,
+                                    onClick = {
+                                        ecoController.writeConfigSetting(
+                                            ctx,
+                                            "agents.max_depth",
+                                            if (depth == null) JsonNull else JsonPrimitive(depth),
+                                            tr("子代理嵌套深度已设为 $label", "Subagent max depth set to $label"),
+                                        )
+                                    },
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = tr("子代理默认思考强度 (default_subagent_reasoning_effort)", "Default Subagent Effort"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.ink,
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(
+                                "" to tr("跟随主代理", "Inherit"),
+                                "low" to tr("低", "Low"),
+                                "medium" to tr("中", "Medium"),
+                                "high" to tr("高", "High"),
+                                "xhigh" to "XHigh",
+                            ).forEach { (eff, label) ->
+                                CodexChip(
+                                    text = label,
+                                    selected = cfg.agentDefaultSubagentEffort == eff,
+                                    onClick = {
+                                        ecoController.writeConfigSetting(
+                                            ctx,
+                                            "agents.default_subagent_reasoning_effort",
+                                            if (eff.isEmpty()) JsonNull else JsonPrimitive(eff),
+                                            tr("子代理默认思考强度已设为 $label", "Subagent effort set to $label"),
+                                        )
+                                    },
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = tr("子代理默认模型 (agents.default_subagent_model)", "Default Subagent Model"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.ink,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.weight(1f)) {
+                                CodexInsetField(
+                                    value = subagentModelDraft,
+                                    onValueChange = { subagentModelDraft = it },
+                                    placeholder = tr("留空跟随当前主模型", "Empty = inherit main model"),
+                                    singleLine = true,
+                                    monospace = true,
+                                )
+                            }
+                            PrimaryAction(
+                                text = tr("保存", "Save"),
                                 onClick = {
+                                    val m = subagentModelDraft.trim()
                                     ecoController.writeConfigSetting(
-                                        context = ctx,
-                                        keyPath = "agents.max_threads",
-                                        value = if (limit == null) JsonNull else JsonPrimitive(limit),
-                                        successLabel = tr("子代理并发上限已设为 $label", "Max subagent threads set to $label"),
+                                        ctx,
+                                        "agents.default_subagent_model",
+                                        if (m.isEmpty()) JsonNull else JsonPrimitive(m),
+                                        tr("子代理默认模型已保存", "Default subagent model saved"),
                                     )
                                 },
                             )
                         }
                     }
-                    ModelsDivider()
-                    Text(
-                        text = tr("子代理最大嵌套层级 (agents.max_depth)", "Max Subagent Nesting Depth"),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = p.inkMuted,
-                    )
-                    val depthLimits: List<Pair<Int?, String>> = listOf(
-                        null to tr("默认", "Default"),
-                        1 to tr("1 层", "1 Level"),
-                        2 to tr("2 层", "2 Levels"),
-                        3 to tr("3 层", "3 Levels"),
-                    )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        depthLimits.forEach { (limit, label) ->
-                            CodexChip(
-                                text = label,
-                                selected = cfg.agentMaxDepth == limit,
-                                onClick = {
-                                    ecoController.writeConfigSetting(
-                                        context = ctx,
-                                        keyPath = "agents.max_depth",
-                                        value = if (limit == null) JsonNull else JsonPrimitive(limit),
-                                        successLabel = tr("子代理最大深度已设为 $label", "Max subagent depth set to $label"),
-                                    )
-                                },
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    ModelsToggleRow(
+                        title = tr("中断时记录模型可见提示 (agents.interrupt_message)", "Record Interrupt Message"),
+                        supporting = tr("代理轮次被中断时向模型注入明确中断记录", "Record a model-visible message when an agent turn is interrupted"),
+                        checked = cfg.agentInterruptMessage,
+                        onCheckedChange = {
+                            ecoController.writeConfigSetting(
+                                ctx, "agents.interrupt_message", JsonPrimitive(it),
+                                tr("中断提示设置已更新", "Interrupt message toggle updated"),
                             )
-                        }
-                    }
+                        },
+                    )
                 }
             }
         }
@@ -431,11 +684,8 @@ internal fun ToolsSecuritySettingsPage(
 }
 
 /**
- * Page B: Context, Reasoning & Memory (`model_reasoning_effort`, `plan_mode_reasoning_effort`,
- * `model_reasoning_summary`, `model_verbosity`, `service_tier`, `hide_agent_reasoning`,
- * `show_raw_agent_reasoning`, `model_auto_compact_token_limit`,
- * `model_post_turn_compact_threshold_percent`, `tool_output_token_limit`,
- * `include_*` context toggles, `history.persistence`, `memories.*`, and Memory Reset).
+ * Page B: Reasoning, Output, Context Window, Auto-Compaction, Responses, Goals, History & Memory.
+ * Removes deprecated `personality` and exposes all upstream `rust-v0.177.4` fields.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -450,46 +700,49 @@ internal fun ContextMemorySettingsPage(
 
     LazyColumn(
         modifier = modifier,
-        contentPadding = PaddingValues(top = 8.dp, bottom = 36.dp),
+        contentPadding = PaddingValues(
+            start = CodexExpressiveTokens.PageHorizontal,
+            end = CodexExpressiveTokens.PageHorizontal,
+            top = 8.dp,
+            bottom = 36.dp,
+        ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // 1. Reasoning Effort, Verbosity & Service Tier
-        item(key = "cm_reason_hdr") {
-            ModelsSectionLabel(tr("默认推理深度与输出风格", "Default Reasoning & Output"))
+        // 1. Reasoning, Verbosity & Service Tier (zero deprecated personality!)
+        item(key = "cm_reasoning_hdr") {
+            CodexSectionTitle(tr("推理强度、输出详略与服务等级", "Reasoning, Verbosity & Service Tier"))
         }
-        item(key = "cm_reason_card") {
-            ModelsCard {
+        item(key = "cm_reasoning_card") {
+            CodexExpressiveCard {
                 Column {
-                    Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(
+                        modifier = Modifier.padding(CodexExpressiveTokens.CardPadding),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Lucide.Sparkles, null, tint = p.accent, modifier = Modifier.size(15.dp))
+                            Icon(Lucide.Brain, null, tint = p.accent, modifier = Modifier.size(16.dp))
                             Text(
-                                text = tr("全局默认思考强度 (model_reasoning_effort)", "Default Reasoning Effort"),
+                                text = tr("默认思考深度 (model_reasoning_effort)", "Default Reasoning Effort"),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = p.ink,
                             )
                         }
-                        val efforts = listOf(
-                            "none" to tr("无", "None"),
-                            "minimal" to tr("极简", "Minimal"),
-                            "low" to tr("低", "Low"),
-                            "medium" to tr("中", "Medium"),
-                            "high" to tr("高", "High"),
-                            "xhigh" to tr("极高", "XHigh"),
-                            "max" to tr("最大", "Max"),
-                            "ultra" to tr("极限", "Ultra"),
-                        )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            efforts.forEach { (id, label) ->
+                            listOf(
+                                "none" to tr("无", "None"),
+                                "minimal" to tr("极简", "Minimal"),
+                                "low" to tr("低", "Low"),
+                                "medium" to tr("中", "Medium"),
+                                "high" to tr("高", "High"),
+                                "xhigh" to "XHigh",
+                            ).forEach { (id, label) ->
                                 CodexChip(
                                     text = label,
                                     selected = cfg.reasoningEffort == id,
                                     onClick = {
                                         ecoController.writeConfigSetting(
-                                            context = ctx,
-                                            keyPath = "model_reasoning_effort",
-                                            value = JsonPrimitive(id),
-                                            successLabel = tr("默认思考强度已设为 $label", "Reasoning effort set to $label"),
+                                            ctx, "model_reasoning_effort", JsonPrimitive(id),
+                                            tr("默认思考深度已设为 $label", "Reasoning effort set to $label"),
                                         )
                                     },
                                 )
@@ -497,58 +750,27 @@ internal fun ContextMemorySettingsPage(
                         }
 
                         Text(
-                            text = tr("Plan 规划模式思考强度", "Plan Mode Reasoning Effort"),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = p.inkMuted,
-                        )
-                        val planEfforts: List<Pair<String?, String>> = listOf(
-                            null to tr("跟随默认", "Follow Default"),
-                            "low" to tr("低", "Low"),
-                            "medium" to tr("中", "Medium"),
-                            "high" to tr("高", "High"),
-                            "xhigh" to tr("极高", "XHigh"),
+                            text = tr("Plan 规划模式思考深度 (plan_mode_reasoning_effort)", "Plan Mode Reasoning Effort"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.ink,
                         )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            planEfforts.forEach { (id, label) ->
+                            listOf(
+                                null to tr("跟随默认", "Default"),
+                                "low" to tr("低", "Low"),
+                                "medium" to tr("中", "Medium"),
+                                "high" to tr("高", "High"),
+                                "xhigh" to "XHigh",
+                            ).forEach { (id, label) ->
                                 CodexChip(
                                     text = label,
                                     selected = cfg.planReasoningEffort == id,
                                     onClick = {
                                         ecoController.writeConfigSetting(
-                                            context = ctx,
-                                            keyPath = "plan_mode_reasoning_effort",
-                                            value = if (id == null) JsonNull else JsonPrimitive(id),
-                                            successLabel = tr("规划模式思考强度已设为 $label", "Plan reasoning set to $label"),
-                                        )
-                                    },
-                                )
-                            }
-                        }
-
-                        ModelsDivider()
-
-                        Text(
-                            text = tr("思考摘要详略 (model_reasoning_summary)", "Reasoning Summary"),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = p.inkMuted,
-                        )
-                        val summaries = listOf(
-                            "auto" to tr("自动", "Auto"),
-                            "concise" to tr("精简", "Concise"),
-                            "detailed" to tr("详细", "Detailed"),
-                            "none" to tr("隐藏", "None"),
-                        )
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            summaries.forEach { (id, label) ->
-                                CodexChip(
-                                    text = label,
-                                    selected = cfg.reasoningSummary == id,
-                                    onClick = {
-                                        ecoController.writeConfigSetting(
-                                            context = ctx,
-                                            keyPath = "model_reasoning_summary",
-                                            value = JsonPrimitive(id),
-                                            successLabel = tr("思考摘要已设为 $label", "Reasoning summary set to $label"),
+                                            ctx,
+                                            "plan_mode_reasoning_effort",
+                                            if (id == null) JsonNull else JsonPrimitive(id),
+                                            tr("规划模式深度已设为 $label", "Plan effort set to $label"),
                                         )
                                     },
                                 )
@@ -556,92 +778,106 @@ internal fun ContextMemorySettingsPage(
                         }
 
                         Text(
-                            text = tr("协作人格风格 (personality)", "Codex Personality"),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = p.inkMuted,
+                            text = tr("思考摘要展示 (model_reasoning_summary)", "Reasoning Summary"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.ink,
                         )
-                        val personalities = listOf("none", "pragmatic", "friendly")
-                        CodexSegmentedTrack(
-                            options = listOf(tr("默认", "Default"), tr("务实精简", "Pragmatic"), tr("友好自然", "Friendly")),
-                            selectedIndex = personalities.indexOf(cfg.personality).coerceAtLeast(0),
+                        CodexExpressiveSegmentBar(
+                            labels = listOf(tr("自动", "Auto"), tr("精简", "Concise"), tr("详尽", "Detailed"), tr("关闭", "None")),
+                            selectedIndex = when (cfg.reasoningSummary) {
+                                "concise" -> 1
+                                "detailed" -> 2
+                                "none" -> 3
+                                else -> 0
+                            },
                             onSelect = { idx ->
-                                val target = personalities[idx]
+                                val target = when (idx) {
+                                    1 -> "concise"
+                                    2 -> "detailed"
+                                    3 -> "none"
+                                    else -> "auto"
+                                }
                                 ecoController.writeConfigSetting(
-                                    context = ctx,
-                                    keyPath = "personality",
-                                    value = if (target == "none") JsonNull else JsonPrimitive(target),
-                                    successLabel = tr("协作风格已切换为 $target", "Personality set to $target"),
+                                    ctx, "model_reasoning_summary", JsonPrimitive(target),
+                                    tr("思考摘要已设为 $target", "Reasoning summary set to $target"),
                                 )
                             },
                         )
 
                         Text(
-                            text = tr("回复详略度 (model_verbosity)", "Response Verbosity"),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = p.inkMuted,
+                            text = tr("回答详略度 (model_verbosity)", "Output Verbosity"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.ink,
                         )
-                        val verbosities = listOf("low", "medium", "high")
-                        CodexSegmentedTrack(
-                            options = listOf(tr("简短", "Low"), tr("均衡", "Medium"), tr("详尽", "High")),
-                            selectedIndex = verbosities.indexOf(cfg.modelVerbosity).coerceAtLeast(1),
+                        CodexExpressiveSegmentBar(
+                            labels = listOf(tr("简明", "Low"), tr("均衡", "Medium"), tr("详细", "High")),
+                            selectedIndex = when (cfg.modelVerbosity) {
+                                "low" -> 0
+                                "high" -> 2
+                                else -> 1
+                            },
                             onSelect = { idx ->
-                                val target = verbosities[idx]
+                                val target = when (idx) {
+                                    0 -> "low"
+                                    2 -> "high"
+                                    else -> "medium"
+                                }
                                 ecoController.writeConfigSetting(
-                                    context = ctx,
-                                    keyPath = "model_verbosity",
-                                    value = JsonPrimitive(target),
-                                    successLabel = tr("回复详略度已设为 $target", "Verbosity set to $target"),
+                                    ctx, "model_verbosity", JsonPrimitive(target),
+                                    tr("回答详略已设为 $target", "Verbosity set to $target"),
                                 )
                             },
                         )
 
-                        Text(
-                            text = tr("推理服务档位 (service_tier)", "Service Tier"),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = p.inkMuted,
-                        )
-                        val tiers = listOf("default", "priority", "flex")
-                        CodexSegmentedTrack(
-                            options = listOf(tr("标准", "Default"), tr("极速优先", "Priority"), tr("弹性 Flex", "Flex")),
-                            selectedIndex = tiers.indexOf(cfg.serviceTier).coerceAtLeast(0),
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Lucide.Zap, null, tint = p.accent, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = tr("服务速度等级 (service_tier)", "Service Tier"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = p.ink,
+                            )
+                        }
+                        CodexExpressiveSegmentBar(
+                            labels = listOf(tr("标准", "Standard"), tr("极速 Fast", "Fast"), tr("弹性 Flex", "Flex")),
+                            selectedIndex = when (cfg.serviceTier) {
+                                "priority" -> 1
+                                "flex" -> 2
+                                else -> 0
+                            },
                             onSelect = { idx ->
-                                val target = tiers[idx]
+                                val target = when (idx) {
+                                    1 -> JsonPrimitive("fast")
+                                    2 -> JsonPrimitive("flex")
+                                    else -> JsonNull
+                                }
                                 ecoController.writeConfigSetting(
-                                    context = ctx,
-                                    keyPath = "service_tier",
-                                    value = JsonPrimitive(target),
-                                    successLabel = tr("服务档位已切换为 $target", "Service tier set to $target"),
+                                    ctx, "service_tier", target,
+                                    tr("服务等级已更新", "Service tier updated"),
                                 )
                             },
                         )
                     }
-                    ModelsDivider(startIndent = ModelsCardPadding)
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
                     ModelsToggleRow(
-                        title = tr("隐藏思考过程卡片", "Hide Agent Reasoning"),
-                        supporting = tr("在对话流中折叠/隐藏模型推理事件", "Suppress reasoning events in the conversation stream"),
+                        title = tr("隐藏思考过程卡片 (hide_agent_reasoning)", "Hide Agent Reasoning"),
+                        supporting = tr("仅展示最终回答与工具结果，隐藏思维链", "Hide reasoning blocks from the conversation stream"),
                         checked = cfg.hideAgentReasoning,
-                        onCheckedChange = { checked ->
+                        onCheckedChange = {
                             ecoController.writeConfigSetting(
-                                context = ctx,
-                                keyPath = "hide_agent_reasoning",
-                                value = JsonPrimitive(checked),
-                                successLabel = if (checked) tr("已隐藏思考过程", "Agent reasoning hidden")
-                                else tr("已恢复显示思考过程", "Agent reasoning visible"),
+                                ctx, "hide_agent_reasoning", JsonPrimitive(it),
+                                tr("思考卡片显示设置已更新", "Reasoning visibility updated"),
                             )
                         },
                     )
-                    ModelsDivider(startIndent = ModelsCardPadding)
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
                     ModelsToggleRow(
-                        title = tr("显示原始思维链文本", "Show Raw Agent Reasoning"),
-                        supporting = tr("当模型返回原始 CoT 时直接展示原文", "Display raw chain-of-thought when provided by the model"),
+                        title = tr("显示原始思维链 (show_raw_agent_reasoning)", "Show Raw Reasoning"),
+                        supporting = tr("当模型返回原始推理文本时直接完整呈现", "Display raw reasoning content when available"),
                         checked = cfg.showRawAgentReasoning,
-                        onCheckedChange = { checked ->
+                        onCheckedChange = {
                             ecoController.writeConfigSetting(
-                                context = ctx,
-                                keyPath = "show_raw_agent_reasoning",
-                                value = JsonPrimitive(checked),
-                                successLabel = if (checked) tr("已开启原始思维链展示", "Raw reasoning enabled")
-                                else tr("已关闭原始思维链展示", "Raw reasoning disabled"),
+                                ctx, "show_raw_agent_reasoning", JsonPrimitive(it),
+                                tr("原始思维链开关已更新", "Raw reasoning toggle updated"),
                             )
                         },
                     )
@@ -649,36 +885,42 @@ internal fun ContextMemorySettingsPage(
             }
         }
 
-        // 2. Context Window & Auto-Compaction Thresholds
+        // 2. Context Window, Compaction, Responses & Goals Budget
         item(key = "cm_compact_hdr") {
-            ModelsSectionLabel(tr("上下文窗口与自动压缩", "Context Window & Auto-Compaction"))
+            CodexSectionTitle(tr("上下文窗口、自动压缩与响应流", "Context Window, Compaction & Responses"))
         }
         item(key = "cm_compact_card") {
-            ModelsCard {
-                Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = tr("自动压缩 Token 阈值 (model_auto_compact_token_limit)", "Auto-Compact Token Limit"),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = p.ink,
-                    )
-                    val compactLimits: List<Pair<Long?, String>> = listOf(
-                        null to tr("模型自动", "Auto"),
+            CodexExpressiveCard {
+                Column(
+                    modifier = Modifier.padding(CodexExpressiveTokens.CardPadding),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Lucide.Layers, null, tint = p.accent, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = tr("自动压缩 Token 阈值 (model_auto_compact_token_limit)", "Auto-Compact Token Limit"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.ink,
+                        )
+                    }
+                    val tokenOpts: List<Pair<Long?, String>> = listOf(
+                        null to tr("默认", "Default"),
                         64_000L to "64K",
                         128_000L to "128K",
-                        200_000L to "200K",
-                        400_000L to "400K",
+                        180_000L to "180K",
+                        256_000L to "256K",
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        compactLimits.forEach { (limit, label) ->
+                        tokenOpts.forEach { (limit, label) ->
                             CodexChip(
                                 text = label,
                                 selected = cfg.autoCompactTokenLimit == limit,
                                 onClick = {
                                     ecoController.writeConfigSetting(
-                                        context = ctx,
-                                        keyPath = "model_auto_compact_token_limit",
-                                        value = if (limit == null) JsonNull else JsonPrimitive(limit),
-                                        successLabel = tr("自动压缩阈值已设为 $label", "Auto-compact limit set to $label"),
+                                        ctx,
+                                        "model_auto_compact_token_limit",
+                                        if (limit == null) JsonNull else JsonPrimitive(limit),
+                                        tr("自动压缩阈值已设为 $label", "Auto-compact limit set to $label"),
                                     )
                                 },
                             )
@@ -686,28 +928,44 @@ internal fun ContextMemorySettingsPage(
                     }
 
                     Text(
-                        text = tr("回合结束后压缩触发比例", "Post-Turn Compact Threshold"),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = p.inkMuted,
+                        text = tr("压缩计费范围 (model_auto_compact_token_limit_scope)", "Auto-Compact Scope"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = p.ink,
                     )
-                    val percents: List<Pair<Int?, String>> = listOf(
-                        null to tr("默认", "Default"),
-                        60 to "60%",
-                        75 to "75%",
-                        85 to "85%",
+                    CodexExpressiveSegmentBar(
+                        labels = listOf(tr("完整上下文 (total)", "Total"), tr("前缀之后增量 (body)", "After Prefix")),
+                        selectedIndex = if (cfg.autoCompactTokenLimitScope == "body_after_prefix") 1 else 0,
+                        onSelect = { idx ->
+                            val target = if (idx == 1) "body_after_prefix" else "total"
+                            ecoController.writeConfigSetting(
+                                ctx, "model_auto_compact_token_limit_scope", JsonPrimitive(target),
+                                tr("自动压缩范围已设为 $target", "Auto-compact scope set to $target"),
+                            )
+                        },
+                    )
+
+                    Text(
+                        text = tr("轮次后自动压缩比例 (model_post_turn_compact_threshold_percent)", "Post-Turn Compact Threshold"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = p.ink,
+                    )
+                    val pctOpts: List<Pair<Int?, String>> = listOf(
+                        null to tr("关闭", "Off"),
+                        70 to "70%",
+                        80 to "80%",
                         90 to "90%",
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        percents.forEach { (pct, label) ->
+                        pctOpts.forEach { (pct, label) ->
                             CodexChip(
                                 text = label,
                                 selected = cfg.postTurnCompactPercent == pct,
                                 onClick = {
                                     ecoController.writeConfigSetting(
-                                        context = ctx,
-                                        keyPath = "model_post_turn_compact_threshold_percent",
-                                        value = if (pct == null) JsonNull else JsonPrimitive(pct),
-                                        successLabel = tr("回合压缩比例已设为 $label", "Post-turn compact set to $label"),
+                                        ctx,
+                                        "model_post_turn_compact_threshold_percent",
+                                        if (pct == null) JsonNull else JsonPrimitive(pct),
+                                        tr("轮次后压缩比例已设为 $label", "Post-turn compact set to $label"),
                                     )
                                 },
                             )
@@ -715,28 +973,74 @@ internal fun ContextMemorySettingsPage(
                     }
 
                     Text(
-                        text = tr("单次工具输出 Token 上限 (tool_output_token_limit)", "Tool Output Token Limit"),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = p.inkMuted,
+                        text = tr("工具输出截断上限 (tool_output_token_limit)", "Tool Output Token Limit"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = p.ink,
                     )
-                    val toolLimits: List<Pair<Long?, String>> = listOf(
+                    val toolOpts: List<Pair<Long?, String>> = listOf(
                         null to tr("默认", "Default"),
                         4_000L to "4K",
-                        8_000L to "8K",
-                        16_000L to "16K",
-                        32_000L to "32K",
+                        10_000L to "10K",
+                        20_000L to "20K",
+                        50_000L to "50K",
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        toolLimits.forEach { (limit, label) ->
+                        toolOpts.forEach { (limit, label) ->
                             CodexChip(
                                 text = label,
                                 selected = cfg.toolOutputTokenLimit == limit,
                                 onClick = {
                                     ecoController.writeConfigSetting(
-                                        context = ctx,
-                                        keyPath = "tool_output_token_limit",
-                                        value = if (limit == null) JsonNull else JsonPrimitive(limit),
-                                        successLabel = tr("工具输出上限已设为 $label", "Tool output limit set to $label"),
+                                        ctx,
+                                        "tool_output_token_limit",
+                                        if (limit == null) JsonNull else JsonPrimitive(limit),
+                                        tr("工具输出上限已设为 $label", "Tool output limit set to $label"),
+                                    )
+                                },
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = tr("响应处理模式 (responses.process_mode)", "Response Process Mode"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = p.ink,
+                    )
+                    CodexExpressiveSegmentBar(
+                        labels = listOf(tr("流式并行 (streaming)", "Streaming"), tr("完整后再执行", "After Complete")),
+                        selectedIndex = if (cfg.responsesProcessMode == "after_complete_response") 1 else 0,
+                        onSelect = { idx ->
+                            val target = if (idx == 1) "after_complete_response" else "streaming"
+                            ecoController.writeConfigSetting(
+                                ctx, "responses.process_mode", JsonPrimitive(target),
+                                tr("响应处理模式已设为 $target", "Response mode set to $target"),
+                            )
+                        },
+                    )
+
+                    Text(
+                        text = tr("目标任务默认 Token 预算 (goals.max_goal_token_budget)", "Max Goal Token Budget"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = p.ink,
+                    )
+                    val goalOpts: List<Pair<Long?, String>> = listOf(
+                        null to tr("默认", "Default"),
+                        100_000L to "100K",
+                        250_000L to "250K",
+                        500_000L to "500K",
+                        1_000_000L to "1M",
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        goalOpts.forEach { (budget, label) ->
+                            CodexChip(
+                                text = label,
+                                selected = cfg.maxGoalTokenBudget == budget,
+                                onClick = {
+                                    ecoController.writeConfigSetting(
+                                        ctx,
+                                        "goals.max_goal_token_budget",
+                                        if (budget == null) JsonNull else JsonPrimitive(budget),
+                                        tr("目标 Token 预算已设为 $label", "Goal token budget set to $label"),
                                     )
                                 },
                             )
@@ -746,16 +1050,16 @@ internal fun ContextMemorySettingsPage(
             }
         }
 
-        // 3. System Prompt Context Injection Toggles
+        // 3. Prompt & Context Injections
         item(key = "cm_inject_hdr") {
-            ModelsSectionLabel(tr("提示词上下文注入控制", "Prompt Context Injection"))
+            CodexSectionTitle(tr("提示词与环境上下文注入", "Prompt & Context Injections"))
         }
         item(key = "cm_inject_card") {
-            ModelsCard {
+            CodexExpressiveCard {
                 Column {
                     ModelsToggleRow(
-                        title = tr("注入工作区环境信息", "Include Environment Context"),
-                        supporting = tr("自动附加当前工作目录、Shell 与系统信息", "Attach cwd, shell, and OS metadata to prompts"),
+                        title = tr("注入运行环境上下文", "Include Environment Context"),
+                        supporting = "include_environment_context",
                         checked = cfg.includeEnvContext,
                         onCheckedChange = {
                             ecoController.writeConfigSetting(
@@ -764,10 +1068,10 @@ internal fun ContextMemorySettingsPage(
                             )
                         },
                     )
-                    ModelsDivider(startIndent = ModelsCardPadding)
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
                     ModelsToggleRow(
-                        title = tr("注入当前本地时间与时区", "Include Date & Time Context"),
-                        supporting = tr("让模型感知精确日期与本地时区", "Provide current local date & timezone"),
+                        title = tr("在环境上下文中包含当前时间", "Include Current Time"),
+                        supporting = "include_environment_context_time",
                         checked = cfg.includeEnvContextTime,
                         onCheckedChange = {
                             ecoController.writeConfigSetting(
@@ -776,10 +1080,10 @@ internal fun ContextMemorySettingsPage(
                             )
                         },
                     )
-                    ModelsDivider(startIndent = ModelsCardPadding)
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
                     ModelsToggleRow(
-                        title = tr("注入 Apps 连接器指令", "Include Apps Instructions"),
-                        supporting = tr("自动向模型说明已接入的外部 Apps 工具", "Expose connected Apps guidance in context"),
+                        title = tr("注入连接器 Apps 使用指令", "Include Apps Instructions"),
+                        supporting = "include_apps_instructions",
                         checked = cfg.includeAppsInstructions,
                         onCheckedChange = {
                             ecoController.writeConfigSetting(
@@ -788,22 +1092,22 @@ internal fun ContextMemorySettingsPage(
                             )
                         },
                     )
-                    ModelsDivider(startIndent = ModelsCardPadding)
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
                     ModelsToggleRow(
-                        title = tr("注入协作模式指令", "Include Collaboration Instructions"),
-                        supporting = tr("启用 Plan / 多代理协作提示词模板", "Include Plan & collaboration mode guidance"),
+                        title = tr("注入协作/规划模式指令", "Include Collaboration Mode Instructions"),
+                        supporting = "include_collaboration_mode_instructions",
                         checked = cfg.includeCollabInstructions,
                         onCheckedChange = {
                             ecoController.writeConfigSetting(
                                 ctx, "include_collaboration_mode_instructions", JsonPrimitive(it),
-                                tr("协作指令注入已更新", "Collaboration instructions updated"),
+                                tr("协作模式指令注入已更新", "Collaboration instructions updated"),
                             )
                         },
                     )
-                    ModelsDivider(startIndent = ModelsCardPadding)
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
                     ModelsToggleRow(
-                        title = tr("注入权限与沙箱说明", "Include Permissions Instructions"),
-                        supporting = tr("向模型告知当前沙箱边界与审批规则", "Inform the model of active sandbox & approval rules"),
+                        title = tr("注入沙箱与权限说明", "Include Permissions Instructions"),
+                        supporting = "include_permissions_instructions",
                         checked = cfg.includePermissionsInstructions,
                         onCheckedChange = {
                             ecoController.writeConfigSetting(
@@ -816,23 +1120,26 @@ internal fun ContextMemorySettingsPage(
             }
         }
 
-        // 4. History & Cross-Thread Memory
+        // 4. History & Cross-Thread Memory Pipeline
         item(key = "cm_memory_hdr") {
-            ModelsSectionLabel(tr("跨会话记忆与历史记录", "Cross-Thread Memory & History"))
+            CodexSectionTitle(tr("历史记录与跨会话记忆 ([history] / [memories])", "History & Cross-Thread Memory"))
         }
         item(key = "cm_memory_card") {
-            ModelsCard {
+            CodexExpressiveCard {
                 Column {
-                    Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        modifier = Modifier.padding(CodexExpressiveTokens.CardPadding),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(Lucide.History, null, tint = p.accent, modifier = Modifier.size(15.dp))
+                                Icon(Lucide.History, null, tint = p.accent, modifier = Modifier.size(16.dp))
                                 Text(
-                                    text = tr("历史记录持久化 (history.persistence)", "History Persistence"),
+                                    text = tr("历史持久化 (history.persistence)", "History Persistence"),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = p.ink,
                                 )
@@ -844,8 +1151,8 @@ internal fun ContextMemorySettingsPage(
                                 )
                             }
                         }
-                        CodexSegmentedTrack(
-                            options = listOf(tr("保存全部历史", "Save All"), tr("无痕不落盘", "None")),
+                        CodexExpressiveSegmentBar(
+                            labels = listOf(tr("保存全部历史", "Save All"), tr("无痕不落盘", "None")),
                             selectedIndex = if (cfg.historyPersistence == "none") 1 else 0,
                             onSelect = { idx ->
                                 val target = if (idx == 1) "none" else "save-all"
@@ -855,8 +1162,57 @@ internal fun ContextMemorySettingsPage(
                                 )
                             },
                         )
+
+                        Text(
+                            text = tr("历史文件体积上限 (history.max_bytes)", "History Max Size"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.ink,
+                        )
+                        val histSizes: List<Pair<Long?, String>> = listOf(
+                            null to tr("无限制", "Unlimited"),
+                            5_242_880L to "5 MB",
+                            20_971_520L to "20 MB",
+                            52_428_800L to "50 MB",
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            histSizes.forEach { (bytes, label) ->
+                                CodexChip(
+                                    text = label,
+                                    selected = cfg.historyMaxBytes == bytes,
+                                    onClick = {
+                                        ecoController.writeConfigSetting(
+                                            ctx,
+                                            "history.max_bytes",
+                                            if (bytes == null) JsonNull else JsonPrimitive(bytes),
+                                            tr("历史文件上限已设为 $label", "History max size set to $label"),
+                                        )
+                                    },
+                                )
+                            }
+                        }
+
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Lucide.Sparkles, null, tint = p.accent, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = tr("记忆管线版本 (memories.version)", "Memory Pipeline Version"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = p.ink,
+                            )
+                        }
+                        CodexExpressiveSegmentBar(
+                            labels = listOf("v2 (Modern)", "v1 (Legacy)"),
+                            selectedIndex = if (cfg.memoriesVersion == "v1") 1 else 0,
+                            onSelect = { idx ->
+                                val v = if (idx == 1) "v1" else "v2"
+                                ecoController.writeConfigSetting(
+                                    ctx, "memories.version", JsonPrimitive(v),
+                                    tr("记忆管线版本已设为 $v", "Memory version set to $v"),
+                                )
+                            },
+                        )
                     }
-                    ModelsDivider(startIndent = ModelsCardPadding)
+
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
                     ModelsToggleRow(
                         title = tr("启用跨会话记忆读取", "Use Cross-Thread Memories"),
                         supporting = tr("在新对话中自动引用过往沉淀的项目与偏好记忆", "Recall consolidated project & preference memories"),
@@ -868,7 +1224,7 @@ internal fun ContextMemorySettingsPage(
                             )
                         },
                     )
-                    ModelsDivider(startIndent = ModelsCardPadding)
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
                     ModelsToggleRow(
                         title = tr("自动提炼新记忆", "Generate New Memories"),
                         supporting = tr("会话结束后在后台异步提取长期知识", "Consolidate long-term knowledge from finished threads"),
@@ -880,7 +1236,7 @@ internal fun ContextMemorySettingsPage(
                             )
                         },
                     )
-                    ModelsDivider(startIndent = ModelsCardPadding)
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
                     ModelsToggleRow(
                         title = tr("暴露专用记忆工具", "Dedicated Memory Tools"),
                         supporting = tr("允许模型直接调用记忆读写工具主动检索", "Expose dedicated memory tools directly to the model"),
@@ -892,11 +1248,24 @@ internal fun ContextMemorySettingsPage(
                             )
                         },
                     )
-                    ModelsDivider(startIndent = ModelsCardPadding)
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    ModelsToggleRow(
+                        title = tr("外部上下文禁用记忆写入 (disable_on_external_context)", "Disable on External Context"),
+                        supporting = tr("包含外部上下文的会话不写入跨会话记忆库", "Mark threads with external context as polluted for memory"),
+                        checked = cfg.memoriesDisableOnExternalContext,
+                        onCheckedChange = {
+                            ecoController.writeConfigSetting(
+                                ctx, "memories.disable_on_external_context", JsonPrimitive(it),
+                                tr("外部上下文记忆保护已更新", "External context memory guard updated"),
+                            )
+                        },
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+
                     var extractModelDraft by remember(cfg.memoriesExtractModel) { mutableStateOf(cfg.memoriesExtractModel) }
                     var consolidationModelDraft by remember(cfg.memoriesConsolidationModel) { mutableStateOf(cfg.memoriesConsolidationModel) }
                     Column(
-                        modifier = Modifier.padding(ModelsCardPadding),
+                        modifier = Modifier.padding(CodexExpressiveTokens.CardPadding),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
@@ -904,25 +1273,19 @@ internal fun ContextMemorySettingsPage(
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                             color = p.ink,
                         )
-                        Text(
-                            text = tr(
-                                "切换第三方模型时会自动同步；也可手动指定便宜快速的模型用于阶段 1 提取与阶段 2 整合。",
-                                "Auto-synced for Channel B models; override here to use a faster or cheaper model for Stage 1 extraction & Stage 2 consolidation.",
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = p.inkMuted,
-                        )
                         CodexInsetField(
                             value = extractModelDraft,
                             onValueChange = { extractModelDraft = it },
-                            placeholder = tr("提取模型（memories.extract_model，留空=默认）", "Extract model (memories.extract_model, empty = default)"),
+                            placeholder = tr("提取模型（memories.extract_model）", "Extract model (memories.extract_model)"),
                             singleLine = true,
+                            monospace = true,
                         )
                         CodexInsetField(
                             value = consolidationModelDraft,
                             onValueChange = { consolidationModelDraft = it },
-                            placeholder = tr("整合模型（memories.consolidation_model，留空=默认）", "Consolidation model (memories.consolidation_model, empty = default)"),
+                            placeholder = tr("整合模型（memories.consolidation_model）", "Consolidation model (memories.consolidation_model)"),
                             singleLine = true,
+                            monospace = true,
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -936,8 +1299,8 @@ internal fun ContextMemorySettingsPage(
                                     ecoController.writeConfigSettingsBatch(
                                         ctx,
                                         listOf(
-                                            app.codex.protocol.ConfigEdit("memories.extract_model", JsonNull),
-                                            app.codex.protocol.ConfigEdit("memories.consolidation_model", JsonNull),
+                                            ConfigEdit("memories.extract_model", JsonNull),
+                                            ConfigEdit("memories.consolidation_model", JsonNull),
                                         ),
                                         tr("记忆模型已恢复默认", "Memory models reset to default"),
                                     )
@@ -951,14 +1314,8 @@ internal fun ContextMemorySettingsPage(
                                     ecoController.writeConfigSettingsBatch(
                                         ctx,
                                         listOf(
-                                            app.codex.protocol.ConfigEdit(
-                                                "memories.extract_model",
-                                                if (ex.isNotEmpty()) JsonPrimitive(ex) else JsonNull,
-                                            ),
-                                            app.codex.protocol.ConfigEdit(
-                                                "memories.consolidation_model",
-                                                if (co.isNotEmpty()) JsonPrimitive(co) else JsonNull,
-                                            ),
+                                            ConfigEdit("memories.extract_model", if (ex.isNotEmpty()) JsonPrimitive(ex) else JsonNull),
+                                            ConfigEdit("memories.consolidation_model", if (co.isNotEmpty()) JsonPrimitive(co) else JsonNull),
                                         ),
                                         tr("记忆后台模型已保存", "Memory pipeline models saved"),
                                     )
@@ -966,8 +1323,8 @@ internal fun ContextMemorySettingsPage(
                             )
                         }
                     }
-                    ModelsDivider(startIndent = ModelsCardPadding)
-                    Box(Modifier.padding(ModelsCardPadding)) {
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    Box(Modifier.padding(CodexExpressiveTokens.CardPadding)) {
                         DestructiveAction(
                             text = tr("清空并重置 Codex 记忆库", "Reset Codex Memory Store"),
                             fullWidth = true,
@@ -977,455 +1334,5 @@ internal fun ContextMemorySettingsPage(
                 }
             }
         }
-    }
-}
-
-/**
- * Page C: Resources, Storage & Privacy — real on-device disk breakdown, safe cache cleanup,
- * rollout compression, `thread_unload_delay_secs`, `project_doc_max_bytes`, live diagnostics,
- * and telemetry/privacy switches (`analytics.enabled`, `feedback.enabled`,
- * `check_for_update_on_startup`, `suppress_unstable_features_warning`).
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun ResourcesStorageSettingsPage(
-    eco: CodexEcosystemController.EcosystemUiState,
-    ecoController: CodexEcosystemController,
-    modifier: Modifier = Modifier,
-) {
-    val p = LocalCodexPalette.current
-    val ctx = LocalContext.current
-    val cfg = eco.config
-    val st = eco.storage
-
-    var showConfigEditor by remember { mutableStateOf(false) }
-    var configDraft by remember(eco.configTomlContent) { mutableStateOf(eco.configTomlContent) }
-    var showFeedbackDialog by remember { mutableStateOf(false) }
-    var feedbackClass by remember { mutableStateOf("bug") }
-    var feedbackReason by remember { mutableStateOf("") }
-    var feedbackIncludeLogs by remember { mutableStateOf(true) }
-
-    LazyColumn(
-        modifier = modifier,
-        contentPadding = PaddingValues(top = 8.dp, bottom = 36.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        // 1. On-Device Storage Breakdown + Safe Cache Clean
-        item(key = "rs_storage_hdr") {
-            ModelsSectionLabel(
-                text = tr("本地存储与缓存管理", "Local Storage & Cache"),
-                trailing = {
-                    TagPill(
-                        text = formatByteSize(st.totalBytes),
-                        tone = p.accent,
-                    )
-                },
-            )
-        }
-        item(key = "rs_storage_card") {
-            ModelsCard {
-                Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Lucide.HardDrive, null, tint = p.accent, modifier = Modifier.size(15.dp))
-                        Text(
-                            text = tr("实时扫描运行环境、会话数据、工作区与可清理缓存", "Live breakdown of runtime, Codex state, projects, and safe caches"),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = p.inkSecondary,
-                        )
-                    }
-
-                    // Proportional visual bar
-                    val total = st.totalBytes.coerceAtLeast(1L).toFloat()
-                    val runtimeFrac = (st.runtimeBytes / total).coerceAtLeast(0.04f)
-                    val codexFrac = (st.codexHomeBytes / total).coerceAtLeast(0.04f)
-                    val projectsFrac = (st.projectsBytes / total).coerceAtLeast(0.04f)
-                    val cacheFrac = (st.cacheBytes / total).coerceAtLeast(0.04f)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(8.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(p.surfaceWell),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Box(Modifier.weight(runtimeFrac).height(8.dp).background(p.accent))
-                        Box(Modifier.weight(codexFrac).height(8.dp).background(p.info))
-                        Box(Modifier.weight(projectsFrac).height(8.dp).background(p.success))
-                        Box(Modifier.weight(cacheFrac).height(8.dp).background(p.warning))
-                    }
-
-                    StorageLegendRow(tr("双系统运行环境 (Rootfs / Termux)", "Runtime (Rootfs / Termux)"), formatByteSize(st.runtimeBytes), p.accent)
-                    StorageLegendRow(tr("Codex 会话、状态库与配置 (~/.codex)", "Codex Sessions & State (~/.codex)"), formatByteSize(st.codexHomeBytes), p.info)
-                    StorageLegendRow(tr("本地项目代码工作区", "Projects Workspace"), formatByteSize(st.projectsBytes), p.success)
-                    StorageLegendRow(tr("可安全清理缓存与旧日志", "Safe Cache & Rotated Logs"), formatByteSize(st.cacheBytes), p.warning)
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        SecondaryAction(
-                            text = tr("清理安全缓存", "Clear Cache"),
-                            modifier = Modifier.weight(1f),
-                            onClick = { ecoController.clearSafeCaches(ctx) },
-                        )
-                        SecondaryAction(
-                            text = tr("压缩会话日志", "Compress Rollouts"),
-                            modifier = Modifier.weight(1f),
-                            onClick = { ecoController.compressRollout(ctx) },
-                        )
-                    }
-                }
-            }
-        }
-
-        // 2. Runtime Resource & Document Limits
-        item(key = "rs_limits_hdr") {
-            ModelsSectionLabel(
-                text = tr("内存回收与文档读取预算", "Memory Lifecycle & Doc Budgets"),
-                trailing = {
-                    FormActionChip(
-                        label = tr("刷新诊断", "Diagnostics"),
-                        icon = Lucide.Activity,
-                        onClick = { ecoController.refreshDiagnostics() },
-                    )
-                },
-            )
-        }
-        item(key = "rs_limits_card") {
-            ModelsCard {
-                Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    eco.diagnostics?.let { diag ->
-                        val rssMb = diag.residentMemoryBytes?.let { it / (1024L * 1024L) }
-                        val footMb = diag.physicalFootprintBytes?.let { it / (1024L * 1024L) }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(p.surfaceWell)
-                                .border(0.5.dp, p.border, RoundedCornerShape(9.dp))
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Icon(Lucide.Cpu, null, tint = p.accent, modifier = Modifier.size(13.dp))
-                                Text(
-                                    text = buildString {
-                                        append("PID ${diag.pid}")
-                                        if (rssMb != null) append(" · RSS ${rssMb}MB")
-                                        if (footMb != null) append(" · Foot ${footMb}MB")
-                                    },
-                                    style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
-                                    color = p.inkSecondary,
-                                )
-                            }
-                            Text(
-                                text = "${diag.gauges.size} gauges",
-                                style = CodexTabularMonoStyle.copy(fontSize = 10.5.sp),
-                                color = p.inkMuted,
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = tr("空闲线程内存自动卸载延迟 (thread_unload_delay_secs)", "Idle Thread Unload Delay"),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = p.ink,
-                    )
-                    val unloadOpts: List<Pair<Long?, String>> = listOf(
-                        null to tr("默认", "Default"),
-                        60L to tr("1 分钟", "1m"),
-                        300L to tr("5 分钟", "5m"),
-                        900L to tr("15 分钟", "15m"),
-                        1800L to tr("30 分钟", "30m"),
-                    )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        unloadOpts.forEach { (secs, label) ->
-                            CodexChip(
-                                text = label,
-                                selected = cfg.threadUnloadDelaySecs == secs,
-                                onClick = {
-                                    ecoController.writeConfigSetting(
-                                        context = ctx,
-                                        keyPath = "thread_unload_delay_secs",
-                                        value = if (secs == null) JsonNull else JsonPrimitive(secs),
-                                        successLabel = tr("线程卸载延迟已设为 $label", "Unload delay set to $label"),
-                                    )
-                                },
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = tr("AGENTS.md 项目文档最大读取体积 (project_doc_max_bytes)", "AGENTS.md Max Read Size"),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = p.ink,
-                    )
-                    val docSizes: List<Pair<Long?, String>> = listOf(
-                        null to tr("默认 (32KB)", "Default (32KB)"),
-                        32_768L to "32 KB",
-                        65_536L to "64 KB",
-                        131_072L to "128 KB",
-                        262_144L to "256 KB",
-                    )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        docSizes.forEach { (bytes, label) ->
-                            CodexChip(
-                                text = label,
-                                selected = cfg.projectDocMaxBytes == bytes,
-                                onClick = {
-                                    ecoController.writeConfigSetting(
-                                        context = ctx,
-                                        keyPath = "project_doc_max_bytes",
-                                        value = if (bytes == null) JsonNull else JsonPrimitive(bytes),
-                                        successLabel = tr("项目文档上限已设为 $label", "Project doc limit set to $label"),
-                                    )
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3. Privacy, Telemetry & Startup Checks
-        item(key = "rs_privacy_hdr") {
-            ModelsSectionLabel(tr("隐私、遥测与启动行为", "Privacy, Telemetry & Startup"))
-        }
-        item(key = "rs_privacy_card") {
-            ModelsCard {
-                Column {
-                    ModelsToggleRow(
-                        title = tr("产品分析遥测 (analytics.enabled)", "Analytics Telemetry"),
-                        supporting = tr("关闭后不再向 OpenAI 发送产品使用分析事件", "Disable OpenAI product analytics events on this device"),
-                        checked = cfg.analyticsEnabled,
-                        onCheckedChange = {
-                            ecoController.writeConfigSetting(
-                                ctx, "analytics.enabled", JsonPrimitive(it),
-                                tr("分析遥测设置已更新", "Analytics preference updated"),
-                            )
-                        },
-                    )
-                    ModelsDivider(startIndent = ModelsCardPadding)
-                    ModelsToggleRow(
-                        title = tr("允许云端反馈收集 (feedback.enabled)", "Feedback Collection"),
-                        supporting = tr("关闭后禁止后台反馈上传（本地导出诊断包仍可用）", "Disable background feedback uploads (local export stays available)"),
-                        checked = cfg.feedbackEnabled,
-                        onCheckedChange = {
-                            ecoController.writeConfigSetting(
-                                ctx, "feedback.enabled", JsonPrimitive(it),
-                                tr("反馈收集设置已更新", "Feedback preference updated"),
-                            )
-                        },
-                    )
-                    ModelsDivider(startIndent = ModelsCardPadding)
-                    ModelsToggleRow(
-                        title = tr("启动时检查更新", "Check for Updates on Startup"),
-                        supporting = tr("引擎初始化时检查是否有新版 Codex CLI", "Check for newer Codex releases on startup"),
-                        checked = cfg.checkForUpdateOnStartup,
-                        onCheckedChange = {
-                            ecoController.writeConfigSetting(
-                                ctx, "check_for_update_on_startup", JsonPrimitive(it),
-                                tr("启动更新检查已更新", "Startup update check updated"),
-                            )
-                        },
-                    )
-                    ModelsDivider(startIndent = ModelsCardPadding)
-                    ModelsToggleRow(
-                        title = tr("静默实验特性警告", "Suppress Unstable Feature Warnings"),
-                        supporting = tr("启用实验性开关后隐藏启动期的不稳定提示", "Hide startup warnings when unstable feature flags are enabled"),
-                        checked = cfg.suppressUnstableWarning,
-                        onCheckedChange = {
-                            ecoController.writeConfigSetting(
-                                ctx, "suppress_unstable_features_warning", JsonPrimitive(it),
-                                tr("实验警告提示设置已更新", "Unstable warning setting updated"),
-                            )
-                        },
-                    )
-                }
-            }
-        }
-
-        // 4. Cross-Thread Memory Status, Feedback & Diagnostics Package
-        item(key = "rs_diag_feedback_hdr") {
-            ModelsSectionLabel(tr("记忆库与诊断反馈", "Memory & Diagnostic Feedback"))
-        }
-        item(key = "rs_diag_feedback_card") {
-            ModelsCard {
-                Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    eco.memoryStatus?.let { mem ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = tr("跨会话记忆库状态", "Cross-Thread Memory Store"),
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                color = p.ink,
-                            )
-                            TagPill(
-                                text = tr(
-                                    "已沉淀 ${mem.v2ConsolidatedThreads} 会话",
-                                    "${mem.v2ConsolidatedThreads} threads",
-                                ),
-                                tone = if (mem.v2Ready) p.success else null,
-                            )
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        SecondaryAction(
-                            text = tr("提交反馈 / 导出诊断包", "Send / Save Feedback"),
-                            modifier = Modifier.weight(1.2f),
-                            onClick = { showFeedbackDialog = true },
-                        )
-                        DestructiveAction(
-                            text = tr("重置记忆库", "Reset Memory"),
-                            modifier = Modifier.weight(0.9f),
-                            onClick = { ecoController.resetMemory(ctx) },
-                        )
-                    }
-                }
-            }
-        }
-
-        // 5. Atomic ~/.codex/config.toml Editor
-        item(key = "rs_config_hdr") {
-            ModelsSectionLabel(tr("原始配置文件 config.toml", "Raw Configuration (config.toml)"))
-        }
-        item(key = "rs_config_card") {
-            ModelsCard {
-                Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Lucide.FileCode2, null, tint = p.accent, modifier = Modifier.size(15.dp))
-                        Text(
-                            text = eco.configTomlPath.ifBlank { "~/.codex/config.toml" },
-                            style = CodexTabularMonoStyle.copy(fontSize = 11.sp),
-                            color = p.inkMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    PrimaryAction(
-                        text = tr("编辑并热重载 config.toml", "Edit & Reload config.toml"),
-                        fullWidth = true,
-                        onClick = {
-                            configDraft = eco.configTomlContent
-                            showConfigEditor = true
-                        },
-                    )
-                }
-            }
-        }
-    }
-
-    if (showConfigEditor) {
-        CodexDesktopDialog(
-            title = "~/.codex/config.toml",
-            subtitle = tr("保存后将原子写入磁盘并自动重载 MCP 与配置", "Atomically writes to disk & reloads config + MCP"),
-            icon = Lucide.FileCode2,
-            onDismiss = { showConfigEditor = false },
-            confirmLabel = tr("保存并重载", "Save & Reload"),
-            onConfirm = {
-                ecoController.saveConfigToml(ctx, configDraft)
-                showConfigEditor = false
-            },
-            cancelLabel = tr("取消", "Cancel"),
-        ) {
-            CodexInsetField(
-                value = configDraft,
-                onValueChange = { configDraft = it },
-                placeholder = "model = \"...\"",
-                singleLine = false,
-                minHeight = 230.dp,
-                monospace = true,
-            )
-        }
-    }
-
-    if (showFeedbackDialog) {
-        CodexDesktopDialog(
-            title = tr("反馈与诊断报告", "Feedback & Diagnostics"),
-            icon = Lucide.Wrench,
-            onDismiss = { showFeedbackDialog = false },
-            confirmLabel = tr("上传反馈", "Upload"),
-            onConfirm = {
-                ecoController.uploadFeedback(feedbackClass, feedbackReason, feedbackIncludeLogs)
-                showFeedbackDialog = false
-            },
-            cancelLabel = tr("取消", "Cancel"),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(
-                        "bug" to tr("缺陷 Bug", "Bug"),
-                        "bad_result" to tr("输出不佳", "Bad Result"),
-                        "good_result" to tr("效果很好", "Good Result"),
-                        "other" to tr("其他", "Other"),
-                    ).forEach { (id, label) ->
-                        CodexChip(
-                            text = label,
-                            selected = feedbackClass == id,
-                            onClick = { feedbackClass = id },
-                        )
-                    }
-                }
-                CodexInsetField(
-                    value = feedbackReason,
-                    onValueChange = { feedbackReason = it },
-                    placeholder = tr("补充说明问题或建议…", "Describe what happened…"),
-                    singleLine = false,
-                    minHeight = 84.dp,
-                    monospace = false,
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { feedbackIncludeLogs = !feedbackIncludeLogs },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(tr("附带当前会话日志", "Include session logs"), style = MaterialTheme.typography.bodySmall, color = p.inkSecondary)
-                    TagPill(
-                        text = if (feedbackIncludeLogs) tr("包含", "Included") else tr("不含", "Excluded"),
-                        tone = if (feedbackIncludeLogs) p.accent else null,
-                    )
-                }
-                FormActionChip(
-                    label = tr("仅保存到本地文件", "Save Local Copy Only"),
-                    icon = Lucide.MessageSquare,
-                    onClick = {
-                        ecoController.saveFeedbackLocally(ctx, feedbackClass, feedbackReason, feedbackIncludeLogs)
-                        showFeedbackDialog = false
-                    },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun StorageLegendRow(label: String, sizeText: String, dotColor: Color) {
-    val p = LocalCodexPalette.current
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(dotColor),
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodySmall,
-                color = p.inkSecondary,
-            )
-        }
-        Text(
-            text = sizeText,
-            style = CodexTabularMonoStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
-            color = p.ink,
-        )
     }
 }

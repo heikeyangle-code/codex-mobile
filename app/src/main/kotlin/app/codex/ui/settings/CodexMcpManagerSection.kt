@@ -80,6 +80,8 @@ import com.composables.icons.lucide.RefreshCw
 import com.composables.icons.lucide.Server
 import com.composables.icons.lucide.Trash2
 import com.composables.icons.lucide.Wrench
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import java.util.Locale
 
 internal data class MergedMcpServer(
@@ -225,6 +227,70 @@ internal fun McpServersManagerView(
                             modifier = Modifier.weight(0.9f),
                             onClick = { ecoController.reloadMcpServers(ctx) },
                         )
+                    }
+                }
+            }
+        }
+
+        // 1.5 Global Upstream MCP OAuth & Startup Policy
+        item(key = "mcp_global_policy_hdr") {
+            ModelsSectionLabel(tr("全局 MCP OAuth 与启动策略", "Global MCP OAuth & Startup Policy"))
+        }
+        item(key = "mcp_global_policy_card") {
+            val cfg = eco.config
+            ModelsCard {
+                Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = tr("OAuth 凭据存储方式 (mcp_oauth_credentials_store)", "OAuth Credentials Store"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = p.ink,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            "auto" to tr("自动 (auto)", "Auto"),
+                            "file" to tr("本地文件 (file)", "File"),
+                            "keyring" to tr("钥匙串 (keyring)", "Keyring"),
+                            "disabled" to tr("禁用 (disabled)", "Disabled"),
+                        ).forEach { (mode, label) ->
+                            CodexChip(
+                                text = label,
+                                selected = cfg.mcpOAuthCredentialsStore == mode,
+                                onClick = {
+                                    ecoController.writeConfigSetting(
+                                        ctx, "mcp_oauth_credentials_store", JsonPrimitive(mode),
+                                        tr("MCP OAuth 存储已设为 $mode", "MCP OAuth store set to $mode"),
+                                    )
+                                },
+                            )
+                        }
+                    }
+                    Text(
+                        text = tr("可选服务器启动宽限期 (mcp_optional_startup_grace_ms)", "Optional Startup Grace"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = p.ink,
+                    )
+                    val graceOpts: List<Pair<Long?, String>> = listOf(
+                        null to tr("默认 (1s)", "Default (1s)"),
+                        0L to tr("不等待 (0ms)", "0 ms"),
+                        1_000L to "1s",
+                        3_000L to "3s",
+                        5_000L to "5s",
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        graceOpts.forEach { (ms, label) ->
+                            CodexChip(
+                                text = label,
+                                selected = cfg.mcpOptionalStartupGraceMs == ms,
+                                onClick = {
+                                    ecoController.writeConfigSetting(
+                                        ctx,
+                                        "mcp_optional_startup_grace_ms",
+                                        if (ms == null) JsonNull else JsonPrimitive(ms),
+                                        tr("MCP 启动宽限期已设为 $label", "MCP startup grace set to $label"),
+                                    )
+                                },
+                            )
+                        }
                     }
                 }
             }

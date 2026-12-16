@@ -247,5 +247,145 @@ class CodexFrontendContractTest {
         val liveGroup = activeFeed.filterIsInstance<app.codex.ui.cards.ChatFeedEntry.ActivityGroup>().single()
         assertTrue(liveGroup.isLive)
     }
+
+    @Test
+    fun `upstream v0_177_4 config snapshot parses hooks plugins apps skills granular approval shell env and agents`() {
+        val rawConfig = kotlinx.serialization.json.Json.parseToJsonElement(
+            """
+            {
+              "profile": "fast-work",
+              "profiles": {
+                "fast-work": { "model": "gpt-5.4", "sandbox_mode": "workspace-write" }
+              },
+              "developer_instructions": "Prefer concise diffs.",
+              "review_model": "gpt-5.4",
+              "project_doc_fallback_filenames": ["CLAUDE.md"],
+              "project_root_markers": [".git", "settings.gradle.kts"],
+              "notify": ["/root/notify.sh", "--sound"],
+              "file_opener": "cursor",
+              "approval_policy": {
+                "granular": {
+                  "sandbox_approval": true,
+                  "rules": false,
+                  "mcp_elicitations": true,
+                  "request_permissions": true,
+                  "skill_approval": true
+                }
+              },
+              "default_permissions": "dev-safe",
+              "permissions": { "dev-safe": {} },
+              "sandbox_workspace_write": {
+                "network_access": true,
+                "writable_roots": ["/tmp/extra"],
+                "exclude_slash_tmp": true,
+                "exclude_tmpdir_env_var": true
+              },
+              "shell_environment_policy": {
+                "inherit": "all",
+                "ignore_default_excludes": true,
+                "set": { "FOO": "bar" }
+              },
+              "agents": {
+                "enabled": true,
+                "max_concurrent_threads_per_session": 6,
+                "max_depth": 3,
+                "default_subagent_model": "gpt-5.4-mini",
+                "default_subagent_reasoning_effort": "low",
+                "interrupt_message": false
+              },
+              "model_auto_compact_token_limit_scope": "body_after_prefix",
+              "responses": { "process_mode": "after_complete_response" },
+              "goals": { "max_goal_token_budget": 250000 },
+              "history": { "persistence": "save-all", "max_bytes": 5242880 },
+              "memories": { "version": "v2", "disable_on_external_context": true },
+              "skills": {
+                "include_instructions": false,
+                "bundled": { "enabled": false },
+                "max_context_tokens": 4000
+              },
+              "mcp_oauth_credentials_store": "file",
+              "mcp_optional_startup_grace_ms": 3000,
+              "hooks": {
+                "PreToolUse": [
+                  {
+                    "matcher": "Bash",
+                    "hooks": [
+                      { "type": "command", "command": "echo hi", "async": true, "onFailure": "block", "timeout": 10 }
+                    ]
+                  }
+                ],
+                "state": {
+                  "user:PreToolUse:0": { "enabled": false }
+                }
+              },
+              "plugins": {
+                "_default": { "enabled": false },
+                "github@official": { "enabled": true }
+              },
+              "marketplaces": {
+                "official": { "auto_update": true, "source": "openai/codex-plugins", "ref": "main" }
+              },
+              "apps": {
+                "_default": { "enabled": true, "default_tools_approval_mode": "writes", "destructive_enabled": false },
+                "slack": { "enabled": false, "default_tools_enabled": false, "open_world_enabled": false, "approvals_reviewer": "auto_review" }
+              }
+            }
+            """.trimIndent(),
+        ) as kotlinx.serialization.json.JsonObject
+
+        val snap = app.codex.ui.settings.parseCodexConfigSnapshot(rawConfig)
+        assertEquals("fast-work", snap.activeProfile)
+        assertEquals("gpt-5.4", snap.profiles["fast-work"]?.model)
+        assertEquals("Prefer concise diffs.", snap.developerInstructions)
+        assertEquals("gpt-5.4", snap.reviewModel)
+        assertEquals(listOf("CLAUDE.md"), snap.projectDocFallbackFilenames)
+        assertEquals(listOf(".git", "settings.gradle.kts"), snap.projectRootMarkers)
+        assertEquals(listOf("/root/notify.sh", "--sound"), snap.notifyCommand)
+        assertEquals("cursor", snap.fileOpener)
+        assertEquals("granular", snap.approvalPolicy)
+        assertTrue(snap.granularApproval.sandboxApproval)
+        assertFalse(snap.granularApproval.rules)
+        assertTrue(snap.granularApproval.requestPermissions)
+        assertTrue(snap.granularApproval.skillApproval)
+        assertEquals("dev-safe", snap.defaultPermissions)
+        assertEquals(listOf("/tmp/extra"), snap.sandboxWritableRoots)
+        assertTrue(snap.sandboxExcludeSlashTmp)
+        assertTrue(snap.sandboxExcludeTmpdirEnvVar)
+        assertEquals("all", snap.shellEnvPolicy.inherit)
+        assertTrue(snap.shellEnvPolicy.ignoreDefaultExcludes)
+        assertEquals("bar", snap.shellEnvPolicy.setVars["FOO"])
+        assertEquals(6, snap.agentMaxConcurrentThreads)
+        assertEquals(3, snap.agentMaxDepth)
+        assertEquals("gpt-5.4-mini", snap.agentDefaultSubagentModel)
+        assertEquals("low", snap.agentDefaultSubagentEffort)
+        assertFalse(snap.agentInterruptMessage)
+        assertEquals("body_after_prefix", snap.autoCompactTokenLimitScope)
+        assertEquals("after_complete_response", snap.responsesProcessMode)
+        assertEquals(250_000L, snap.maxGoalTokenBudget)
+        assertEquals(5_242_880L, snap.historyMaxBytes)
+        assertEquals("v2", snap.memoriesVersion)
+        assertTrue(snap.memoriesDisableOnExternalContext)
+        assertFalse(snap.skillsIncludeInstructions)
+        assertFalse(snap.skillsBundledEnabled)
+        assertEquals(4000, snap.skillsMaxContextTokens)
+        assertEquals("file", snap.mcpOAuthCredentialsStore)
+        assertEquals(3000L, snap.mcpOptionalStartupGraceMs)
+        assertEquals(1, snap.inlineHooks["PreToolUse"]?.size)
+        assertEquals("Bash", snap.inlineHooks["PreToolUse"]?.first()?.matcher)
+        assertEquals("block", snap.inlineHooks["PreToolUse"]?.first()?.hooks?.first()?.onFailure)
+        assertEquals(false, snap.hookStates["user:PreToolUse:0"]?.enabled)
+        assertFalse(snap.pluginsDefaultEnabled)
+        assertEquals(true, snap.pluginOverrides["github@official"]?.enabled)
+        assertEquals(true, snap.marketplaceOverrides["official"]?.autoUpdate)
+        assertEquals("writes", snap.appsDefaultOverride.defaultToolsApprovalMode)
+        assertEquals(false, snap.appsDefaultOverride.destructiveEnabled)
+        assertEquals(false, snap.appOverrides["slack"]?.enabled)
+        assertEquals("auto_review", snap.appOverrides["slack"]?.approvalsReviewer)
+
+        val serialized = app.codex.ui.settings.serializeInlineHookGroups(snap.inlineHooks["PreToolUse"].orEmpty())
+        assertEquals(1, serialized.size)
+        assertEquals(14, app.codex.ui.settings.UPSTREAM_HOOK_EVENTS.size)
+    }
 }
+
 

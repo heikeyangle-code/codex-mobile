@@ -25,8 +25,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -41,7 +41,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,26 +62,27 @@ import app.codex.ui.effects.codexSquircle
 import app.codex.ui.models.CodexChip
 import app.codex.ui.models.CodexModelsController
 import app.codex.ui.models.CodexSearchField
-import app.codex.ui.models.CodexSegmentedTrack
 import app.codex.ui.models.FormBanner
-import app.codex.ui.models.ModelsCard
-import app.codex.ui.models.ModelsCardPadding
-import app.codex.ui.models.ModelsDivider
-import app.codex.ui.models.ModelsPageHorizontal
-import app.codex.ui.models.ModelsSectionLabel
 import app.codex.ui.models.ModelsToggleRow
 import app.codex.ui.models.TagPill
 import app.codex.ui.runtime.CodexRuntimeController
 import app.codex.ui.theme.CodexColorMode
+import app.codex.ui.theme.CodexExpressiveCard
+import app.codex.ui.theme.CodexExpressiveRow
+import app.codex.ui.theme.CodexExpressiveSegmentBar
+import app.codex.ui.theme.CodexExpressiveTokens
 import app.codex.ui.theme.CodexRadii
+import app.codex.ui.theme.CodexSectionTitle
 import app.codex.ui.theme.CodexTabularMonoStyle
 import app.codex.ui.theme.CodexThemePreset
 import app.codex.ui.theme.CodexThemeStore
+import app.codex.ui.theme.CodexTouchIconButton
 import app.codex.ui.theme.LocalCodexPalette
 import com.composables.icons.lucide.ArrowLeft
 import com.composables.icons.lucide.Check
 import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.Cpu
+import com.composables.icons.lucide.FileText
 import com.composables.icons.lucide.Globe
 import com.composables.icons.lucide.HardDrive
 import com.composables.icons.lucide.Layers
@@ -95,12 +95,14 @@ import com.composables.icons.lucide.ShieldCheck
 import com.composables.icons.lucide.SlidersHorizontal
 import com.composables.icons.lucide.Sparkles
 import com.composables.icons.lucide.Volume2
+import com.composables.icons.lucide.Webhook
 import com.composables.icons.lucide.Wrench
 import com.composables.icons.lucide.X
 
 enum class CodexSettingsPage {
     Home,
     AppearanceVoice,
+    ProfilesInstructions,
     ToolsSecurity,
     ContextMemory,
     Ecosystem,
@@ -121,10 +123,10 @@ private data class SettingsSearchHit(
 )
 
 /**
- * Codex Desktop-inspired Mobile Settings Hub:
- * - Zero duplicate destinations: every single row opens its own crisp, focused page.
- * - Live search across all settings categories plus active MCP servers, Skills & feature flags.
- * - 100% upstream Codex CLI/Desktop RPC wiring with thumb-friendly mobile interactions.
+ * Ground-Up Late-2026 Material 3 Expressive × Codex Desktop Mobile Settings Hub:
+ * - 100% aligned with upstream `openai/codex` `rust-v0.177.4` config schema and RPCs.
+ * - Zero dead controls, zero deprecated keys, unified live search across settings,
+ *   MCP servers, Skills, Hooks, Plugins, Apps, Profiles & Feature Flags.
  */
 @Composable
 fun CodexSettingsScreen(
@@ -159,7 +161,8 @@ fun CodexSettingsScreen(
     val pageTitle = when (currentPage) {
         CodexSettingsPage.Home -> tr("设置", "Settings")
         CodexSettingsPage.AppearanceVoice -> tr("外观、语言与语音", "Appearance, Language & Voice")
-        CodexSettingsPage.ToolsSecurity -> tr("审批、沙箱与安全", "Approvals, Sandbox & Security")
+        CodexSettingsPage.ProfilesInstructions -> tr("配置方案与全局指令", "Profiles & Instructions")
+        CodexSettingsPage.ToolsSecurity -> tr("审批、沙箱与多智能体", "Approvals, Sandbox & Agents")
         CodexSettingsPage.ContextMemory -> tr("推理、上下文与记忆", "Reasoning, Context & Memory")
         CodexSettingsPage.Ecosystem -> tr("扩展与生态中心", "Extensions Hub")
         CodexSettingsPage.McpServers -> tr("MCP 服务器", "MCP Servers")
@@ -177,15 +180,18 @@ fun CodexSettingsScreen(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // Crisp Desktop-style Header Bar
+        // Late-2026 Expressive Top App Bar (>=44dp touch targets)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(p.bg)
-                .padding(horizontal = 8.dp, vertical = 8.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(
+            CodexTouchIconButton(
+                icon = Lucide.ArrowLeft,
+                contentDescription = tr("返回", "Back"),
+                tint = p.ink,
                 onClick = {
                     if (currentPage != CodexSettingsPage.Home && initialPage == CodexSettingsPage.Home) {
                         currentPage = CodexSettingsPage.Home
@@ -193,15 +199,12 @@ fun CodexSettingsScreen(
                         onBack()
                     }
                 },
-                modifier = Modifier.size(36.dp),
-            ) {
-                Icon(Lucide.ArrowLeft, tr("返回", "Back"), tint = p.ink, modifier = Modifier.size(18.dp))
-            }
+            )
             Spacer(Modifier.width(4.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = pageTitle,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
                     color = p.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -214,9 +217,13 @@ fun CodexSettingsScreen(
                     )
                 }
             }
-            IconButton(onClick = { ecoController.refresh(ctx) }, modifier = Modifier.size(36.dp)) {
-                Icon(Lucide.RefreshCw, tr("刷新", "Refresh"), tint = p.inkSecondary, modifier = Modifier.size(16.dp))
-            }
+            CodexTouchIconButton(
+                icon = Lucide.RefreshCw,
+                contentDescription = tr("刷新", "Refresh"),
+                tint = p.inkSecondary,
+                iconSize = 17.dp,
+                onClick = { ecoController.refresh(ctx) },
+            )
         }
 
         if (eco.loading) {
@@ -235,7 +242,7 @@ fun CodexSettingsScreen(
                 tone = if (isErr) p.danger else p.success,
                 icon = if (isErr) Lucide.X else Lucide.Check,
                 onDismiss = { ecoController.clearBanner() },
-                modifier = Modifier.padding(horizontal = ModelsPageHorizontal, vertical = 6.dp),
+                modifier = Modifier.padding(horizontal = CodexExpressiveTokens.PageHorizontal, vertical = 6.dp),
             )
         }
 
@@ -256,6 +263,12 @@ fun CodexSettingsScreen(
             )
 
             CodexSettingsPage.AppearanceVoice -> AppearanceVoiceSettingsPage(
+                eco = eco,
+                ecoController = ecoController,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+
+            CodexSettingsPage.ProfilesInstructions -> ProfilesInstructionsSettingsPage(
                 eco = eco,
                 ecoController = ecoController,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -336,184 +349,226 @@ private fun SettingsHomeView(
     modifier: Modifier = Modifier,
 ) {
     val p = LocalCodexPalette.current
-    val q = query.trim()
-
-    val mergedMcp = remember(eco.mcpServers, eco.config.configuredMcpServers) {
-        mergeMcpServers(eco.mcpServers, eco.config.configuredMcpServers)
+    val cfg = eco.config
+    val mergedMcpCount = remember(eco.mcpServers, cfg.configuredMcpServers) {
+        (eco.mcpServers.map { it.name } + cfg.configuredMcpServers.keys).distinct().size
     }
+    val enabledSkills = remember(eco.skills) { eco.skills.count { it.enabled } }
+    val enabledFlags = remember(eco.experimentalFeatures) { eco.experimentalFeatures.count { it.enabled } }
+    val installedPlugins = remember(eco.plugins) { eco.plugins.count { it.installed } }
 
-    val searchCatalog = remember(CodexLocale.currentLanguageState, mergedMcp, eco.skills, eco.experimentalFeatures) {
+    val searchIndex = remember(eco, cfg, activeModelId, mergedMcpCount, enabledSkills, enabledFlags) {
         buildList {
             add(
                 SettingsSearchHit(
-                    title = tr("模型与供应商", "Models & Providers"),
-                    subtitle = tr("Codex 官方账号、Pi-AI 供应商、OAuth 订阅、API Key 与思考强度", "Codex account, Pi-AI providers, OAuth, API keys & effort"),
-                    keywords = "model provider oauth subscription api key openai anthropic gemini deepseek openrouter copilot thinking 模型 供应商 账号",
+                    title = tr("账号、模型与供应商", "Account, Models & Providers"),
+                    subtitle = tr("ChatGPT OAuth、API Key、第三方供应商、模型与限额", "ChatGPT OAuth, API Key, providers, models & quotas"),
+                    keywords = "account login oauth model provider quota api key $activeModelId",
                     targetPage = null,
                 ),
             )
             add(
                 SettingsSearchHit(
                     title = tr("外观、语言与语音", "Appearance, Language & Voice"),
-                    subtitle = tr("15 套官方主题、深浅模式、AMOLED 纯黑、中英双语与实时语音", "15 themes, dark/light, AMOLED, EN/ZH language & Realtime Voice"),
-                    keywords = "theme appearance color dark light amoled blur glass language chinese english voice 主题 外观 深色 浅色 语言 中文 英文 语音",
+                    subtitle = tr("主题预设、深浅模式、AMOLED 纯黑、中英文切换、实时语音", "Themes, dark mode, AMOLED, bilingual language, realtime voice"),
+                    keywords = "theme dark light amoled blur motion shimmer language chinese english voice",
                     targetPage = CodexSettingsPage.AppearanceVoice,
                 ),
             )
             add(
                 SettingsSearchHit(
-                    title = tr("审批、沙箱与安全", "Approvals, Sandbox & Security"),
-                    subtitle = tr("命令审批、AI 自动护航审查、沙箱隔离、联网权限、Web 搜索与 Code Mode", "Approval policy, auto-review, sandbox, network, web search & Code Mode"),
-                    keywords = "approval sandbox network web search shell timeout security guardian code_mode 审批 沙箱 网络 安全 搜索 终端",
+                    title = tr("配置方案与全局指令", "Profiles & Instructions"),
+                    subtitle = tr("Profile 切换、developer_instructions、审查模型、项目标识、通知命令", "Config profiles, developer instructions, review model, project markers, notify"),
+                    keywords = "profile profiles developer_instructions review_model project_root_markers notify file_opener agents.md",
+                    targetPage = CodexSettingsPage.ProfilesInstructions,
+                ),
+            )
+            add(
+                SettingsSearchHit(
+                    title = tr("审批、沙箱与多智能体", "Approvals, Sandbox & Agents"),
+                    subtitle = tr("审批策略/细粒度审批、Guardian 审核、沙箱网络/可写目录、Shell 环境变量、Code Mode、子代理", "Approval policy, granular, guardian, sandbox, shell env, web search, code mode, subagents"),
+                    keywords = "approval granular guardian auto_review sandbox workspace network writable_roots shell_environment_policy web_search code_mode agents subagent max_concurrent_threads_per_session",
                     targetPage = CodexSettingsPage.ToolsSecurity,
                 ),
             )
             add(
                 SettingsSearchHit(
                     title = tr("推理、上下文与记忆", "Reasoning, Context & Memory"),
-                    subtitle = tr("思考强度、输出详略、服务档位、自动压缩阈值、上下文注入与跨会话记忆", "Reasoning effort, verbosity, service tier, auto-compact & memory"),
-                    keywords = "context compact token reasoning effort plan summary verbosity tier priority flex memory history 上下文 压缩 推理 思考 记忆",
+                    subtitle = tr("思考强度、服务等级、上下文压缩、响应处理、目标预算、跨会话记忆", "Reasoning effort, service tier, context window, auto compact, responses, goals, history, memories"),
+                    keywords = "reasoning effort plan verbosity service_tier fast flex compact context window responses goals history memory",
                     targetPage = CodexSettingsPage.ContextMemory,
                 ),
             )
             add(
                 SettingsSearchHit(
-                    title = tr("MCP 服务器", "MCP Servers"),
-                    subtitle = tr("添加/编辑/启停 Stdio 与 HTTP MCP 服务器、OAuth、工具调用与资源读取", "Add/edit/toggle Stdio & HTTP MCP servers, OAuth, tools & resources"),
-                    keywords = "mcp server tool stdio http sse resource oauth env headers 服务器 工具",
+                    title = tr("MCP 工具服务器", "MCP Tool Servers"),
+                    subtitle = tr("Stdio / HTTP 增删改查、OAuth 凭据策略、预设、工具调用与资源预览", "Add, edit, toggle, delete, OAuth store, startup grace, presets & tools"),
+                    keywords = "mcp server stdio http sse oauth preset tool resource mcp_oauth_credentials_store",
                     targetPage = CodexSettingsPage.McpServers,
+                    badge = if (mergedMcpCount > 0) "$mergedMcpCount" else null,
                 ),
             )
             add(
                 SettingsSearchHit(
-                    title = tr("Skills 技能", "Skills"),
-                    subtitle = tr("启停技能、配置额外扫描目录与强制重扫", "Toggle skills, configure extra roots & force reload"),
-                    keywords = "skill root md scan 技能 目录",
+                    title = tr("Skills 技能库", "Skills Library"),
+                    subtitle = tr("全局注入策略、内置技能、Token 预算、扫描目录与启停开关", "Global policy, bundled skills, token budget, extra roots & toggles"),
+                    keywords = "skill skills root scan instructions bundled max_context_tokens",
                     targetPage = CodexSettingsPage.Skills,
+                    badge = if (eco.skills.isNotEmpty()) "$enabledSkills/${eco.skills.size}" else null,
                 ),
             )
             add(
                 SettingsSearchHit(
                     title = tr("插件、市场与连接器", "Plugins, Marketplaces & Apps"),
-                    subtitle = tr("管理插件市场、搜索安装插件、检视连接器 Apps 工具与授权", "Marketplaces, plugin search/install, Apps & connector tools"),
-                    keywords = "plugin marketplace app connector extension 插件 市场 连接器 扩展",
+                    subtitle = tr("插件启停/安装/卸载、市场自动更新、连接器全局/应用级策略与分享", "Plugin toggles, install/uninstall, marketplace auto_update, apps policy & shares"),
+                    keywords = "plugin marketplace connector app apps auto_update destructive open_world share",
                     targetPage = CodexSettingsPage.PluginsApps,
                 ),
             )
             add(
                 SettingsSearchHit(
                     title = tr("Hooks 与实验特性", "Hooks & Experimental Flags"),
-                    subtitle = tr("查看会话生命周期钩子并启停 Codex 实验开关", "Inspect session hooks and toggle experimental feature flags"),
-                    keywords = "hook experimental feature flag labs 钩子 实验 开关",
+                    subtitle = tr("14 种生命周期 Hook 创建/启停/删除、实验开关筛选与热重载", "14 lifecycle hooks CRUD & toggles, experimental feature flags"),
+                    keywords = "hook hooks PreToolUse PostToolUse SessionStart Stop matcher experimental feature flag labs",
                     targetPage = CodexSettingsPage.HooksFeatures,
+                    badge = if (eco.hooks.isNotEmpty() || enabledFlags > 0) "${eco.hooks.size}+$enabledFlags" else null,
                 ),
             )
             add(
                 SettingsSearchHit(
                     title = tr("双系统引擎与远程控制", "Runtime & Remote Control"),
-                    subtitle = tr("Ubuntu 24.04 四引擎 / Native Termux 切换、修复、电池保活与远程配对", "Ubuntu 24.04 / Termux runtime, repair, keep-alive & remote pairing"),
-                    keywords = "runtime engine ubuntu termux proot proroot tawcroot repair battery remote pair 运行时 引擎 容器 修复 远程 配对",
+                    subtitle = tr("Ubuntu 24.04 / Native Termux、容器引擎、远程配对、外部配置导入", "Ubuntu, Termux, PRoot, TAWCROOT, remote control pairing, external import"),
+                    keywords = "ubuntu termux proot tawcroot chroot runtime repair battery remote control pairing import",
                     targetPage = CodexSettingsPage.RuntimeRemote,
                 ),
             )
             add(
                 SettingsSearchHit(
                     title = tr("存储、诊断与 config.toml", "Storage, Diagnostics & config.toml"),
-                    subtitle = tr("磁盘清理、日志压缩、线程卸载延迟、隐私遥测、反馈报告与原子编辑 config.toml", "Disk cleaner, rollout compress, privacy, feedback & config.toml editor"),
-                    keywords = "storage disk cache clean diagnostics feedback privacy analytics config toml 存储 磁盘 缓存 诊断 反馈 隐私 配置",
+                    subtitle = tr("磁盘分布、安全缓存清理、日志压缩、隐私遥测、诊断反馈、原始配置编辑", "Storage, cache, rollout compress, diagnostics, privacy, telemetry, feedback, config.toml"),
+                    keywords = "storage cache rollout diagnostics pid rss memory privacy analytics telemetry feedback config.toml",
                     targetPage = CodexSettingsPage.StorageConfig,
                 ),
             )
-            // Live items indexed for instant jump
-            mergedMcp.forEach { srv ->
+            // Dynamic live items in search index
+            cfg.configuredMcpServers.values.forEach { srv ->
                 add(
                     SettingsSearchHit(
-                        title = srv.name,
-                        subtitle = srv.endpoint.ifBlank { tr("MCP 服务器", "MCP Server") },
-                        keywords = "mcp ${srv.name} ${srv.endpoint}",
+                        title = "MCP · ${srv.name}",
+                        subtitle = srv.endpointSummary.ifBlank { tr("已配置 MCP 服务器", "Configured MCP Server") },
+                        keywords = "mcp ${srv.name} ${srv.endpointSummary}",
                         targetPage = CodexSettingsPage.McpServers,
-                        badge = "MCP",
+                        badge = if (srv.enabled) tr("已启用", "On") else tr("已停用", "Off"),
+                    ),
+                )
+            }
+            eco.hooks.forEach { hook ->
+                add(
+                    SettingsSearchHit(
+                        title = "Hook · ${hook.event.ifBlank { hook.displayTitle }}",
+                        subtitle = hook.command.ifBlank { hook.key },
+                        keywords = "hook ${hook.event} ${hook.key} ${hook.command} ${hook.matcher.orEmpty()}",
+                        targetPage = CodexSettingsPage.HooksFeatures,
+                        badge = hook.handlerType,
+                    ),
+                )
+            }
+            eco.plugins.forEach { plugin ->
+                add(
+                    SettingsSearchHit(
+                        title = "Plugin · ${plugin.displayTitle}",
+                        subtitle = plugin.displayDescription.ifBlank { plugin.marketplaceName },
+                        keywords = "plugin ${plugin.id} ${plugin.name} ${plugin.displayTitle} ${plugin.marketplaceName}",
+                        targetPage = CodexSettingsPage.PluginsApps,
+                        badge = if (plugin.installed) tr("已装", "Installed") else null,
                     ),
                 )
             }
             eco.skills.forEach { sk ->
                 add(
                     SettingsSearchHit(
-                        title = sk.displayName,
+                        title = "Skill · ${sk.displayName}",
                         subtitle = sk.displayDescription.ifBlank { sk.path },
                         keywords = "skill ${sk.name} ${sk.displayName} ${sk.scope}",
                         targetPage = CodexSettingsPage.Skills,
-                        badge = "Skill",
+                        badge = if (sk.enabled) tr("启用", "On") else null,
                     ),
                 )
             }
-            eco.experimentalFeatures.forEach { flag ->
+            eco.experimentalFeatures.forEach { f ->
+                val fTitle = f.displayName?.takeIf { it.isNotBlank() } ?: f.name
                 add(
                     SettingsSearchHit(
-                        title = flag.displayName?.takeIf { it.isNotBlank() } ?: flag.name,
-                        subtitle = flag.description.orEmpty().ifBlank { flag.name },
-                        keywords = "flag experimental ${flag.name} ${flag.stage}",
+                        title = fTitle,
+                        subtitle = f.description?.takeIf { it.isNotBlank() } ?: "features.${f.name}",
+                        keywords = "feature flag ${f.name} $fTitle ${f.stage}",
                         targetPage = CodexSettingsPage.HooksFeatures,
-                        badge = flag.stage.ifBlank { "Lab" },
+                        badge = if (f.enabled) tr("已开", "On") else f.stage.ifBlank { null },
                     ),
                 )
             }
         }
     }
 
-    val searchHits = remember(q, searchCatalog) {
-        if (q.isEmpty()) emptyList()
-        else searchCatalog.filter { hit ->
-            hit.title.contains(q, ignoreCase = true) ||
-                hit.subtitle.contains(q, ignoreCase = true) ||
-                hit.keywords.contains(q, ignoreCase = true)
-        }.take(20)
+    val trimmedQuery = query.trim()
+    val hits = remember(trimmedQuery, searchIndex) {
+        if (trimmedQuery.isEmpty()) emptyList()
+        else searchIndex.filter { h ->
+            h.title.contains(trimmedQuery, ignoreCase = true) ||
+                h.subtitle.contains(trimmedQuery, ignoreCase = true) ||
+                h.keywords.contains(trimmedQuery, ignoreCase = true)
+        }
     }
 
     LazyColumn(
         modifier = modifier,
-        contentPadding = PaddingValues(top = 6.dp, bottom = 36.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(
+            start = CodexExpressiveTokens.PageHorizontal,
+            end = CodexExpressiveTokens.PageHorizontal,
+            top = 6.dp,
+            bottom = 36.dp,
+        ),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // 1. Live Search Bar
+        // Unified Live Search Bar
         item(key = "home_search") {
             CodexSearchField(
                 value = query,
                 onValueChange = onQueryChange,
-                placeholder = tr("搜索设置、MCP、Skills、实验开关或 config.toml", "Search settings, MCP, skills, flags, or config.toml"),
-                modifier = Modifier.padding(horizontal = ModelsPageHorizontal),
+                placeholder = tr("搜索设置、Hooks、插件、MCP、Skills 或开关…", "Search settings, hooks, plugins, MCP, skills…"),
             )
         }
 
-        if (q.isNotEmpty()) {
-            if (searchHits.isEmpty()) {
-                item(key = "home_no_hits") {
-                    ModelsCard {
-                        Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = tr("没有匹配的设置项", "No matching settings"),
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                color = p.ink,
-                            )
-                            Text(
-                                text = tr("换个关键词，或清空搜索浏览完整分组。", "Try another keyword, or clear search to browse categories."),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = p.inkMuted,
-                            )
-                        }
+        if (trimmedQuery.isNotEmpty()) {
+            item(key = "search_hdr") {
+                CodexSectionTitle(tr("搜索结果（${hits.size}）", "Search Results (${hits.size})"))
+            }
+            if (hits.isEmpty()) {
+                item(key = "search_empty") {
+                    CodexExpressiveCard {
+                        Text(
+                            text = tr("未找到与「$trimmedQuery」匹配的设置项。", "No settings match \"$trimmedQuery\"."),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = p.inkMuted,
+                            modifier = Modifier.padding(CodexExpressiveTokens.CardPadding),
+                        )
                     }
                 }
             } else {
-                item(key = "home_hits") {
-                    ModelsCard {
+                item(key = "search_results") {
+                    CodexExpressiveCard {
                         Column {
-                            searchHits.forEachIndexed { idx, hit ->
-                                if (idx > 0) ModelsDivider(startIndent = ModelsCardPadding)
-                                SettingsEntryRow(
+                            hits.forEachIndexed { idx, hit ->
+                                if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                                CodexExpressiveRow(
                                     title = hit.title,
-                                    supporting = hit.subtitle,
-                                    trailingBadge = hit.badge,
+                                    subtitle = hit.subtitle,
+                                    trailing = {
+                                        if (!hit.badge.isNullOrBlank()) TagPill(hit.badge, tone = p.accent)
+                                        Icon(Lucide.ChevronRight, null, tint = p.inkMuted, modifier = Modifier.size(16.dp))
+                                    },
                                     onClick = {
+                                        onQueryChange("")
                                         if (hit.targetPage == null) onOpenModels() else onNavigate(hit.targetPage)
                                     },
                                 )
@@ -525,9 +580,9 @@ private fun SettingsHomeView(
             return@LazyColumn
         }
 
-        // 2. Account & Active Model Focus Hero Card
-        item(key = "home_hero_models") {
-            SettingsModelsHeroCard(
+        // 0. Hero Account & Model Summary Card
+        item(key = "home_account_hero") {
+            AccountAndModelHeroCard(
                 account = account,
                 activeModelId = activeModelId,
                 activeProviderId = activeProviderId,
@@ -537,168 +592,209 @@ private fun SettingsHomeView(
             )
         }
 
-        // 3. Group 1: General & Agent (3 distinct dedicated pages)
-        item(key = "home_grp_general") {
-            val cfg = eco.config
-            val modeLabel = when (CodexThemeStore.currentColorModeState) {
-                CodexColorMode.System -> tr("跟随系统", "System")
-                CodexColorMode.Dark -> tr("深色", "Dark")
-                CodexColorMode.Light -> tr("浅色", "Light")
-            }
-            val langLabel = when (CodexLocale.currentLanguageState) {
+        // 1. General
+        item(key = "sec_general_hdr") {
+            CodexSectionTitle(tr("常规", "General"))
+        }
+        item(key = "sec_general_card") {
+            val activeLangLabel = when (CodexLocale.currentLanguageState) {
                 CodexLanguage.System -> tr("系统语言", "System")
                 CodexLanguage.English -> "English"
-                CodexLanguage.SimplifiedChinese -> "简体中文" // i18n-ok
+                CodexLanguage.SimplifiedChinese -> "简体中文"
             }
-            val approvalText = if (cfg.approvalPolicy == "never") tr("自动放行", "Never Ask") else tr("按需审批", "On Request")
-            val sandboxText = when (cfg.sandboxMode) {
-                "read-only" -> tr("只读", "Read-Only")
-                "danger-full-access" -> tr("完全访问", "Full Access")
-                else -> tr("工作区可写", "Workspace")
+            val profileSummary = buildString {
+                if (cfg.activeProfile.isNotBlank()) append("Profile: ${cfg.activeProfile}")
+                else append(tr("默认方案", "Default profile"))
+                if (cfg.profiles.isNotEmpty()) append(" · ${cfg.profiles.size} " + tr("个预设", "saved"))
+                if (cfg.developerInstructions.isNotBlank()) append(" · " + tr("自定义指令", "Custom instructions"))
             }
-            val wsText = when (cfg.webSearch) {
-                "live" -> tr("实时联网", "Live Web")
-                "indexed" -> tr("索引搜索", "Indexed")
-                "disabled" -> tr("搜索关闭", "Web Off")
-                else -> tr("缓存搜索", "Cached")
-            }
-            val compactText = cfg.autoCompactTokenLimit?.let { "${it / 1000}K" } ?: tr("自动压缩", "Auto Compact")
-            val memText = if (cfg.memoriesUseMemories) tr("记忆已开", "Memory On") else tr("记忆已关", "Memory Off")
-
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                ModelsSectionLabel(tr("通用与代理", "General & Agent"))
-                ModelsCard {
-                    Column {
-                        SettingsEntryRow(
-                            title = tr("外观、语言与语音", "Appearance, Language & Voice"),
-                            supporting = "${CodexThemeStore.currentPresetState.displayName} · $modeLabel · $langLabel",
-                            icon = Lucide.Palette,
-                            iconTint = p.accent,
-                            onClick = { onNavigate(CodexSettingsPage.AppearanceVoice) },
-                        )
-                        ModelsDivider(startIndent = 64.dp)
-                        SettingsEntryRow(
-                            title = tr("审批、沙箱与安全", "Approvals, Sandbox & Security"),
-                            supporting = "$approvalText · $sandboxText · $wsText",
-                            icon = Lucide.ShieldCheck,
-                            iconTint = p.success,
-                            onClick = { onNavigate(CodexSettingsPage.ToolsSecurity) },
-                        )
-                        ModelsDivider(startIndent = 64.dp)
-                        SettingsEntryRow(
-                            title = tr("推理、上下文与记忆", "Reasoning, Context & Memory"),
-                            supporting = "${cfg.reasoningEffort} · $compactText · $memText",
-                            icon = Lucide.SlidersHorizontal,
-                            iconTint = p.info,
-                            onClick = { onNavigate(CodexSettingsPage.ContextMemory) },
-                        )
-                    }
+            CodexExpressiveCard {
+                Column {
+                    CodexExpressiveRow(
+                        icon = Lucide.Palette,
+                        iconTint = p.accent,
+                        title = tr("外观、语言与语音", "Appearance, Language & Voice"),
+                        subtitle = "${CodexThemeStore.currentPresetState.displayName} · $activeLangLabel",
+                        trailing = { Icon(Lucide.ChevronRight, null, tint = p.inkMuted, modifier = Modifier.size(16.dp)) },
+                        onClick = { onNavigate(CodexSettingsPage.AppearanceVoice) },
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    CodexExpressiveRow(
+                        icon = Lucide.FileText,
+                        iconTint = p.info,
+                        title = tr("配置方案与全局指令", "Profiles & Instructions"),
+                        subtitle = profileSummary,
+                        trailing = {
+                            if (cfg.activeProfile.isNotBlank()) TagPill(cfg.activeProfile, tone = p.accent)
+                            Icon(Lucide.ChevronRight, null, tint = p.inkMuted, modifier = Modifier.size(16.dp))
+                        },
+                        onClick = { onNavigate(CodexSettingsPage.ProfilesInstructions) },
+                    )
                 }
             }
         }
 
-        // 4. Group 2: Extensions & Ecosystem (4 distinct dedicated pages — ZERO overlap!)
-        item(key = "home_grp_extensions") {
-            val mcpConnected = mergedMcp.count { it.isConnected }
-            val mcpTotal = mergedMcp.size
-            val skillsEnabled = eco.skills.count { it.enabled }
-            val enabledFlags = eco.experimentalFeatures.count { it.enabled }
+        // 2. Agent & Safety
+        item(key = "sec_agent_hdr") {
+            CodexSectionTitle(tr("智能体与安全", "Agent & Safety"))
+        }
+        item(key = "sec_agent_card") {
+            val safetySummary = listOf(
+                when (cfg.approvalPolicy) {
+                    "never" -> tr("免确认", "Auto")
+                    "granular" -> tr("细粒度审批", "Granular")
+                    else -> tr("按需审批", "On-Request")
+                },
+                if (cfg.approvalsReviewer == "auto_review") "Guardian" else tr("手动审核", "Manual"),
+                cfg.sandboxMode,
+                if (cfg.codeModeEnabled) "Code Mode" else null,
+            ).filterNotNull().joinToString(" · ")
 
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                ModelsSectionLabel(tr("扩展与生态", "Extensions"))
-                ModelsCard {
-                    Column {
-                        SettingsEntryRow(
-                            title = tr("MCP 服务器", "MCP Servers"),
-                            supporting = if (mcpTotal > 0) {
-                                tr("$mcpConnected/$mcpTotal 已连接 · 添加、编辑、启停与工具调试", "$mcpConnected/$mcpTotal connected · add, edit, toggle & invoke tools")
-                            } else {
-                                tr("接入 Stdio 或远程 HTTP/SSE 工具服务器与一键预设", "Add Stdio or HTTP/SSE tool servers & one-tap presets")
-                            },
-                            icon = Lucide.Server,
-                            iconTint = p.accent,
-                            trailingBadge = if (mcpTotal > 0) "$mcpConnected/$mcpTotal" else null,
-                            onClick = { onNavigate(CodexSettingsPage.McpServers) },
-                        )
-                        ModelsDivider(startIndent = 64.dp)
-                        SettingsEntryRow(
-                            title = tr("Skills 技能", "Skills"),
-                            supporting = tr(
-                                "已启用 $skillsEnabled/${eco.skills.size} 项 · 扫描目录与强制重扫",
-                                "$skillsEnabled/${eco.skills.size} active · extra roots & reload",
-                            ),
-                            icon = Lucide.Layers,
-                            iconTint = p.info,
-                            trailingBadge = if (eco.skills.isNotEmpty()) "$skillsEnabled/${eco.skills.size}" else null,
-                            onClick = { onNavigate(CodexSettingsPage.Skills) },
-                        )
-                        ModelsDivider(startIndent = 64.dp)
-                        SettingsEntryRow(
-                            title = tr("插件、市场与连接器", "Plugins, Marketplaces & Apps"),
-                            supporting = tr(
-                                "${eco.marketplaces.size} 市场 · ${eco.plugins.size} 插件 · ${eco.apps.size} 连接器",
-                                "${eco.marketplaces.size} markets · ${eco.plugins.size} plugins · ${eco.apps.size} apps",
-                            ),
-                            icon = Lucide.Plug,
-                            iconTint = p.success,
-                            trailingBadge = (eco.plugins.size + eco.apps.size).takeIf { it > 0 }?.toString(),
-                            onClick = { onNavigate(CodexSettingsPage.PluginsApps) },
-                        )
-                        ModelsDivider(startIndent = 64.dp)
-                        SettingsEntryRow(
-                            title = tr("Hooks 与实验特性", "Hooks & Experimental Flags"),
-                            supporting = tr(
-                                "${eco.hooks.size} 钩子 · $enabledFlags/${eco.experimentalFeatures.size} 实验开关已启用",
-                                "${eco.hooks.size} hooks · $enabledFlags/${eco.experimentalFeatures.size} flags active",
-                            ),
-                            icon = Lucide.Wrench,
-                            iconTint = p.warning,
-                            trailingBadge = if (enabledFlags > 0) "$enabledFlags" else null,
-                            onClick = { onNavigate(CodexSettingsPage.HooksFeatures) },
-                        )
-                    }
+            val contextSummary = listOf(
+                cfg.reasoningEffort,
+                if (cfg.serviceTier == "priority") "Fast" else if (cfg.serviceTier == "flex") "Flex" else null,
+                if (cfg.memoriesUseMemories) tr("记忆已开", "Memory On") else tr("记忆已关", "Memory Off"),
+            ).filterNotNull().joinToString(" · ")
+
+            CodexExpressiveCard {
+                Column {
+                    CodexExpressiveRow(
+                        icon = Lucide.ShieldCheck,
+                        iconTint = p.success,
+                        title = tr("审批、沙箱与多智能体", "Approvals, Sandbox & Agents"),
+                        subtitle = safetySummary,
+                        trailing = { Icon(Lucide.ChevronRight, null, tint = p.inkMuted, modifier = Modifier.size(16.dp)) },
+                        onClick = { onNavigate(CodexSettingsPage.ToolsSecurity) },
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    CodexExpressiveRow(
+                        icon = Lucide.SlidersHorizontal,
+                        iconTint = p.accent,
+                        title = tr("推理、上下文与记忆", "Reasoning, Context & Memory"),
+                        subtitle = contextSummary,
+                        trailing = { Icon(Lucide.ChevronRight, null, tint = p.inkMuted, modifier = Modifier.size(16.dp)) },
+                        onClick = { onNavigate(CodexSettingsPage.ContextMemory) },
+                    )
                 }
             }
         }
 
-        // 5. Group 3: Runtime & System (2 distinct dedicated pages)
-        item(key = "home_grp_system") {
-            val phaseText = when (rt.phase) {
-                CodexRuntimeController.BootPhase.Ready -> tr("就绪", "Ready")
-                CodexRuntimeController.BootPhase.Booting -> tr("部署中", "Booting")
-                CodexRuntimeController.BootPhase.AwaitingSystemChoice -> tr("待选择", "Setup")
-                CodexRuntimeController.BootPhase.Error -> tr("异常", "Error")
-                CodexRuntimeController.BootPhase.Idle -> tr("待命", "Idle")
+        // 3. Extensions (MCP, Skills, Plugins/Apps, Hooks/Flags)
+        item(key = "sec_ext_hdr") {
+            CodexSectionTitle(tr("扩展与自动化", "Extensions & Automation"))
+        }
+        item(key = "sec_ext_card") {
+            val inlineHookCount = cfg.inlineHooks.values.sumOf { g -> g.sumOf { it.hooks.size } }
+            CodexExpressiveCard {
+                Column {
+                    CodexExpressiveRow(
+                        icon = Lucide.Server,
+                        iconTint = p.accent,
+                        title = tr("MCP 工具服务器", "MCP Tool Servers"),
+                        subtitle = if (mergedMcpCount > 0) {
+                            tr("共配置 $mergedMcpCount 项 · OAuth 存储 ${cfg.mcpOAuthCredentialsStore}", "$mergedMcpCount configured · OAuth ${cfg.mcpOAuthCredentialsStore}")
+                        } else {
+                            tr("添加 Stdio / HTTP 服务器、OAuth 策略与常用预设", "Add Stdio / HTTP servers, OAuth store & presets")
+                        },
+                        trailing = {
+                            if (mergedMcpCount > 0) TagPill("$mergedMcpCount", tone = p.accent)
+                            Icon(Lucide.ChevronRight, null, tint = p.inkMuted, modifier = Modifier.size(16.dp))
+                        },
+                        onClick = { onNavigate(CodexSettingsPage.McpServers) },
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    CodexExpressiveRow(
+                        icon = Lucide.Sparkles,
+                        iconTint = p.warning,
+                        title = tr("Skills 技能库", "Skills Library"),
+                        subtitle = if (eco.skills.isNotEmpty()) {
+                            tr("已启用 $enabledSkills / ${eco.skills.size} 项技能 · 含全局策略", "$enabledSkills / ${eco.skills.size} active · global policy")
+                        } else {
+                            tr("配置全局注入策略、扫描目录与内置技能", "Configure global skills policy, roots & toggles")
+                        },
+                        trailing = {
+                            if (eco.skills.isNotEmpty()) TagPill("$enabledSkills/${eco.skills.size}", tone = p.accent)
+                            Icon(Lucide.ChevronRight, null, tint = p.inkMuted, modifier = Modifier.size(16.dp))
+                        },
+                        onClick = { onNavigate(CodexSettingsPage.Skills) },
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    CodexExpressiveRow(
+                        icon = Lucide.Plug,
+                        iconTint = p.info,
+                        title = tr("插件、市场与连接器", "Plugins, Marketplaces & Apps"),
+                        subtitle = tr(
+                            "已装 $installedPlugins 插件 · ${eco.marketplaces.size} 市场 · ${eco.apps.size} 连接器",
+                            "$installedPlugins installed · ${eco.marketplaces.size} markets · ${eco.apps.size} apps",
+                        ),
+                        trailing = {
+                            if (installedPlugins > 0) TagPill("$installedPlugins", tone = p.accent)
+                            Icon(Lucide.ChevronRight, null, tint = p.inkMuted, modifier = Modifier.size(16.dp))
+                        },
+                        onClick = { onNavigate(CodexSettingsPage.PluginsApps) },
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    CodexExpressiveRow(
+                        icon = Lucide.Webhook,
+                        iconTint = p.success,
+                        title = tr("Hooks 与实验特性", "Hooks & Experimental Flags"),
+                        subtitle = tr(
+                            "${eco.hooks.size} 个活跃 Hook（$inlineHookCount 内联）· $enabledFlags/${eco.experimentalFeatures.size} 实验开关",
+                            "${eco.hooks.size} hooks ($inlineHookCount inline) · $enabledFlags/${eco.experimentalFeatures.size} flags",
+                        ),
+                        trailing = {
+                            if (eco.hooks.isNotEmpty() || enabledFlags > 0) {
+                                TagPill("${eco.hooks.size}/$enabledFlags", tone = p.accent)
+                            }
+                            Icon(Lucide.ChevronRight, null, tint = p.inkMuted, modifier = Modifier.size(16.dp))
+                        },
+                        onClick = { onNavigate(CodexSettingsPage.HooksFeatures) },
+                    )
+                }
             }
-            val rcActive = eco.remoteControl?.enabled == true
+        }
 
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                ModelsSectionLabel(tr("环境与系统", "Runtime & System"))
-                ModelsCard {
-                    Column {
-                        SettingsEntryRow(
-                            title = tr("双系统引擎与远程控制", "Runtime & Remote Control"),
-                            supporting = buildString {
-                                append("${rt.activeSystem.name} · ${rt.activeEngine.name} · $phaseText")
-                                if (rcActive) append(" · " + tr("远程已开", "Remote ON"))
-                            },
-                            icon = Lucide.Cpu,
-                            iconTint = if (rcActive) p.success else p.accent,
-                            trailingBadge = if (rcActive) tr("远程", "RC") else null,
-                            onClick = { onNavigate(CodexSettingsPage.RuntimeRemote) },
-                        )
-                        ModelsDivider(startIndent = 64.dp)
-                        SettingsEntryRow(
-                            title = tr("存储、诊断与 config.toml", "Storage, Diagnostics & config.toml"),
-                            supporting = tr(
-                                "总占用 ${formatByteSize(eco.storage.totalBytes)} · 可清理 ${formatByteSize(eco.storage.cacheBytes)} · 原始配置",
-                                "Total ${formatByteSize(eco.storage.totalBytes)} · Cache ${formatByteSize(eco.storage.cacheBytes)} · Raw config",
-                            ),
-                            icon = Lucide.HardDrive,
-                            iconTint = p.inkSecondary,
-                            onClick = { onNavigate(CodexSettingsPage.StorageConfig) },
-                        )
-                    }
+        // 4. System & Storage
+        item(key = "sec_sys_hdr") {
+            CodexSectionTitle(tr("系统与存储", "System & Storage"))
+        }
+        item(key = "sec_sys_card") {
+            val runtimeSummary = buildString {
+                append(rt.activeSystem.name)
+                if (rt.activeSystem.name.equals("Ubuntu", ignoreCase = true)) {
+                    append(" · ${rt.activeEngine.name}")
+                }
+                if (eco.remoteControl?.enabled == true) {
+                    append(" · ")
+                    append(tr("远程控制已开", "Remote On"))
+                }
+            }
+            val storageSummary = buildString {
+                append(formatByteSize(eco.storage.totalBytes))
+                eco.diagnostics?.residentMemoryBytes?.let { rss ->
+                    append(" · RSS ${rss / (1024L * 1024L)}MB")
+                }
+                append(" · config.toml")
+            }
+            CodexExpressiveCard {
+                Column {
+                    CodexExpressiveRow(
+                        icon = Lucide.HardDrive,
+                        iconTint = p.inkSecondary,
+                        title = tr("双系统引擎与远程控制", "Runtime & Remote Control"),
+                        subtitle = runtimeSummary,
+                        trailing = { Icon(Lucide.ChevronRight, null, tint = p.inkMuted, modifier = Modifier.size(16.dp)) },
+                        onClick = { onNavigate(CodexSettingsPage.RuntimeRemote) },
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
+                    CodexExpressiveRow(
+                        icon = Lucide.Layers,
+                        iconTint = p.inkSecondary,
+                        title = tr("存储、诊断与 config.toml", "Storage, Diagnostics & config.toml"),
+                        subtitle = storageSummary,
+                        trailing = { Icon(Lucide.ChevronRight, null, tint = p.inkMuted, modifier = Modifier.size(16.dp)) },
+                        onClick = { onNavigate(CodexSettingsPage.StorageConfig) },
+                    )
                 }
             }
         }
@@ -707,7 +803,7 @@ private fun SettingsHomeView(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SettingsModelsHeroCard(
+private fun AccountAndModelHeroCard(
     account: Account?,
     activeModelId: String,
     activeProviderId: String,
@@ -716,34 +812,35 @@ private fun SettingsModelsHeroCard(
     onClick: () -> Unit,
 ) {
     val p = LocalCodexPalette.current
-    val isChannelB = activeProviderId.startsWith("cb_")
-    val cardBg = lerp(p.surface, p.accent, if (p.isDark) 0.10f else 0.055f)
-    val shape = codexSquircle(CodexRadii.Card)
+    val isChannelB = activeProviderId.isNotBlank() &&
+        !activeProviderId.equals("openai", ignoreCase = true) &&
+        !activeProviderId.equals("codex", ignoreCase = true)
+    val cardBg = lerp(p.surfaceElevated, p.accent, if (p.isDark) 0.09f else 0.05f)
+    val shape = codexSquircle(CodexExpressiveTokens.CardRadius)
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = ModelsPageHorizontal)
             .clip(shape)
-            .background(cardBg)
-            .border(1.dp, p.accent.copy(alpha = if (p.isDark) 0.38f else 0.30f), shape)
+            .background(cardBg, shape)
+            .border(0.75.dp, p.accent.copy(alpha = 0.30f), shape)
             .clickable(onClick = onClick)
-            .padding(ModelsCardPadding),
+            .padding(CodexExpressiveTokens.CardPadding),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box(
                 modifier = Modifier
                     .size(42.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(p.accentSoft)
-                    .border(0.5.dp, p.accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp)),
+                    .clip(codexSquircle(13.dp))
+                    .background(p.accent.copy(alpha = if (p.isDark) 0.22f else 0.14f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Lucide.Sparkles, null, tint = p.accent, modifier = Modifier.size(19.dp))
+                Icon(Lucide.Cpu, null, tint = p.accent, modifier = Modifier.size(20.dp))
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
@@ -815,62 +912,9 @@ private fun SettingsModelsHeroCard(
     }
 }
 
-@Composable
-private fun SettingsEntryRow(
-    title: String,
-    supporting: String,
-    onClick: () -> Unit,
-    icon: ImageVector? = null,
-    iconTint: Color = LocalCodexPalette.current.ink,
-    trailingBadge: String? = null,
-) {
-    val p = LocalCodexPalette.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = ModelsCardPadding, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        if (icon != null) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(p.surfaceWell)
-                    .border(0.5.dp, p.border, RoundedCornerShape(10.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(icon, null, tint = iconTint, modifier = Modifier.size(17.dp))
-            }
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                color = p.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = supporting,
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
-                color = p.inkMuted,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (!trailingBadge.isNullOrBlank()) {
-            TagPill(trailingBadge, tone = p.accent)
-        }
-        Icon(Lucide.ChevronRight, null, tint = p.inkMuted, modifier = Modifier.size(16.dp))
-    }
-}
-
 /**
- * Unified General Page: Color Mode, 15 Official Themes (synced to `[tui] theme`),
- * Optical Glass & Accessibility, Zero-Restart Language Switch, and Realtime Voice.
+ * General Page: Color Mode, Official Themes (synced to `[tui] theme`),
+ * Display & Motion, Zero-Restart Bilingual Switch, and Realtime Voice.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -884,18 +928,25 @@ private fun AppearanceVoiceSettingsPage(
 
     LazyColumn(
         modifier = modifier,
-        contentPadding = PaddingValues(top = 8.dp, bottom = 36.dp),
+        contentPadding = PaddingValues(
+            start = CodexExpressiveTokens.PageHorizontal,
+            end = CodexExpressiveTokens.PageHorizontal,
+            top = 8.dp,
+            bottom = 36.dp,
+        ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // 1. Color Mode & Official Themes
         item(key = "av_theme_hdr") {
-            ModelsSectionLabel(tr("主题预设与明暗模式", "Theme Presets & Color Mode"))
+            CodexSectionTitle(tr("主题预设与明暗模式", "Theme Presets & Color Mode"))
         }
         item(key = "av_theme_card") {
-            ModelsCard {
-                Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    CodexSegmentedTrack(
-                        options = listOf(
+            CodexExpressiveCard {
+                Column(
+                    modifier = Modifier.padding(CodexExpressiveTokens.CardPadding),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    CodexExpressiveSegmentBar(
+                        labels = listOf(
                             tr("跟随系统", "System"),
                             tr("深色炭黑", "Dark"),
                             tr("浅色", "Light"),
@@ -935,7 +986,7 @@ private fun AppearanceVoiceSettingsPage(
                                         CodexThemeStore.setPreset(preset)
                                         ecoController.syncThemePresetToConfig(ctx, preset)
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Box(Modifier.size(8.dp).clip(CircleShape).background(if (p.isDark) preset.accentDark else preset.accentLight))
@@ -952,12 +1003,11 @@ private fun AppearanceVoiceSettingsPage(
             }
         }
 
-        // 2. Optical Glass & Accessibility
         item(key = "av_optical_hdr") {
-            ModelsSectionLabel(tr("显示与动态优化", "Display & Motion"))
+            CodexSectionTitle(tr("显示与动态优化", "Display & Motion"))
         }
         item(key = "av_optical_card") {
-            ModelsCard {
+            CodexExpressiveCard {
                 Column {
                     ModelsToggleRow(
                         title = tr("AMOLED 纯黑底层 (#000000)", "AMOLED Pure Black (#000000)"),
@@ -965,21 +1015,21 @@ private fun AppearanceVoiceSettingsPage(
                         checked = CodexThemeStore.amoledPureBlackState,
                         onCheckedChange = { CodexThemeStore.setAmoledPureBlack(it) },
                     )
-                    ModelsDivider(startIndent = ModelsCardPadding)
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
                     ModelsToggleRow(
                         title = tr("减少模糊效果（实色炭灰）", "Reduce Blur Effects"),
                         supporting = tr("关闭实时液态玻璃采样，切换至零功耗实色表面", "Switch translucent glass surfaces to opaque charcoal"),
                         checked = CodexThemeStore.reduceBlurState,
                         onCheckedChange = { CodexThemeStore.setReduceBlur(it) },
                     )
-                    ModelsDivider(startIndent = ModelsCardPadding)
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
                     ModelsToggleRow(
                         title = tr("减弱动态效果", "Reduce Motion"),
                         supporting = tr("禁用空间弹跳动画，保留清晰进度提示", "Disable spring animations while keeping progress cues"),
                         checked = CodexThemeStore.reduceMotionState,
                         onCheckedChange = { CodexThemeStore.setReduceMotion(it) },
                     )
-                    ModelsDivider(startIndent = ModelsCardPadding)
+                    HorizontalDivider(thickness = 0.5.dp, color = p.borderLight)
                     ModelsToggleRow(
                         title = tr("思考状态扫光特效", "Thinking Text Shimmer"),
                         supporting = tr("关闭装饰扫光的同时保留实时思考摘要", "Disable decorative shimmer while keeping live thinking"),
@@ -990,15 +1040,17 @@ private fun AppearanceVoiceSettingsPage(
             }
         }
 
-        // 3. Interface Language
         item(key = "av_lang_hdr") {
-            ModelsSectionLabel(tr("界面语言", "Interface Language"))
+            CodexSectionTitle(tr("界面语言", "Interface Language"))
         }
         item(key = "av_lang_card") {
-            ModelsCard {
-                Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            CodexExpressiveCard {
+                Column(
+                    modifier = Modifier.padding(CodexExpressiveTokens.CardPadding),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Lucide.Globe, null, tint = p.accent, modifier = Modifier.size(15.dp))
+                        Icon(Lucide.Globe, null, tint = p.accent, modifier = Modifier.size(16.dp))
                         Text(
                             text = tr("零重启即时切换双语界面", "Instant zero-restart bilingual switch"),
                             style = MaterialTheme.typography.bodySmall,
@@ -1006,8 +1058,8 @@ private fun AppearanceVoiceSettingsPage(
                         )
                     }
                     val cur = CodexLocale.currentLanguageState
-                    CodexSegmentedTrack(
-                        options = listOf(
+                    CodexExpressiveSegmentBar(
+                        labels = listOf(
                             tr("跟随系统", "System"),
                             "English", // i18n-ok
                             "简体中文", // i18n-ok
@@ -1030,13 +1082,12 @@ private fun AppearanceVoiceSettingsPage(
             }
         }
 
-        // 4. Realtime Voice
         item(key = "av_voice_hdr") {
-            ModelsSectionLabel(tr("实时语音音色", "Realtime Voice"))
+            CodexSectionTitle(tr("实时语音音色", "Realtime Voice"))
         }
         item(key = "av_voice_card") {
             val vs = eco.voiceSettings
-            ModelsCard {
+            CodexExpressiveCard {
                 if (vs == null || (vs.voices.isEmpty() && vs.voice.isNullOrBlank())) {
                     Text(
                         text = tr(
@@ -1045,12 +1096,15 @@ private fun AppearanceVoiceSettingsPage(
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = p.inkMuted,
-                        modifier = Modifier.padding(ModelsCardPadding),
+                        modifier = Modifier.padding(CodexExpressiveTokens.CardPadding),
                     )
                 } else {
-                    Column(Modifier.padding(ModelsCardPadding), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        modifier = Modifier.padding(CodexExpressiveTokens.CardPadding),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Lucide.Volume2, null, tint = p.accent, modifier = Modifier.size(15.dp))
+                            Icon(Lucide.Volume2, null, tint = p.accent, modifier = Modifier.size(16.dp))
                             Text(
                                 text = tr(
                                     "当前默认音色：${vs.selected.ifBlank { vs.voice ?: "—" }}",
